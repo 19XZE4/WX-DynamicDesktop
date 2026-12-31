@@ -45,6 +45,7 @@ struct WxLight {
     float shafts;       // of light that fall from drizzling cloud
     float large;        // how much larger clouds are drawn on a high picture
     float bands, puffs, bank, far_bank;             // how much there is of each layer
+    float wisps;        // pale flat cloud in front of a dry closed sky
     float bands_low, puffs_low, bank_low, far_low;  // where each of them ends
     float3 flicker;     // see wx_flicker()
 };
@@ -67,11 +68,11 @@ WxLight wx_light() {
     float some = smoothstep(0.08, 0.34, cloud_low);
     light.puffs = some * (1.0 - joined) * (1.0 - drizzle);
     light.bank = joined * (1.0 - drizzle);
-    light.puffs_low = lerp(0.39, lerp(0.42, 0.38, falls), closed);
+    light.puffs_low = lerp(0.41 - 0.04 * day, lerp(0.42, 0.38, falls), closed);
     light.heavy = closed * smoothstep(0.55, 0.90, rain) * (1.0 - thunder);
-    light.bank_low = 0.33 + 0.05 * closed + 0.07 * light.heavy - 0.02 * saturate(3.0 * snow) + 0.06 * thunder + 0.045 * (1.0 - closed);
+    light.bank_low = 0.33 + 0.05 * closed + 0.07 * light.heavy - 0.02 * saturate(3.0 * snow) + 0.06 * thunder + 0.025 * (1.0 - closed);
     // Behind them a second bank.
-    light.far_bank = lerp(smoothstep(0.42, 0.62, cloud_low), 1.0, closed) * (1.0 - 0.5 * drizzle);
+    light.far_bank = lerp(smoothstep(0.42, 0.62, cloud_low), 1.0, closed) * (1.0 - 0.65 * drizzle);
     light.far_low = lerp(0.24, lerp(0.36, 0.26, falls), closed) + 0.08 * light.heavy;
     // Flat torn bands: all there is of a lightly clouded sky, and what drizzle falls from.
     light.bands = max(cloud_mid, smoothstep(0.0, 0.35, cloud_low)) * (1.0 - 0.75 * light.puffs) * (1.0 - closed) * (1.0 - joined);
@@ -79,6 +80,7 @@ WxLight wx_light() {
     light.bands_low = lerp(0.34, 0.23, drizzle);
     light.huge = closed * (1.0 - falls);
     light.gaps = 1.0 - closed * (0.15 + 0.85 * falls);
+    light.wisps = smoothstep(0.5, 1.0, light.huge) * (1.0 - drizzle);
     light.shafts = 0.07 * drizzle * day;
     light.flicker = wx_flicker();
     return light;
@@ -102,9 +104,9 @@ WxPlace wx_place(float2 uv, WxLight light) {
 }
 
 // Turns a texture reading into lit cloud.
-float3 wx_lit(float4 shape, WxLight light, WxPlace place) {
+float3 wx_lit(float4 shape, WxLight light, WxPlace place, float dark = 0.10, float full = 0.90) {
     float sun = 0.55 * lerp(shape.g, shape.r, place.side) + 0.15 * lerp(shape.r, shape.g, place.side) + 0.30 * shape.b;
-    sun = smoothstep(0.10, 0.90, sun);
+    sun = smoothstep(dark, full, sun);
     float3 color = lerp(light.shade, light.bright, sun);
     // A stormy sky is brightest where the sun is behind it.
     color += place.glow * sun;
@@ -127,6 +129,17 @@ float wx_uneven(float2 at, float scale, float reach) {
 // The texture ends just below its clouds. What is left there must not be drawn out downwards.
 float wx_end(float2 at) { return 1.0 - smoothstep(0.95, 0.985, at.y); }
 
+// Flat torn bands, laid over `sum`. Light between `dark` and `full` runs from shaded to lit.
+float4 wx_bands(float4 sum, float2 p, WxLight light, WxPlace place, float2 swirl, float3 behind, float show, float low, float scale, float dark, float full, float shift) {
+    float2 at = wx_at(p.x, p.y, light, scale, low, 0.88, 1.00, shift);
+    float patch = cloud_shapes.SampleLevel(linear_wrap_u, float3(p.x * 0.23 - drift.x * 0.52 + shift + 0.07, at.y, 3), 3).b;
+    float4 s = wx_boil(at, 2, swirl, 48.0, 0.016, wx_level(scale * light.large));
+    float a = s.a * smoothstep(0.0, 0.9, show + 1.2 * (patch - 0.5) * (1.0 - show * light.closed)) * smoothstep(0.004, 0.06, show);
+    a *= 0.92 * wx_end(at);
+    float3 color = lerp(wx_lit(s, light, place, dark, full), behind, 0.12 * (1.0 - light.closed));
+    return wx_over(sum, float4(color * a, a));
+}
+
 // Low and middle clouds, laid over `sum`. None of them reaches further down than this, times
 // `large`.
 static const float WX_LOWEST = 0.52;
@@ -148,14 +161,8 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
         cloud_shapes.SampleLevel(linear_wrap_u, float3(x * 0.33 + 0.37, uv.y * 0.6 + 0.2, 3), 2).a) - 0.5;
 
     [branch] if (light.bands > 0.004) {
-        float scale = 1.12;
-        float2 at = wx_at(x, uv.y, light, scale, light.bands_low, 0.88, 1.00, 0.13);
-        float patch = cloud_shapes.SampleLevel(linear_wrap_u, float3(x * 0.23 - drift.x * 0.52 + 0.2, at.y, 3), 3).b;
-        float4 s = wx_boil(at, 2, swirl, 48.0, 0.016, wx_level(scale * light.large));
-        float a = s.a * smoothstep(0.0, 0.9, light.bands + 1.2 * (patch - 0.5) * (1.0 - light.closed)) * smoothstep(0.004, 0.06, light.bands);
-        a *= 0.92 * wx_end(at);
-        float3 color = lerp(wx_lit(s, light, place), behind, 0.12 * (1.0 - light.closed));
-        sum = wx_over(sum, float4(color * a, a));
+        float torn = light.closed;
+        sum = wx_bands(sum, float2(x, uv.y), light, place, swirl, behind, light.bands, light.bands_low, lerp(1.12, 0.86, torn), lerp(0.10, 0.22, torn), lerp(0.90, 0.80, torn), 0.13);
     }
 
     // Closed cloud melts into the grey below it.
@@ -185,7 +192,7 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
                 float scale = k == 0 ? 0.80 : k == 1 ? 1.05 : 1.60;
                 float2 at = wx_at(x, uv.y, light, scale, k == 0 ? 0.22 : light.puffs_low, 0.93, k == 0 ? 0.95 : k == 1 ? 1.56 : 1.02, 0.37 + 0.25 * k);
                 float patch = cloud_shapes.SampleLevel(linear_wrap_u, float3(x * 0.19 - drift.x * (k == 0 ? 0.29 : 0.62) + 0.11 + 0.4 * k, 0.2 + 0.3 * k, 3), 3).b;
-                float show = smoothstep(0.0, 0.15, light.puffs) * (k == 0 ? 1.0 - light.far_bank : k == 1 ? 1.0 - light.huge : light.huge) * smoothstep(0.0, 0.5, 1.2 * light.puffs - light.gaps * (k == 0 ? 1.35 - 0.85 * day : k == 1 ? 0.78 - 0.25 * day * (1.0 - light.closed) : 0.90) + 2.6 * light.gaps * (patch - 0.5));
+                float show = smoothstep(0.0, 0.15, light.puffs) * (k == 0 ? 1.0 - light.far_bank : k == 1 ? 1.0 - light.huge : light.huge) * smoothstep(0.0, 0.5, 1.2 * light.puffs - light.gaps * (k == 0 ? 1.35 - 0.85 * day : k == 1 ? 0.92 - 0.39 * day * (1.0 - light.closed) - 0.14 * light.closed : 1.12) + 2.6 * light.gaps * (patch - 0.5));
                 [branch] if (show > 0.004) {
                     at.y += wx_uneven(at, scale, k == 0 ? 0.0 : 0.035 * (1.0 - 0.5 * light.closed));
                     float4 s = wx_boil(at, 0, swirl, 90.0, 0.010, wx_level(scale * light.large));
@@ -198,6 +205,11 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
             }
         }
     }
+    [branch] if (light.wisps > 0.004) sum = wx_bands(sum, float2(x, uv.y), light, place, swirl, behind, 0.42 * light.wisps, 0.33, 0.80, 0.0, 0.75, 0.57);
+    // The clouds are darkest right overhead, except in a closed sky without heavy rain or storm.
+    float open_top = lerp(0.45 - 0.37 * light.bank, 0.13, saturate(4.0 * day));
+    float closed_top = max(0.20 * light.heavy, 0.28 * thunder * (1.0 - day));
+    sum.rgb *= 1.0 - float3(1.0, 0.97, 0.85) * lerp(open_top, closed_top, light.closed) * (1.0 - smoothstep(0.0, lerp(0.17, 0.11, max(day, light.closed)), uv.y / light.large));
     return sum;
 }
 
