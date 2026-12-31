@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
+use crate::live::Source;
 use crate::state::Place;
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -44,6 +45,8 @@ pub struct Settings {
     pub lightning: bool,
     pub monitors: Monitors,
     pub lock_screen: bool,
+    /// Where the weather comes from.
+    pub source: Source,
 }
 
 impl Default for Settings {
@@ -54,6 +57,7 @@ impl Default for Settings {
             lightning: true,
             monitors: Monitors::Span,
             lock_screen: false,
+            source: Source::Standard,
         }
     }
 }
@@ -123,6 +127,7 @@ impl Settings {
             lightning: pick(self.lightning, default.lightning, saved.lightning),
             lock_screen: pick(self.lock_screen, default.lock_screen, saved.lock_screen),
             monitors: pick(self.monitors, default.monitors, saved.monitors),
+            source: pick(self.source, default.source, saved.source),
         }
     }
 
@@ -206,6 +211,11 @@ fn format(settings: &Settings) -> String {
         Monitors::Each => "monitors = each\n",
     };
     text += if settings.lock_screen { "lock_screen = on\n" } else { "lock_screen = off\n" };
+    match &settings.source {
+        Source::Standard => text += "weather = standard\n",
+        Source::Backup => text += "weather = backup\n",
+        Source::Other(address) => text += &format!("weather = {address}\n"),
+    }
     text
 }
 
@@ -226,6 +236,9 @@ fn parse(text: &str) -> Settings {
             ("monitors", "each") => settings.monitors = Monitors::Each,
             ("lock_screen", "on") => settings.lock_screen = true,
             ("lock_screen", "off") => settings.lock_screen = false,
+            ("weather", "standard") => settings.source = Source::Standard,
+            ("weather", "backup") => settings.source = Source::Backup,
+            ("weather", _) => settings.source = Source::read(value).unwrap_or_default(),
             _ => {}
         }
     }
@@ -257,9 +270,13 @@ mod tests {
             lightning: false,
             monitors: Monitors::Each,
             lock_screen: true,
+            source: Source::Other("https://nas.example.com:8443/v1/forecast?apikey=a=b&x=1".into()),
         };
         assert_eq!(parse(&format(&settings)), settings);
         assert_eq!(parse(&format(&Settings::default())), Settings::default());
+        let backup = Settings { source: Source::Backup, ..Settings::default() };
+        assert_eq!(parse(&format(&backup)), backup);
+        assert_eq!(parse("weather = no such thing"), Settings::default());
     }
 
     #[test]

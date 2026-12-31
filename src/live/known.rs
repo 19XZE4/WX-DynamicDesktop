@@ -4,7 +4,7 @@
 use serde_json::{json, Value};
 
 use super::forecast::Forecast;
-use super::{Problem, Status};
+use super::{Problem, Source, Status};
 use crate::state::{Conditions, Place};
 
 const REFRESH: f64 = 30.0 * 60.0;
@@ -21,13 +21,20 @@ const PATIENCE: f64 = 5.0 * 60.0;
 /// Servers' clocks are right. A PC's that differs by less is not worth correcting.
 const SKEW: f64 = 5.0 * 60.0;
 
+/// Without news from the chosen source for this long, another may stand in for it. Until
+/// then the forecast at hand is as good.
+const STAND_IN: f64 = 6.0 * 3600.0;
+
 /// What a fetch needs to know before it starts.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Job {
     /// Ask Windows for the location first.
     pub locate: bool,
     /// Where to fetch for, or to fall back on if Windows can't say just now.
     pub place: Option<Place>,
+    pub source: Source,
+    /// Ask another source if this one fails.
+    pub stand_in: bool,
 }
 
 /// What a fetch came back with.
@@ -44,6 +51,8 @@ pub struct Fresh {
     pub forecast: Forecast,
     /// How far the server's clock is ahead of the PC's, in seconds.
     pub ahead: f64,
+    /// It is from the stand-in, because the chosen source failed.
+    pub borrowed: bool,
 }
 
 pub enum Trouble {
@@ -73,6 +82,8 @@ pub struct Known {
     fetch: u64,
     ahead: f64,
     problem: Option<Problem>,
+    source: Source,
+    borrowed: bool,
 }
 
 impl Known {
@@ -90,6 +101,8 @@ impl Known {
             fetch: 0,
             ahead: 0.0,
             problem: None,
+            source: Source::Standard,
+            borrowed: false,
         };
         if let Some(saved) = saved {
             known.restore(saved);
@@ -120,6 +133,7 @@ impl Known {
             self.forecast = Some(forecast);
             self.fetched = Some(fetched);
             self.next = fetched + REFRESH;
+            self.borrowed = saved["borrowed"].as_bool().unwrap_or(false);
             self.ahead = saved["ahead"].as_f64().unwrap_or(0.0);
         }
         Some(())
@@ -141,6 +155,23 @@ impl Known {
     pub fn refresh(&mut self) {
         self.next = 0.0;
         self.located_at = 0.0;
+    }
+
+    /// Whom to ask from the start.
+    pub fn choose(&mut self, source: Source) {
+        self.source = source;
+    }
+
+    /// Asks somebody else from now on, starting at once. The forecast at hand stays until the
+    /// new one is here, so that nothing jumps.
+    pub fn use_source(&mut self, source: Source) {
+        self.source = source;
+        self.borrowed = false;
+        self.failures = 0;
+        self.next = 0.0;
+        // The answer to a fetch that is out now would be the old source's.
+        self.running = None;
+        self.problem = self.problem.filter(|&p| p == Problem::LocationOff);
     }
 
     /// The next fetch, if one is due and none is running.
@@ -169,7 +200,10 @@ impl Known {
         self.fetch += 1;
         let fresh = (0.0..RELOCATE).contains(&(unix - self.located_at));
         let locate = self.city.is_none() && (self.place.is_none() || !fresh);
-        Some(Job { locate, place: self.place })
+        // Two failures in a row, because the first after a sleep is only the Wi-Fi.
+        let old = self.fetched.is_none_or(|at| !(0.0..STAND_IN).contains(&(unix - at)));
+        let stand_in = self.borrowed || old && self.failures >= 2;
+        Some(Job { locate, place: self.place, source: self.source.clone(), stand_in })
     }
 
     /// The number of the fetch that `due` last asked for.
@@ -211,7 +245,7 @@ impl Known {
             self.forget();
         }
         self.place = Some(place);
-        let Fresh { reply, forecast, ahead } = match outcome.forecast {
+        let Fresh { reply, forecast, ahead, borrowed } = match outcome.forecast {
             Ok(fresh) => fresh,
             Err(trouble) => {
                 self.problem = Some(Problem::Offline);
@@ -220,7 +254,8 @@ impl Known {
             }
         };
         self.ahead = if ahead.abs() < SKEW { 0.0 } else { ahead };
-        self.problem = None;
+        self.borrowed = borrowed;
+        self.problem = borrowed.then_some(Problem::Source);
         self.failures = 0;
         self.next = unix + REFRESH;
         self.fetched = Some(unix);
@@ -232,6 +267,7 @@ impl Known {
             "located": self.located_at,
             "fetched": unix,
             "ahead": self.ahead,
+            "borrowed": borrowed,
             "forecast": reply,
         }))
     }
@@ -280,7 +316,7 @@ mod tests {
             "time": time, "weather_code": vec![3; 168], "cloud_cover": vec![percent; 168],
         }});
         let forecast = Forecast::parse(&reply).unwrap();
-        Outcome { place: Ok(place), located: true, forecast: Ok(Fresh { reply, forecast, ahead: 0.0 }) }
+        Outcome { place: Ok(place), located: true, forecast: Ok(Fresh { reply, forecast, ahead: 0.0, borrowed: false }) }
     }
 
     fn offline() -> Outcome {
@@ -291,13 +327,13 @@ mod tests {
     fn guesses_then_locates_then_refreshes() {
         let mut known = Known::new(None, GUESS, None);
         assert_eq!((known.place(), known.conditions(T)), (GUESS, Conditions::default()));
-        assert_eq!(known.due(T), Some(Job { locate: true, place: None }));
+        assert_eq!(known.due(T), Some(Job { locate: true, place: None, ..Job::default() }));
         assert_eq!(known.due(T), None, "one at a time");
         assert!(known.finish(fetched(LEEDS, 100), T).is_some());
         assert_eq!((known.place(), known.conditions(T).cloud_low), (LEEDS, 1.0));
         assert_eq!(known.due(T + 1799.0), None);
         let next = known.due(T + 1800.0);
-        assert_eq!(next, Some(Job { locate: false, place: Some(LEEDS) }), "too soon to ask again");
+        assert_eq!(next, Some(Job { locate: false, place: Some(LEEDS), ..Job::default() }), "too soon to ask again");
         known.finish(fetched(LEEDS, 0), T + 1800.0);
         assert_eq!(known.conditions(T + 1800.0).cloud_low, 0.0);
     }
@@ -311,7 +347,7 @@ mod tests {
         let later = T + 86_400.0;
         let mut known = Known::new(None, GUESS, Some(&saved));
         assert_eq!((known.place(), known.conditions(later).cloud_low), (LEEDS, 1.0));
-        assert_eq!(known.due(later), Some(Job { locate: true, place: Some(LEEDS) }));
+        assert_eq!(known.due(later), Some(Job { locate: true, place: Some(LEEDS), ..Job::default() }));
         assert!(known.finish(offline(), later).is_none());
         assert_eq!(known.status().problem, Some(Problem::Offline));
         assert_eq!(known.conditions(later).cloud_low, 1.0);
@@ -326,7 +362,7 @@ mod tests {
     #[test]
     fn a_saved_forecast_is_only_for_its_own_place() {
         let mut known = Known::new(Some(LEEDS), GUESS, None);
-        assert_eq!(known.due(T), Some(Job { locate: false, place: Some(LEEDS) }));
+        assert_eq!(known.due(T), Some(Job { locate: false, place: Some(LEEDS), ..Job::default() }));
         let saved = known.finish(fetched(LEEDS, 100), T).unwrap();
         let cloud = |city| Known::new(city, GUESS, Some(&saved)).conditions(T).cloud_low;
         assert_eq!((cloud(Some(LEEDS)), cloud(Some(OSLO)), cloud(None)), (1.0, 0.0, 0.0));
@@ -341,7 +377,7 @@ mod tests {
         known.due(T);
         known.finish(fetched(LEEDS, 100), T);
         known.refresh();
-        assert_eq!(known.due(T + 60.0), Some(Job { locate: true, place: Some(LEEDS) }));
+        assert_eq!(known.due(T + 60.0), Some(Job { locate: true, place: Some(LEEDS), ..Job::default() }));
         let denied = Outcome { place: Err(NoPlace::Denied), located: false, forecast: Err(Trouble::NoAnswer) };
         known.finish(denied, T + 60.0);
         let status = Status { updated: None, problem: Some(Problem::LocationOff) };
@@ -444,7 +480,7 @@ mod tests {
         known.due(T);
         known.finish(fetched(LEEDS, 100), T);
         let landed = T + 2.5 * 3600.0;
-        assert_eq!(known.due(landed), Some(Job { locate: true, place: Some(LEEDS) }));
+        assert_eq!(known.due(landed), Some(Job { locate: true, place: Some(LEEDS), ..Job::default() }));
         known.finish(fetched(OSLO, 0), landed);
         assert_eq!((known.place(), known.conditions(landed).cloud_low), (OSLO, 0.0));
     }
@@ -456,5 +492,63 @@ mod tests {
         let mut saved = known.finish(fetched(LEEDS, 100), T).unwrap();
         saved["latitude"] = json!(538.0);
         assert_eq!(Known::new(None, GUESS, Some(&saved)).place(), GUESS);
+    }
+
+    #[test]
+    fn a_new_source_keeps_the_sky_until_it_answers() {
+        let mut known = Known::new(None, GUESS, None);
+        known.due(T);
+        known.finish(fetched(LEEDS, 100), T);
+        known.due(T + 1800.0);
+        let old = known.fetch();
+        known.use_source(Source::Backup);
+        assert!(!known.expects(old), "the old source's answer comes too late");
+        assert_eq!((known.place(), known.conditions(T + 1800.0).cloud_low), (LEEDS, 1.0));
+        let job = known.due(T + 1801.0).unwrap();
+        assert_eq!((job.source, job.stand_in, job.locate), (Source::Backup, false, false));
+        known.finish(offline(), T + 1801.0);
+        assert_eq!((known.place(), known.conditions(T + 1801.0).cloud_low), (LEEDS, 1.0));
+    }
+
+    #[test]
+    fn another_source_stands_in_when_the_forecast_gets_old() {
+        let mut known = Known::new(Some(LEEDS), GUESS, None);
+        known.due(T);
+        known.finish(fetched(LEEDS, 100), T);
+        // The source goes away for good.
+        let (mut now, mut saved) = (T, None);
+        while saved.is_none() {
+            now += 1.0;
+            let Some(job) = known.due(now) else { continue };
+            assert_eq!(job.stand_in, now - T >= STAND_IN, "after {}", now - T);
+            let mut outcome = if job.stand_in { fetched(LEEDS, 0) } else { offline() };
+            if let Ok(fresh) = &mut outcome.forecast {
+                fresh.borrowed = true;
+            }
+            saved = known.finish(outcome, now);
+        }
+        assert!(now - T < STAND_IN + PATIENCE + 1.0);
+        assert_eq!(known.status().problem, Some(Problem::Source));
+        // Still asked first every time, also after a restart.
+        let mut again = Known::new(Some(LEEDS), GUESS, saved.as_ref());
+        for known in [&mut known, &mut again] {
+            assert!(known.due(now + REFRESH).unwrap().stand_in);
+            known.finish(fetched(LEEDS, 0), now + REFRESH);
+            assert_eq!(known.status().problem, None);
+            assert!(!known.due(now + 2.0 * REFRESH).unwrap().stand_in);
+        }
+    }
+
+    #[test]
+    fn a_first_start_need_not_wait_for_a_stand_in() {
+        let mut known = Known::new(Some(LEEDS), GUESS, None);
+        let mut tries = Vec::new();
+        for second in 0..600 {
+            if let Some(job) = known.due(T + second as f64) {
+                tries.push((second, job.stand_in));
+                known.finish(offline(), T + second as f64);
+            }
+        }
+        assert_eq!(tries[..3], [(0, false), (60, false), (180, true)]);
     }
 }

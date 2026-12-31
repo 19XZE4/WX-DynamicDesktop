@@ -11,7 +11,7 @@ use windows::Win32::UI::Controls::EM_SETCUEBANNER;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::compat::{AdjustWindowRectExForDpi, GetDpiForWindow, SystemParametersInfoForDpi};
+use crate::compat::GetDpiForWindow;
 use crate::theme;
 use crate::live::{self, City};
 
@@ -162,7 +162,7 @@ fn open() -> Result<()> {
         for control in [edit, list, ok] {
             theme::control(control, dark);
         }
-        let (back, field) = colors(dark);
+        let (back, field) = theme::colors(dark);
         OPEN.set(Some(Window {
             main,
             edit,
@@ -175,39 +175,7 @@ fn open() -> Result<()> {
             dark,
         }));
 
-        // In the middle of the screen the pointer is on, at that screen's scale.
-        let mut at = POINT::default();
-        let _ = GetCursorPos(&mut at);
-        let monitor = MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST);
-        let mut info =
-            MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = GetMonitorInfoW(monitor, &mut info);
-        let work = info.rcWork;
-        // Moving there first gives the window that monitor's DPI.
-        let _ = SetWindowPos(
-            main,
-            None,
-            work.left,
-            work.top,
-            0,
-            0,
-            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-        );
-        let dpi = GetDpiForWindow(main) as i32;
-        let mut frame = RECT { left: 0, top: 0, right: 380 * dpi / 96, bottom: 300 * dpi / 96 };
-        let style = WINDOW_STYLE(GetWindowLongPtrW(main, GWL_STYLE) as u32);
-        let ex = WINDOW_EX_STYLE(GetWindowLongPtrW(main, GWL_EXSTYLE) as u32);
-        let _ = AdjustWindowRectExForDpi(&mut frame, style, false, ex, dpi as u32);
-        let (width, height) = (frame.right - frame.left, frame.bottom - frame.top);
-        let _ = SetWindowPos(
-            main,
-            None,
-            (work.left + work.right - width) / 2,
-            (work.top + work.bottom - height) / 2,
-            width,
-            height,
-            SWP_NOZORDER | SWP_NOACTIVATE,
-        );
+        theme::center(main, 380, 300);
         lay_out();
 
         let cue = w!("Search for a city");
@@ -218,12 +186,6 @@ fn open() -> Result<()> {
         let _ = SetFocus(Some(edit));
     }
     Ok(())
-}
-
-/// Behind the window, and behind the text box and the list.
-fn colors(dark: bool) -> (COLORREF, COLORREF) {
-    let (back, field) = if dark { (0x202020, 0x2B2B2B) } else { (0xF3F3F3, 0xFFFFFF) };
-    (COLORREF(back), COLORREF(field))
 }
 
 fn close() {
@@ -253,16 +215,7 @@ unsafe fn lay_out() {
     let dpi = GetDpiForWindow(window.main);
     let px = |n: i32| n * dpi as i32 / 96;
 
-    let mut metrics =
-        NONCLIENTMETRICSW { cbSize: size_of::<NONCLIENTMETRICSW>() as u32, ..Default::default() };
-    let _ = SystemParametersInfoForDpi(
-        SPI_GETNONCLIENTMETRICS.0,
-        metrics.cbSize,
-        Some(&mut metrics as *mut _ as *mut _),
-        0,
-        dpi,
-    );
-    let old = std::mem::replace(&mut window.font, CreateFontIndirectW(&metrics.lfMessageFont));
+    let old = std::mem::replace(&mut window.font, theme::font(dpi));
     OPEN.set(Some(window));
 
     let mut client = RECT::default();
@@ -377,17 +330,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             }
         }
         WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => {
-            let dc = HDC(wp.0 as *mut _);
-            SetTextColor(dc, COLORREF(if window.dark { 0xFFFFFF } else { 0x1A1A1A }));
-            SetBkMode(dc, TRANSPARENT);
-            let (back, field) = colors(window.dark);
-            let (color, brush) = match msg {
-                WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => (field, window.field),
-                _ => (back, window.back),
-            };
-            // A list fills its rows with this color, not with the brush.
-            SetBkColor(dc, color);
-            return LRESULT(brush.0 as isize);
+            let field = matches!(msg, WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX);
+            theme::text(HDC(wp.0 as *mut _), window.dark, field);
+            return LRESULT(if field { window.field } else { window.back }.0 as isize);
         }
         WM_ERASEBKGND => {
             let mut client = RECT::default();
