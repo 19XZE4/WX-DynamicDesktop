@@ -89,8 +89,9 @@ struct Dome {
 }
 
 /// Separate heaps, each a crowd of domes around a broad body: across, width, and lowest point.
+/// Open sky has to stay between them, because the shader shows and hides each one whole.
 const HEAPS: [[f32; 3]; 5] =
-    [[0.10, 0.115, 0.095], [0.305, 0.078, 0.130], [0.485, 0.105, 0.075], [0.71, 0.122, 0.105], [0.90, 0.074, 0.140]];
+    [[0.10, 0.096, 0.095], [0.305, 0.066, 0.125], [0.485, 0.088, 0.075], [0.71, 0.102, 0.100], [0.90, 0.064, 0.130]];
 
 fn domes(seed: u32) -> Vec<Dome> {
     let mut state = seed;
@@ -178,8 +179,8 @@ fn mass(width: usize, m: &Mass) -> Block {
 /// Name, shape, opacity per unit of length, and how far up the camera looks.
 fn masses() -> [(&'static str, Mass, f32, f32); 3] {
     [
-        ("heaps", Mass { seed: 207, clumps: 8, flat: 1.3, cover: 0.05, clump: 1.25, lumps: 1.7, lump_size: 14,
-            torn: 1.45, comb: 1.1, soft: 0.44, round: true, low: [0.02, 0.06], high: [0.25, 0.32] }, 72.0, 0.12),
+        ("heaps", Mass { seed: 207, clumps: 8, flat: 1.3, cover: 0.05, clump: 1.25, lumps: 1.8, lump_size: 14,
+            torn: 2.3, comb: 1.3, soft: 0.55, round: true, low: [0.02, 0.06], high: [0.25, 0.32] }, 72.0, 0.12),
         ("bank", Mass { seed: 11, clumps: 6, flat: 1.4, cover: 0.45, clump: 1.9, lumps: 1.3, lump_size: 20,
             torn: 1.00, comb: 1.1, soft: 0.45, round: false, low: [0.03, 0.13], high: [0.25, 0.32] }, 60.0, 0.12),
         ("bands", Mass { seed: 640, clumps: 6, flat: 3.4, cover: 0.12, clump: 1.8, lumps: 0.6, lump_size: 16,
