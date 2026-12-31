@@ -65,7 +65,7 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
 fn cover(w: &Conditions) -> (f32, f32) {
     let open = (1.0 - w.cloud_low) * (1.0 - 0.85 * w.cloud_mid) * (1.0 - 0.35 * w.cloud_high);
     let falling = 1.0 - (1.0 - w.rain.max(w.snow)).powi(3);
-    let hidden = smooth(0.45, 1.0, 1.0 - open).max(0.9 * falling).max(w.thunder).max(w.fog);
+    let hidden = smooth(0.45, 1.0, 1.0 - open).max(0.9 * falling).max(w.thunder).max(w.fog.max(w.haze).max(w.smoke).max(w.dust));
     (hidden.min(1.0), smooth(0.6, 1.0, w.rain).max(w.thunder))
 }
 

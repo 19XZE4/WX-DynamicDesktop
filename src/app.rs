@@ -198,6 +198,7 @@ impl Wallpaper {
                 celestial: astro::celestial(1_782_043_200.0, place),
                 weather: Conditions::default(),
                 drift: [0.0; 2],
+                air: 0.0,
                 lightning: false,
                 view: View::default(),
                 ground: 1.0,
@@ -211,6 +212,7 @@ impl Wallpaper {
             celestial: astro::celestial(unix, self.live.place()),
             weather,
             drift: self.blend.drift,
+            air: self.blend.air,
             lightning: self.settings.lightning,
             view: View::default(),
             ground: 1.0, // set for each monitor when it is drawn

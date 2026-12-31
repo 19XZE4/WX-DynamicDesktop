@@ -56,7 +56,7 @@ struct Uniforms {
     haze: f32,
     smoke: f32,
     dust: f32,
-    spare: f32,
+    air: f32,
 }
 
 pub struct Renderer {
@@ -369,7 +369,9 @@ impl Renderer {
             let step = (scene.drift[0] - drift[0]).hypot(scene.drift[1] - drift[1]);
             at.elapsed() < CLOUDS_EVERY && step * canvas.size.0.min(canvas.size.1) as f32 * 16.0 / 9.0 < CLOUDS_STEP
         });
-        if !fresh || crate::precipitation::flashing(&scene.weather) {
+        let w = &scene.weather;
+        let foggy = w.fog + w.haze + w.smoke + w.dust > 0.01;
+        if !fresh || foggy || crate::precipitation::flashing(w) {
             unsafe {
                 // The finished clouds cannot be read while they are being drawn.
                 self.context.PSSetShaderResources(0, Some(&[None, Some(shapes)]));
@@ -492,7 +494,7 @@ impl Renderer {
             haze: weather.haze,
             smoke: weather.smoke,
             dust: weather.dust,
-            spare: 0.0,
+            air: scene.air,
         };
         let c = &self.context;
         c.UpdateSubresource(&self.uniforms, 0, None, &uniforms as *const _ as *const c_void, 0, 0);
