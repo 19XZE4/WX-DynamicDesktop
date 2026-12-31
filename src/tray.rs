@@ -246,9 +246,9 @@ unsafe fn fill(menu: HMENU, state: &State) -> Result<()> {
 
     let battery = submenu(menu, "On battery")?;
     for (item, value, text) in [
-        (Item::BatteryFull, Battery::Full, "Full animation"),
+        (Item::BatteryStill, Battery::Still, "Freeze animation"),
         (Item::BatterySlower, Battery::Slower, "Slower animation"),
-        (Item::BatteryStill, Battery::Still, "Still sky"),
+        (Item::BatteryFull, Battery::Full, "Full animation"),
     ] {
         add(battery, item, text, Mark::radio(settings.battery == value))?;
     }

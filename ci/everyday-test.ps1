@@ -130,8 +130,8 @@ Menu 's' ''
 Start-Sleep 1
 Check (-not (Get-ItemProperty $run).'WX-DynamicDesktop') 'and unregistered'
 
-Menu 'o {RIGHT} {DOWN} {DOWN} {ENTER}' ''
-Check (Setting 'battery = still') 'the battery choice is saved'
+Menu 'o {RIGHT} {DOWN} {ENTER}' ''
+Check (Setting 'unplugged = slower') 'the battery choice is saved'
 
 # Picking a city.
 Menu '{DOWN} {RIGHT} {DOWN} {ENTER}' ''
@@ -162,7 +162,7 @@ Shot 'city-dark'
 # Quitting must work with the city window open.
 [void][Desk]::PostMessageW((Control), 0x10, 0, 0)
 Check ($app.WaitForExit(5000)) 'closes with the city window open'
-Check (Setting 'battery = still') 'settings survive a restart'
+Check (Setting 'unplugged = slower') 'settings survive a restart'
 Set-ItemProperty $theme AppsUseLightTheme 1
 
 Get-Content $log | Write-Host
