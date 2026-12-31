@@ -15,11 +15,10 @@ pub fn wanted(scene: &Scene) -> Duration {
     let w = &scene.weather;
     let any = |amounts: &[f32]| amounts.iter().any(|&a| a > 0.01);
     // Falling drops need every frame down to the very last one.
-    // Banks of fog move much faster than clouds.
-    let fast = any(&[w.fog, w.haze, w.smoke, w.dust]);
-    let weather = if w.rain > 0.0 || w.snow > 0.0 || w.thunder > 0.0 || fast {
+    let weather = if w.rain > 0.0 || w.snow > 0.0 || w.thunder > 0.0 {
         Duration::from_millis(33)
-    } else if any(&[w.cloud_low, w.cloud_mid, w.cloud_high]) {
+    // Banks of fog pass faster than clouds, but are too soft for the steps to show.
+    } else if any(&[w.cloud_low, w.cloud_mid, w.cloud_high, w.fog, w.haze, w.smoke, w.dust]) {
         Duration::from_millis(66)
     } else {
         Duration::MAX
@@ -192,6 +191,8 @@ mod tests {
         let clear = wanted(&scene);
         scene.weather.cloud_high = 0.4;
         let cloudy = wanted(&scene);
+        scene.weather.fog = 0.8;
+        assert_eq!(cloudy, wanted(&scene));
         scene.weather.snow = 0.2;
         assert!(clear > cloudy && cloudy > wanted(&scene));
         scene.weather.snow = 0.001;
