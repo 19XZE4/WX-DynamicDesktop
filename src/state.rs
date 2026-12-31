@@ -52,6 +52,8 @@ pub struct Celestial {
     pub sun: [f32; 3],
     /// Degrees above the horizon.
     pub sun_altitude: f32,
+    /// 1 while the sun is in the east, 0 in the west. Dawn and dusk differ in colour.
+    pub morning: f32,
     pub moon: [f32; 3],
     /// 0 new, 0.5 full, 1 new again.
     pub moon_phase: f32,
