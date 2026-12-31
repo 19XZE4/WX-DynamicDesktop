@@ -56,6 +56,28 @@ impl Conditions {
 }
 
 impl Conditions {
+    /// The nearest weather that can be drawn. One value that is not a number would otherwise
+    /// stay in the fade, and in how far the clouds have moved, until the app is restarted.
+    pub fn drawable(&self) -> Conditions {
+        let within = |v: f32, most: f32| if v.is_nan() { 0.0 } else { v.clamp(0.0, most) };
+        let amount = |v: f32| within(v, 1.0);
+        Conditions {
+            cloud_low: amount(self.cloud_low),
+            cloud_mid: amount(self.cloud_mid),
+            cloud_high: amount(self.cloud_high),
+            fog: amount(self.fog),
+            haze: amount(self.haze),
+            smoke: amount(self.smoke),
+            dust: amount(self.dust),
+            rain: amount(self.rain),
+            snow: amount(self.snow),
+            thunder: amount(self.thunder),
+            // Stronger than any wind ever measured.
+            wind_speed: within(self.wind_speed, 120.0),
+            wind_from: if self.wind_from.is_finite() { self.wind_from.rem_euclid(360.0) } else { 0.0 },
+        }
+    }
+
     /// Moves each amount up to `most` further towards `to`, stopping there.
     fn finish(&mut self, to: &Conditions, most: f32) {
         let close = |now: &mut f32, to: f32| *now += (to - *now).clamp(-most, most);
@@ -155,6 +177,7 @@ impl Blend {
     /// the last call, `moving` how much of it was animated: a still sky keeps its clouds
     /// in place but still follows the weather. `south` as in [`screen_wind`].
     pub fn step(&mut self, target: Conditions, south: bool, real: f32, moving: f32) -> Conditions {
+        let target = target.drawable();
         let shown = match self.shown {
             None => target,
             Some(now) => {
@@ -242,6 +265,29 @@ mod tests {
             blend.step(rain, true, 1.0, 1.0);
         }
         assert!(blend.step(rain, true, 1.0, 1.0).rain > 0.99);
+    }
+
+    #[test]
+    fn nonsense_does_not_stay_in_the_sky() {
+        let good = Conditions { cloud_low: 0.5, wind_speed: 5.0, wind_from: 270.0, ..Default::default() };
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, -7.0] {
+            let nonsense = Conditions {
+                cloud_low: bad, cloud_mid: bad, cloud_high: bad, fog: bad, haze: bad, smoke: bad,
+                dust: bad, rain: bad, snow: bad, thunder: bad, wind_speed: bad, wind_from: bad,
+            };
+            let mut blend = Blend::default();
+            for weather in [nonsense, good, nonsense] {
+                let c = blend.step(weather, true, 1.0, 1.0);
+                let amounts = [c.cloud_low, c.cloud_mid, c.cloud_high, c.fog, c.haze, c.smoke, c.dust, c.rain, c.snow, c.thunder];
+                assert!(amounts.iter().all(|v| (0.0..=1.0).contains(v)), "{bad}: {c:?}");
+                assert!((0.0..=DRIFT_END).contains(&blend.drift[0]) && (0.0..=AIR_TURN).contains(&blend.air), "{bad}");
+            }
+            for _ in 0..3600 {
+                blend.step(good, true, 1.0, 1.0);
+            }
+            let end = blend.step(good, true, 1.0, 1.0);
+            assert!((end.cloud_low - 0.5).abs() < 1e-3 && end.rain == 0.0, "{bad}: {end:?}");
+        }
     }
 
     #[test]
