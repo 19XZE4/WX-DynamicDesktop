@@ -357,6 +357,32 @@ fn smaller(w: usize, h: usize, px: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Clears away the scraps that float below the main body of cloud: hanging alone in the open
+/// sky, they would catch the eye every time the texture comes round.
+fn tidy(w: usize, h: usize, px: &mut [u8]) {
+    const REACH: u32 = 14;
+    // Steps from the main body, which is all solid cloud connected to the middle row.
+    let mut steps = vec![u32::MAX; w * h];
+    let mut next: std::collections::VecDeque<usize> =
+        (0..w).map(|x| h / 2 * w + x).filter(|&i| px[i * 4 + 3] > 200).collect();
+    next.iter().for_each(|&i| steps[i] = 0);
+    while let Some(i) = next.pop_front() {
+        let (x, y) = (i % w, i / w);
+        for n in [y * w + (x + 1) % w, y * w + (x + w - 1) % w, i.saturating_sub(w), (i + w).min(w * h - 1)] {
+            let solid = steps[i] == 0 && px[n * 4 + 3] > 120;
+            let far = if solid { 0 } else { steps[i] + 1 };
+            if far < steps[n] && far <= REACH {
+                steps[n] = far;
+                if solid { next.push_front(n) } else { next.push_back(n) }
+            }
+        }
+    }
+    for i in w * h / 2..w * h {
+        let left = REACH - steps[i].min(REACH);
+        px[i * 4 + 3] = (px[i * 4 + 3] as u32 * left / REACH) as u8;
+    }
+}
+
 /// All the drawings as one compressed BC7 texture array, the way src/weather.rs reads it:
 /// width, height, slices and mips as u32, then every level of every slice.
 fn pack(from: &Path, to: &Path) {
@@ -368,6 +394,9 @@ fn pack(from: &Path, to: &Path) {
         let mut px = vec![0; reader.output_buffer_size()];
         let info = reader.next_frame(&mut px).unwrap();
         let (mut w, mut h) = (info.width as usize, info.height as usize);
+        if matches!(*name, "heaps" | "bank") {
+            tidy(w, h, &mut px);
+        }
         // As long as both sides are whole blocks of 4 pixels.
         let mips = w.trailing_zeros().min(h.trailing_zeros()) - 1;
         if i == 0 {
