@@ -100,9 +100,6 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
     let full = 0.5 - 0.5 * dot(sky.sun, sky.moon);
     let moon_up = smooth(-1.5, 4.0, moon_altitude);
     let moonlight = full * full * moon_up * (1.0 - smooth(0.0, 0.5, day)) * clear;
-    for stop in &mut stops {
-        *stop = std::array::from_fn(|i| stop[i] + [0.010, 0.018, 0.034][i] * moonlight);
-    }
 
     let moon_tint = mix(look.cloud_light, [0.42, 0.50, 0.68], moonlight);
     let stars = look.stars * (1.0 - 0.30 * moonlight) * clear;
@@ -157,7 +154,7 @@ impl Paint {
                 *x = (*x * main[0] - view.left) / size[0];
             }
         }
-        self.glare.middle = [0.5 * main[0] - view.left, 0.56 * size[1]];
+        self.glare.middle = [0.5 * main[0] - view.left, 0.62 * size[1]];
         self
     }
 }
@@ -197,8 +194,8 @@ fn glare(time: f32) -> Glare {
         }),
         ray_strength: [0.7 + 0.3 * wave(311.0), 0.6 + 0.3 * wave(257.0)],
         ghost_sway: [0.035 * wave(211.0), 0.035 * turns(time, 163.0).cos()],
-        core: 0.036 * (1.0 + 0.03 * wave(420.0) + 0.02 * wave(673.0)),
-        ring_radius: 0.385 + 0.008 * wave(283.0),
+        core: 0.066 * (1.0 + 0.03 * wave(420.0) + 0.02 * wave(673.0)),
+        ring_radius: 0.280 + 0.005 * wave(283.0),
         ghosts: std::array::from_fn(|i| {
             0.7 + 0.3 * (turns(time, 230.0 + 37.0 * i as f32) + 2.1 * i as f32).sin()
         }),
