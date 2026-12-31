@@ -120,6 +120,16 @@ float3 draw_moon(float3 color, float2 at, float px) {
     return lerp(color, moon, edge * moon_disc);
 }
 
+// Complex multiplication: adds the angles of two directions, without any arctangent.
+float2 turned(float2 a, float2 b) {
+    return float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
+}
+
+// Narrow beams in the directions where the given multiple of the angle lines up.
+float ray(float2 multiple, float phase, float sharp) {
+    return pow(abs(dot(multiple, float2(cos(phase), -sin(phase)))), sharp);
+}
+
 float3 draw_sun(float3 color, float2 at) {
     float2 sun = float2(sun_pos.x * aspect, sun_pos.y);
     float2 d = at - sun;
@@ -135,11 +145,12 @@ float3 draw_sun(float3 color, float2 at) {
     // The glare breathes and its rays creep round. Whole turns an hour, as for the stars.
     const float turn = 6.2831853 / 3600.0;
     float breath = 1 + 0.035 * sin(time * turn * 420) + 0.02 * sin(time * turn * 673);
-    float angle = atan2(d.y, d.x);
-    float a = angle + 0.10 * sin(time * turn * 97);
-    float rays = pow(abs(cos(a * 3.0 + 0.4)), 26) * 0.9
-               + pow(abs(cos(a * 4.0 + 1.3 - 0.12 * sin(time * turn * 151))), 34) * 0.7
-               + pow(abs(cos(a * 7.0 + 2.1 + 0.20 * sin(time * turn * 113))), 18) * 0.35;
+    float2 u = d / max(r, 1e-5);
+    float2 u2 = turned(u, u), u3 = turned(u2, u), u4 = turned(u2, u2), u7 = turned(u4, u3);
+    float creep = 0.10 * sin(time * turn * 97);
+    float rays = ray(u3, 0.4 + creep * 3, 26) * 0.9
+               + ray(u4, 1.3 - 0.12 * sin(time * turn * 151), 34) * 0.7
+               + ray(u7, 2.1 + 0.20 * sin(time * turn * 113), 18) * 0.35;
     float core = 0.040 * breath;
     float disc = 1 - smoothstep(core * 0.62, core * 1.28, r);
     float corona = exp(-max(r - core * 0.7, 0) * 26 / breath);
