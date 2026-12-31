@@ -1,6 +1,7 @@
 //! The colours and the light of the sky: turns what is up there and the weather into the
 //! values the shaders paint with, on the processor, once per frame. Owner: stage 2.
 
+mod cloud_colours;
 mod palette;
 pub mod scenes;
 
@@ -59,13 +60,16 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-/// How much the weather hides the sky behind it, and how far it darkens it. Ordinary rain
-/// and snow look like any closed cloud; only heavy rain and storms are darker.
-fn cover(w: &Conditions) -> (f32, f32) {
+/// How much the weather hides the sun and stars, how far it darkens the sky, how much of it
+/// is behind cloud, and how much the colours of closed cloud take over. Only heavy rain and
+/// storms are darker than other rain.
+fn cover(w: &Conditions) -> (f32, f32, f32, f32) {
     let open = (1.0 - w.cloud_low) * (1.0 - 0.85 * w.cloud_mid) * (1.0 - 0.35 * w.cloud_high);
     let falling = 1.0 - (1.0 - w.rain.max(w.snow)).powi(3);
-    let hidden = smooth(0.62, 1.0, 1.0 - open).max(0.9 * falling).max(w.thunder).max(w.fog.max(w.haze).max(w.smoke).max(w.dust));
-    (hidden.min(1.0), smooth(0.6, 1.0, w.rain).max(w.thunder))
+    let murk = w.thunder.max(w.fog).max(w.haze).max(w.smoke).max(w.dust);
+    let hidden = smooth(0.62, 1.0, 1.0 - open).max(0.9 * falling).max(murk).min(1.0);
+    let closing = smooth(0.80, 0.98, 1.0 - open).max(smooth(0.0, 0.10, w.rain.max(w.snow))).max(murk).min(1.0);
+    (hidden, smooth(0.6, 0.95, w.rain).max(w.thunder), 1.0 - open, closing)
 }
 
 /// How long a picture of this sky can stay up before a new one is worth drawing: smooth
@@ -87,22 +91,21 @@ pub fn frame_time(celestial: &Celestial, weather: &Conditions, time: f32) -> Dur
 pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
     let look = scenes::look(&sky.scenes, sky.morning_on_left);
     let moon_altitude = sky.moon[1].clamp(-1.0, 1.0).asin().to_degrees();
-    let (hidden, heavy) = cover(weather);
+    let (hidden, heavy, covered, closing) = cover(weather);
     let clear = 1.0 - hidden;
     let day = look.day;
 
     let mut stops = look.stops;
-    // Broken cloud in the evening goes with a sky of its own. In the morning it does not.
-    let low_sun = smooth(0.0, 0.06, day) * (1.0 - smooth(0.50, 0.80, day));
-    let evening = 1.0 - sky.scenes[scenes::DAWN] - sky.scenes[scenes::SUNRISE];
-    let under = low_sun * evening * smooth(0.05, 0.32, weather.cloud_low);
-    for (stop, colour) in stops.iter_mut().zip(palette::under_cloud(day)).skip(1) {
-        *stop = mix(*stop, colour, under);
+    let high_sun = sky.scenes[scenes::MORNING] + sky.scenes[scenes::MIDDAY] + sky.scenes[scenes::AFTERNOON];
+    let [partly, mostly] = palette::broken();
+    for (i, stop) in stops.iter_mut().enumerate() {
+        let below = mix(partly[i], mostly[i], smooth(0.45, 0.76, covered));
+        *stop = mix(*stop, below, high_sun * smooth(0.10, 0.45, covered));
     }
     let falls = |amount: f32| (4.0 * amount).min(1.0);
     let wet = falls(weather.rain.max(weather.thunder));
     for (stop, closed) in stops.iter_mut().zip(palette::overcast(day, wet, heavy, falls(weather.snow))) {
-        *stop = mix(*stop, closed, 0.97 * hidden);
+        *stop = mix(*stop, closed, closing);
     }
 
     // How much of the moon is lit, as seen from here.
@@ -110,16 +113,16 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
     let moon_up = smooth(-1.5, 4.0, moon_altitude);
     let moonlight = full * full * moon_up * (1.0 - smooth(0.0, 0.5, day)) * clear;
 
-    let moon_tint = mix(look.cloud_light, [0.42, 0.50, 0.68], moonlight);
+    let [direct, shadow] = cloud_colours::pair(&sky.scenes, day, weather, heavy, moonlight);
     let stars = look.stars * (1.0 - 0.30 * moonlight) * clear;
     let (meteor, meteor_light) = meteor(time, SCREEN);
     let wander = |an_hour: f32| turns(time, an_hour).sin_cos();
     let ((s1, c1), (s2, c2)) = (wander(70.0), wander(53.0));
     Paint {
         stops: std::array::from_fn(|i| [stops[i][0], stops[i][1], stops[i][2], palette::HEIGHTS[i]]),
-        direct: mix(moon_tint, look.cloud_light, day),
+        direct,
         day,
-        shadow: mix(stops[1], stops[2], 0.5).map(|v| v * (0.80 + 0.05 * day)),
+        shadow,
         hidden,
         sun_pos: look.sun,
         moon_pos: moon_place(sky.moon),
@@ -204,7 +207,7 @@ fn glare(time: f32) -> Glare {
         ray_strength: [0.7 + 0.3 * wave(311.0), 0.6 + 0.3 * wave(257.0)],
         ghost_sway: [0.035 * wave(211.0), 0.035 * turns(time, 163.0).cos()],
         core: 0.066 * (1.0 + 0.03 * wave(420.0) + 0.02 * wave(673.0)),
-        ring_radius: 0.330 + 0.005 * wave(283.0),
+        ring_radius: 0.264 + 0.005 * wave(283.0),
         ghosts: std::array::from_fn(|i| {
             0.7 + 0.3 * (turns(time, 230.0 + 37.0 * i as f32) + 2.1 * i as f32).sin()
         }),
