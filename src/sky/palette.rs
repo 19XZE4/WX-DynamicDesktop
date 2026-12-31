@@ -6,23 +6,46 @@ pub type Rgb = [f32; 3];
 /// Where the four gradient colours sit, from the top of the screen to the bottom.
 pub const HEIGHTS: [f32; 4] = [0.0, 0.37, 0.68, 1.0];
 
-/// The sky behind closed cloud, which barely changes from top to bottom.
-/// `heavy` is 1 in heavy rain and storms.
-pub fn overcast(day: f32, heavy: f32) -> [Rgb; 4] {
-    const DAY: [u32; 4] = [0x66758A, 0x566881, 0x4E627D, 0x475976];
-    const DAY_HEAVY: [u32; 4] = [0x4E5E72, 0x405063, 0x384759, 0x303D4F];
-    const NIGHT: [u32; 4] = [0x222536, 0x24293C, 0x252A3F, 0x252D44];
-    const NIGHT_HEAVY: [u32; 4] = [0x2E3342, 0x2A303F, 0x283040, 0x2A3446];
+/// The sky behind closed cloud, by night, in low sun and by day, matched to Apple's in the
+/// same weather. `wet` and `snow` say what falls, from 0 to 1; `heavy` is 1 in heavy rain
+/// and storms. In low sun Apple's rain is as dark as at night, and dry cloud is still light.
+pub fn overcast(day: f32, wet: f32, heavy: f32, snow: f32) -> [Rgb; 4] {
+    type Times = [[u32; 4]; 3];
+    const DRY: Times = [
+        [0x262C38, 0x1F2631, 0x1D232F, 0x262E42],
+        [0x7A8EA1, 0x738A9E, 0x7389A0, 0x7C8E9E],
+        [0x73808F, 0x6A7888, 0x667686, 0x5E6C7C],
+    ];
+    const RAIN: Times = [
+        [0x2C3649, 0x293345, 0x253146, 0x203046],
+        [0x2C3649, 0x293345, 0x253146, 0x203046],
+        [0x6E7F93, 0x67788C, 0x5C6C80, 0x3F4E62],
+    ];
+    const HEAVY: Times = [
+        [0x343845, 0x2F323F, 0x2F313D, 0x353B4A],
+        [0x343845, 0x2F323F, 0x2F313D, 0x353B4A],
+        [0x4E6070, 0x3A4A57, 0x314050, 0x2B3B50],
+    ];
+    // No recording of snow at night was found.
+    const SNOW: Times = [
+        [0x2A3246, 0x262E42, 0x262F45, 0x2A344C],
+        [0x607699, 0x566C8C, 0x4C6486, 0x475D7F],
+        [0x98AFCD, 0x7890AE, 0x6C849F, 0x527092],
+    ];
+    let low = (day / 0.45).min(1.0);
+    let high = ((day - 0.45) / 0.40).clamp(0.0, 1.0);
     std::array::from_fn(|i| {
-        let night = blend(hex(NIGHT[i]), hex(NIGHT_HEAVY[i]), heavy);
-        blend(night, blend(hex(DAY[i]), hex(DAY_HEAVY[i]), heavy), day)
+        let at = |times: &Times| blend(blend(hex(times[0][i]), hex(times[1][i]), low), hex(times[2][i]), high);
+        let rain = blend(at(&RAIN), at(&HEAVY), heavy);
+        blend(blend(at(&DRY), at(&SNOW), snow), rain, wet)
     })
 }
 
-/// The sky below broken cloud while the sun is low: indigo, with dusty pink at the bottom.
+/// The sky below broken cloud in the evening: periwinkle over copper at sunset, and later
+/// violet that lightens to clay.
 pub fn under_cloud(day: f32) -> [Rgb; 4] {
-    const DUSK: [u32; 4] = [0x1C2146, 0x262A58, 0x2C2F62, 0x4A3F6A];
-    const SUNSET: [u32; 4] = [0x3A4680, 0x4A5A9C, 0x6470AA, 0xA88796];
+    const DUSK: [u32; 4] = [0x161C3C, 0x333A60, 0x4A4768, 0x6E5668];
+    const SUNSET: [u32; 4] = [0x3A4E86, 0x5C71A5, 0x958CA2, 0xBE8468];
     std::array::from_fn(|i| blend(hex(DUSK[i]), hex(SUNSET[i]), (day / 0.45).min(1.0)))
 }
 

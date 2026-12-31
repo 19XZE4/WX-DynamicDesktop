@@ -190,7 +190,7 @@ float3 draw_sun(float3 color, float2 at) {
         float shafts = pow(saturate(0.5 + 0.5 * dot(u7, float2(0.28, 0.96))), 12) * (0.5 + 0.5 * dot(u3, beam_phase.xy))
                      + pow(saturate(0.5 + 0.5 * dot(u11, float2(-0.70, 0.71))), 14) * (0.5 + 0.5 * dot(u2, beam_phase.zw));
         float reach = smoothstep(0.06, 0.28, r) * exp(-r * 1.3);
-        color = screen(color, float3(0.80, 0.90, 1.0) * (sun_disc * sun_beams * 0.10 * shafts * reach));
+        color = screen(color, float3(0.80, 0.90, 1.0) * (sun_disc * sun_beams * 0.065 * shafts * reach));
     }
 
     // What the lens adds, all of it slowly shifting.
@@ -199,15 +199,15 @@ float3 draw_sun(float3 color, float2 at) {
     float2 axis = middle - sun + ghost_sway;
     float3 flare = 0;
     // A wide rainbow, whose middle lies below the sun. The air inside it is a little mauve.
-    float2 q = d - float2(0.08 * axis.x, 0.135);
+    float2 q = d - float2(0.08 * axis.x, 0.155);
     float o = length(q);
     [branch] if (o < ring_radius + 0.12) {
         float side = 0.75 + 0.25 * sin(ring_phase + dot(q, float2(5, 7)));
         float3 band = (o - ring_radius - float3(-0.016, 0.006, 0.026)) / float3(0.022, 0.025, 0.021);
         float3 violet = (o - ring_radius + 0.042) / 0.018;
         flare = exp(-band * band) * float3(0.100, 0.120, 0.095) * side
-              + exp(-violet * violet) * float3(0.022, 0, 0.018) * side
-              + float3(0.050, 0.036, 0.004) * (1 - smoothstep(ring_radius - 0.05, ring_radius + 0.02, o));
+              + exp(-violet * violet) * float3(0.012, 0, 0.006) * side
+              + float3(0.062, 0.042, 0.0) * (1 - smoothstep(ring_radius - 0.05, ring_radius + 0.02, o));
     }
     // Ghosts in a line from the sun through the middle of the picture, the first one a
     // violet smudge right below it.
@@ -217,11 +217,11 @@ float3 draw_sun(float3 color, float2 at) {
         const float3 cold = float3(0.62, 0.80, 1.0);
         float2 e = (d - normalize(axis) * 0.115) / float2(0.026, 0.0075);
         flare += float3(0.36, 0.30, 0.65) * exp(-dot(e, e)) * ghost_light.w;
-        flare += cold * ghost(d, axis, 0.36, 0.021) * ghost_light.x * 0.105;
-        flare += cold * ghost(d, axis, 0.80, 0.017) * ghost_light.y * 0.070;
+        flare += cold * ghost(d, axis, 0.36, 0.021) * ghost_light.x * 0.135;
+        flare += cold * ghost(d, axis, 0.80, 0.017) * ghost_light.y * 0.110;
         float2 g = (d - axis * 0.98) / 0.026;
         float g2 = dot(g, g);
-        flare += cold * (saturate((1.15 - g2) * 3) * (0.25 + 0.75 * g2 * g2)) * ghost_light.z * 0.085;
+        flare += cold * (saturate((1.15 - g2) * 3) * (0.65 + 0.35 * g2 * g2)) * ghost_light.z * 0.100;
     }
     return screen(color, flare * lens);
 }
