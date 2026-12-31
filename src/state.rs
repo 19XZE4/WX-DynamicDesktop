@@ -146,11 +146,18 @@ impl Blend {
         };
         self.shown = Some(shown);
         let wind = screen_wind(&shown);
-        self.drift[0] += wind[0] * moving;
-        self.drift[1] += wind[1] * moving;
+        self.drift = drifted(self.drift, wind, moving);
         shown
     }
 }
+
+/// Moves the clouds on. Starting over at `DRIFT_END` keeps the numbers small: without it the
+/// clouds would move in steps after some days, and then stop. The shaders hide the jump.
+pub fn drifted(drift: [f32; 2], wind: [f32; 2], seconds: f32) -> [f32; 2] {
+    let on = |i: usize| (drift[i] + wind[i] * seconds).rem_euclid(DRIFT_END);
+    [on(0), on(1)]
+}
+const DRIFT_END: f32 = 100.0;
 
 /// Wind as cloud movement across the picture, in widths of a 16:9 picture per second. The view
 /// faces the equator side, so wind from the west moves clouds one way all day.
@@ -170,6 +177,20 @@ mod tests {
         let a = Conditions { wind_from: 350.0, ..Default::default() };
         let b = Conditions { wind_from: 10.0, ..Default::default() };
         assert!(a.mix(&b, 0.5).wind_from.min(360.0 - a.mix(&b, 0.5).wind_from) < 0.01);
+    }
+
+    #[test]
+    fn clouds_still_move_after_weeks() {
+        let wind = screen_wind(&Conditions { wind_speed: 3.0, wind_from: 270.0, ..Default::default() });
+        for start in [0.001, 50.0, 99.999] {
+            let mut drift = [start, 0.0];
+            for _ in 0..3000 {
+                drift = drifted(drift, wind, 1.0 / 30.0);
+                assert!((0.0..=DRIFT_END).contains(&drift[0]));
+            }
+            let moved = (drift[0] - start + 1.5 * DRIFT_END).rem_euclid(DRIFT_END) - 0.5 * DRIFT_END;
+            assert!((moved / (wind[0] * 100.0) - 1.0).abs() < 0.05, "{start}: {moved}");
+        }
     }
 
     #[test]
