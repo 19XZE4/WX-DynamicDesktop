@@ -272,12 +272,8 @@ unsafe fn fill(menu: HMENU, state: &State) -> Result<()> {
 
     add(menu, Item::Lightning, "L&ightning flashes", Mark::check(settings.lightning))?;
     add(menu, Item::Pause, "&Pause animation", Mark::check(state.paused))?;
-    let lock_screen = if lockscreen::refused() {
-        "Show on loc&k screen (Windows refused)"
-    } else {
-        "Show on loc&k screen"
-    };
-    add(menu, Item::LockScreen, lock_screen, Mark::check(settings.lock_screen))?;
+    let lock_screen = format!("Show on loc&k screen{}", lockscreen::trouble());
+    add(menu, Item::LockScreen, &lock_screen, Mark::check(settings.lock_screen))?;
     separator(menu)?;
     let start = Mark::check(state.start_with_windows);
     add(menu, Item::StartWithWindows, "&Start with Windows", start)?;
