@@ -175,6 +175,8 @@ pub fn move_air(air: [f32; 2], c: &Conditions, seconds: f32) -> [f32; 2] {
 /// Keeps what is shown moving smoothly towards what is reported.
 pub struct Blend {
     shown: Option<Conditions>,
+    /// Goes ahead of `shown` to the new weather. Following it, a fade starts gently.
+    ahead: Conditions,
     /// Finer than what is drawn, or thousands of small steps would add up to a wrong one.
     pub drift: [f64; 2],
     pub air: [f32; 2],
@@ -185,13 +187,14 @@ pub struct Blend {
 impl Default for Blend {
     fn default() -> Blend {
         let drift = first_drift();
-        Blend { shown: None, drift, air: [drift[0] as f32 % AIR_TURN; 2], wind: [0.0; 2], fading: false }
+        Blend { shown: None, ahead: Conditions::default(), drift, air: [drift[0] as f32 % AIR_TURN; 2], wind: [0.0; 2], fading: false }
     }
 }
 
 impl Blend {
-    /// Most of the way there after this many seconds.
-    const PACE: f32 = 90.0;
+    /// A quarter of the way there after this many seconds, and nearly all after five times as
+    /// many. The start must be slow: a tenth of the rain already gives the sky its colours.
+    const PACE: f32 = 60.0;
     /// Every amount closes in by at least this much a second. Without it a fade never ends,
     /// and the last drops of a shower keep falling for hours.
     const LEAST: f32 = 0.0002;
@@ -202,11 +205,18 @@ impl Blend {
     pub fn step(&mut self, target: Conditions, south: bool, real: f32, moving: f32) -> Conditions {
         let target = target.drawable();
         let shown = match self.shown {
-            None => target,
+            None => {
+                self.ahead = target;
+                target
+            }
             Some(now) => {
-                let mut next = now.mix(&target, 1.0 - (-real / Self::PACE).exp());
-                next.finish(&target, Self::LEAST * real);
-                next
+                let closer = |from: Conditions, to: &Conditions| {
+                    let mut next = from.mix(to, 1.0 - (-real / Self::PACE).exp());
+                    next.finish(to, Self::LEAST * real);
+                    next
+                };
+                self.ahead = closer(self.ahead, &target);
+                closer(now, &self.ahead)
             }
         };
         self.shown = Some(shown);
@@ -281,7 +291,7 @@ mod tests {
     fn clouds_follow_the_sun_in_an_east_wind() {
         let east = Conditions { wind_speed: 5.0, wind_from: 90.0, ..Default::default() };
         let noon = 1_805_889_600.0;
-        let mut blend = Blend { shown: Some(east), drift: [50.0, 50.0], air: [0.0; 2], ..Default::default() };
+        let mut blend = Blend { shown: Some(east), ahead: east, drift: [50.0, 50.0], air: [0.0; 2], ..Default::default() };
         for latitude in [50.0, -50.0] {
             let sky = |hours: f64| crate::astro::celestial(noon + hours * 3600.0, Place { latitude, longitude: 0.0 });
             let sun = sky(4.0).sun[0] - sky(-4.0).sun[0];
@@ -299,7 +309,14 @@ mod tests {
         let rain = Conditions { rain: 1.0, ..Default::default() };
         assert_eq!(blend.step(Conditions::default(), true, 1.0, 1.0).rain, 0.0);
         let r = blend.step(rain, true, 1.0, 1.0).rain;
-        assert!(r > 0.0 && r < 0.05);
+        assert!(r > 0.0 && r < 0.001, "starts gently");
+        let mut last = [r; 2];
+        for _ in 0..29 {
+            let r = blend.step(rain, true, 1.0, 1.0).rain;
+            assert!(r - last[1] > last[1] - last[0], "and gathers pace");
+            last = [last[1], r];
+        }
+        assert!((0.05..0.12).contains(&last[1]), "{last:?}");
         for _ in 0..600 {
             blend.step(rain, true, 1.0, 1.0);
         }
