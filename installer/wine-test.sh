@@ -97,8 +97,7 @@ wine "$app/uninstall.exe" /S
 check "uninstall closes the app" copies 0
 gone() { for _ in $(seq 50); do [ -e "$1" ] || return 0; sleep 0.2; done; ls -R "$1"; false; }
 check "removes the app's folder" gone "$app"
-pictures="$(dirname "$(dirname "$local")")/Pictures"
-saved() { for _ in $(seq 50); do grep -qs beach "$pictures/Lock screen before WX-DynamicDesktop.jpg" && return; sleep 0.2; done; ls -la "$pictures"; false; }
+saved() { for _ in $(seq 50); do grep -qs beach "$work"/prefix/drive_c/users/*/Pictures/"Lock screen before WX-DynamicDesktop.jpg" && return; sleep 0.2; done; false; }
 check "saves a lock screen picture it cannot put back" saved
 check "removes the settings" gone "$local/WX-DynamicDesktop"
 check "removes the Start menu entry" gone "$menu"
