@@ -50,7 +50,8 @@ struct Uniforms {
     drift: [f32; 2],
     wind: [f32; 2],
     lightning: f32,
-    unused: [f32; 3],
+    ground: f32,
+    unused: [f32; 2],
 }
 
 pub struct Renderer {
@@ -479,7 +480,8 @@ impl Renderer {
             drift: scene.drift,
             wind: crate::state::screen_wind(weather),
             lightning: scene.lightning as u32 as f32,
-            unused: [0.0; 3],
+            ground: scene.ground,
+            unused: [0.0; 2],
         };
         let c = &self.context;
         c.UpdateSubresource(&self.uniforms, 0, None, &uniforms as *const _ as *const c_void, 0, 0);
