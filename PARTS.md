@@ -1,6 +1,6 @@
 # How the app fits together
 
-`app.rs` runs one loop. For each monitor that is due a frame it builds a `Scene` from the
+`app.rs` runs one loop, and `guard.rs` starts the app again if that hangs or crashes. For each monitor that is due a frame it builds a `Scene` from the
 clock, the place and the weather, and hands it to `render.rs`, which draws it into a window
 that `desktop.rs` placed behind the icons.
 
@@ -8,7 +8,7 @@ Every file has one owner, the thread named here.
 
 | Part | Files | Owner |
 | --- | --- | --- |
-| Skeleton, merging to main | `app.rs` `render.rs` `shaders.rs` `usage.rs` `quality.rs` `measure.rs` `state.rs` `shot.rs` `main.rs` `log.rs` `shaders/common.hlsl` `shaders/compose.hlsl` `ci/` `PARTS.md` `Cargo.toml` | Plan live weather wallpaper app |
+| Skeleton, merging to main | `app.rs` `guard.rs` `compat.rs` `render.rs` `shaders.rs` `usage.rs` `quality.rs` `recovery.rs` `fault.rs` `measure.rs` `state.rs` `shot.rs` `main.rs` `log.rs` `shaders/common.hlsl` `shaders/compose.hlsl` `ci/` `PARTS.md` `Cargo.toml` | Plan live weather wallpaper app |
 | Desktop layer, monitors | `desktop.rs` `span.rs` | Fit the sky to every monitor |
 | Sky, sun, moon, stars, preview | `astro.rs` `sky/` `preview.rs` `shaders/sky.hlsl` `shaders/sky_light.hlsl` | Build day and night sky |
 | Clouds, weather picker | `shaders/weather.hlsl` `weather.rs` `assets/clouds.bin` `tools/cloudbake/` | Build animated clouds, rain and snow |
@@ -29,6 +29,8 @@ Nick compared two cloud styles and picked the one on main; the second is not mer
 graphics use" own no files: they report to the owner, or send a small pull request the owner agrees to.
 
 Rules every part relies on:
+- The app starts on Windows 10 version 1607 (build 14393) and newer. Look up any function newer
+  than the first Windows 10 in `compat.rs`: importing it stops the app from starting at all.
 - Nothing called from the loop may block. Network and location run on their own thread.
 - Files marked as free of Windows in `main.rs` must still pass `cargo test` on Linux. Put
   Windows calls in them behind `#[cfg(windows)]`.
@@ -44,11 +46,21 @@ under Wine there is no graphics card, and the cloud pass looks many times dearer
   so. If you change when `clouds()` draws something, change that function too.
 - In rain and snow the clouds are redrawn about 15 times a second, not on every frame. In
   thunder, and when they move fast, on every frame.
-- Compiled shaders are kept in `shaders.bin` next to the log. It renews itself when they change.
+- `installer/build.sh` puts compiled shaders into the app. Other builds compile them on their first
+  start and keep them in `shaders.bin` next to the log, which renews itself when they change.
 
 - Slow graphics: `quality.rs` watches the graphics time and makes the picture softer in steps,
   aiming for 5% on integrated graphics. A card with its own memory keeps the full look unless
   drawing takes over 20%. `--render out.bmp quality=4` and `--measure quality=4` show a step.
+
+## When the graphics fail
+
+`recovery.rs` decides: try again after 1, 2, 4... seconds, and after three failures in ten minutes
+draw in software for an hour. When the app itself crashes or hangs, `guard.rs` starts it again, from
+the second time in a row without the graphics card. `starting.txt` does the same for starts that
+ended without a trace: the fourth avoids the card. Too little memory means a softer picture, or a sky without clouds for a
+minute. `ci/wine-faults.sh` forces each failure (`--features faults`) and prints the logs.
+Return errors from Direct3D calls instead of unwrapping them.
 
 ## Building and looking at it on Linux
 
@@ -59,6 +71,7 @@ under Wine there is no graphics card, and the cloud pass looks many times dearer
 To draw one frame to a file: `wx-dynamicdesktop.exe --render out.bmp sun=-3 cloud_low=0.6`.
 `src/shot.rs` lists the keys.
 To draw every line of `ci/samples.txt` to pictures with Wine: `ci/wine-samples.sh [folder]`.
+To hang and crash the app on purpose with Wine: `ci/guard-test.sh`.
 
 `installer/build.sh [folder]` builds the app and its installer, and zips the installer.
 `installer/wine-test.sh` then installs, upgrades and uninstalls it with Wine. The installer
