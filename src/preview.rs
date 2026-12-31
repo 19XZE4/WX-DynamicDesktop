@@ -1,4 +1,4 @@
-//! `--preview`: an ordinary window that shows each scene of the day.
+//! `--preview`: an ordinary window that shows each scene of the day in any weather.
 //! Pick one and it fades in and plays at its real speed. Owner: stage 2.
 //!
 //! Optional: `lat=51.5 lon=-0.1`. Without them, a place is guessed from the time zone.
@@ -21,6 +21,7 @@ use crate::state::{Celestial, Conditions, Place, Scene};
 use crate::{astro, log, state};
 
 const SCENE: usize = 1;
+const WEATHER: usize = 3;
 const TIMER: usize = 1;
 /// How long a picked scene takes to fade in.
 const FADE: f64 = 4.0;
@@ -33,6 +34,7 @@ thread_local! {
 struct Preview {
     window: HWND,
     scene: HWND,
+    picker: HWND,
     text: HWND,
     font: HFONT,
     renderer: Renderer,
@@ -51,6 +53,8 @@ struct Preview {
     stars: f32,
     /// What the weather picker chose.
     weather: Conditions,
+    /// What `weather` is on its way to: the line picked in the list.
+    chosen: Conditions,
 
     seconds: f64,
     drift: [f32; 2],
@@ -103,6 +107,7 @@ impl Preview {
         self.last = now;
         self.seconds += passed;
         self.since += passed;
+        self.weather = self.weather.mix(&self.chosen, 1.0 - (-3.0 * passed as f32).exp());
         let wind = state::screen_wind(&self.weather);
         self.drift[0] += wind[0] * passed as f32;
         self.drift[1] += wind[1] * passed as f32;
@@ -189,7 +194,7 @@ impl Preview {
         (width, height - self.scale(BAR))
     }
 
-    /// Puts the controls in one row along the bottom. A weather picker goes after the scene.
+    /// Puts the controls in one row along the bottom.
     fn lay_out(&mut self) {
         let height = self.client().1;
         let s = |v| self.scale(v);
@@ -200,6 +205,7 @@ impl Preview {
             x += wide + s(8);
         };
         put(self.scene, s(170), s(400)); // The height includes the open list.
+        put(self.picker, s(150), s(400));
         put(self.text, s(210), s(28));
     }
 
@@ -212,7 +218,7 @@ impl Preview {
                 Some(&mut metrics as *mut _ as *mut _), 0, GetDpiForWindow(self.window),
             );
             let font = CreateFontIndirectW(&metrics.lfMessageFont);
-            for control in [self.scene, self.text] {
+            for control in [self.scene, self.picker, self.text] {
                 SendMessageW(control, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
             }
             let _ = DeleteObject(std::mem::replace(&mut self.font, font).into());
@@ -289,9 +295,17 @@ fn start() -> Result<()> {
             SendMessageW(scene, CB_ADDSTRING, None, Some(LPARAM(name.as_ptr() as isize)));
         }
         SendMessageW(scene, CB_SETCURSEL, Some(WPARAM(0)), None);
+        let picker = control(w!("COMBOBOX"), PCWSTR::null(), tab | WS_VSCROLL.0 | CBS_DROPDOWNLIST as u32, WEATHER)?;
+        for (name, _) in crate::weather::presets() {
+            let name = HSTRING::from(name);
+            SendMessageW(picker, CB_ADDSTRING, None, Some(LPARAM(name.as_ptr() as isize)));
+        }
+        SendMessageW(picker, CB_SETCURSEL, Some(WPARAM(0)), None);
         let mut preview = Preview {
             window,
             scene,
+            picker,
+            chosen: Conditions::default(),
             text: control(w!("STATIC"), PCWSTR::null(), 0x200, 0)?, // SS_CENTERIMAGE
             font: HFONT::default(),
             renderer: Renderer::new()?,
@@ -304,7 +318,7 @@ fn start() -> Result<()> {
             stars: 0.0,
             weather: Conditions::default(),
             seconds: 0.0,
-            drift: [0.0; 2],
+            drift: crate::state::first_drift(),
             last: Instant::now(),
         };
         log::write(&format!("preview: {} at {place:?}", preview.renderer.adapter));
@@ -348,6 +362,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_COMMAND if wp.0 & 0xFFFF == SCENE && (wp.0 >> 16) as u32 == CBN_SELCHANGE => {
             let line = SendMessageW(HWND(lp.0 as *mut _), CB_GETCURSEL, None, None).0;
             with(|p| p.pick(line.max(0) as usize));
+        }
+        WM_COMMAND if wp.0 & 0xFFFF == WEATHER && (wp.0 >> 16) as u32 == CBN_SELCHANGE => {
+            let line = SendMessageW(HWND(lp.0 as *mut _), CB_GETCURSEL, None, None).0;
+            if let Some((_, weather)) = crate::weather::presets().get(line.max(0) as usize) {
+                with(|p| p.chosen = *weather);
+            }
         }
         WM_DPICHANGED => {
             let r = &*(lp.0 as *const RECT);

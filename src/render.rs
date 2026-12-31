@@ -92,7 +92,8 @@ fn half(size: (u32, u32)) -> (u32, u32) {
 
 impl Renderer {
     pub fn new() -> Result<Renderer> {
-        // WARP is Windows' software renderer, for PCs without a usable graphics driver.
+        // WARP is Windows' software renderer, for PCs without a usable graphics driver or
+        // with one too old for the compressed cloud textures.
         let (device, context) = create_device(D3D_DRIVER_TYPE_HARDWARE)
             .or_else(|_| create_device(D3D_DRIVER_TYPE_WARP))?;
         unsafe {
@@ -418,7 +419,7 @@ fn create_device(kind: D3D_DRIVER_TYPE) -> Result<(ID3D11Device, ID3D11DeviceCon
             kind,
             HMODULE::default(),
             D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            Some(&[D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0]),
+            Some(&[D3D_FEATURE_LEVEL_11_0]),
             D3D11_SDK_VERSION,
             Some(&mut device),
             None,
