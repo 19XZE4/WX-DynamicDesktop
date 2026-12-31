@@ -45,6 +45,7 @@ struct WxLight {
     float shafts;       // of light that fall from drizzling cloud
     float large;        // how much larger clouds are drawn on a high picture
     float bands, puffs, bank, far_bank;             // how much there is of each layer
+    float towers;       // heaps in front of the bank of a thunderstorm
     float wisps;        // pale scraps in front of a dry closed sky and drifting below it
     float bands_low, puffs_low, bank_low, far_low;  // where each of them ends
     float3 flicker;     // see wx_flicker()
@@ -56,7 +57,7 @@ WxLight wx_light() {
     light.closed = closed;
     light.bright = cloud_light();
     light.shade = cloud_shadow();
-    light.glow = 0.35 * day * closed * thunder;
+    light.glow = 0.10 * day * closed * thunder;
     // On a vertical screen, as on a phone, the clouds take up as much of the width.
     light.large = clamp(tall, 1.0, 2.2);
 
@@ -68,6 +69,7 @@ WxLight wx_light() {
     float some = smoothstep(0.08, 0.34, cloud_low);
     light.puffs = some * (1.0 - joined) * (1.0 - drizzle);
     light.bank = joined * (1.0 - drizzle);
+    light.towers = closed * smoothstep(0.1, 0.6, thunder);
     light.puffs_low = lerp(0.385 - 0.025 * day, 0.405, closed);
     light.heavy = closed * smoothstep(0.55, 0.90, rain) * (1.0 - thunder);
     light.bank_low = 0.33 + 0.065 * closed + 0.07 * light.heavy - 0.02 * saturate(3.0 * snow) + 0.06 * thunder + (0.080 - 0.042 * day) * (1.0 - closed);
@@ -198,7 +200,7 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
             // Far behind the bright domes it is only a soft mass.
             float4 s = wx_boil(at, 1, swirl, 90.0, 0.010, wx_level(scale * light.large) + (j == 0 ? 2.0 * light.huge : 0.0));
             float a = s.a * show * wx_end(at) * melts;
-            float3 color = lerp(wx_lit(s, light, place, 0.10 + 0.17 * firm, 0.90 - 0.17 * firm), far, j == 0 ? 0.55 : 0.0);
+            float3 color = lerp(wx_lit(s, light, place, 0.10 + (0.17 + 0.20 * thunder * day) * firm, 0.90 - 0.17 * firm), far, j == 0 ? 0.55 : 0.30 * light.towers);
             color += flash * (0.25 + s.b);
             sum = wx_over(sum, float4(color * a, a));
         }
@@ -229,10 +231,28 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
             }
         }
     }
+    // Towers in front of a thunderstorm, two rows of heaps with bright rims and deep shade.
+    [branch] if (light.towers > 0.004) {
+        for (int k = 0; k < 2; k++) {
+            float scale = k == 0 ? 0.95 : 0.70;
+            float2 at = wx_at(x, uv.y, light, scale, k == 0 ? 0.26 : 0.34, 0.86, k == 0 ? 1.71 : 2.33, 0.29 + 0.41 * k);
+            float3 heap = wx_heap(at.x);
+            float patch = cloud_shapes.SampleLevel(linear_wrap_u, float3((x + heap.x * 2.0 * scale * light.large) * 0.19 - drift.x * 0.62 + 0.33 + 0.4 * k, 0.35 + 0.3 * k, 3), 3).b;
+            float show = light.towers * smoothstep(0.30, 0.44, patch);
+            [branch] if (show > 0.004) {
+                at.y += 0.60 * clamp(0.50 - patch, -0.12, 0.25);
+                float4 s = wx_boil(at, 0, swirl, 90.0, 0.010, wx_level(scale * light.large));
+                // Their undersides melt into the rain.
+                float a = 0.92 * s.a * show * wx_end(at) * heap.z * (1.0 - 0.6 * smoothstep(0.12, 0.34, uv.y / light.large));
+                float3 color = wx_lit(s, light, place, 0.20, 0.80) * (1.0 - 0.30 * smoothstep(0.52, 0.76, at.y)) + flash * (0.25 + s.b);
+                sum = wx_over(sum, float4(color * a, a));
+            }
+        }
+    }
     [branch] if (light.wisps > 0.004) sum = wx_bands(sum, float2(x, uv.y), light, place, swirl, behind, 0.17 * light.wisps, 0.44, 0.80, 0.0, 0.75, 0.57);
     // The clouds are darkest right overhead, except in drizzle and snow.
     float open_top = lerp(0.60 - 0.36 * light.bank, 0.06 + 0.10 * light.bank, saturate(4.0 * day));
-    float closed_top = max(max(0.20 * light.heavy, max(0.28 * light.wisps, 0.04 * smoothstep(0.2, 0.5, rain)) * day), 0.38 * thunder * (1.0 - day));
+    float closed_top = max(max(0.20 * light.heavy, max(0.28 * light.wisps, 0.04 * smoothstep(0.2, 0.5, rain)) * day), 0.26 * thunder * (1.0 - day));
     sum.rgb *= 1.0 - float3(1.0, 0.97, 0.85) * lerp(open_top, closed_top, light.closed) * (1.0 - smoothstep(0.0, lerp(0.17, 0.11, max(day, light.closed)), uv.y / light.large));
     return sum;
 }
