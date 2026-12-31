@@ -4,7 +4,10 @@ use std::cell::Cell;
 
 use windows::core::{w, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, POINT};
-use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
+use windows::Win32::Graphics::Gdi::{
+    CreateBitmap, DeleteObject, MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY,
+};
+use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -28,7 +31,7 @@ const RETRY_TIMER: usize = 3;
 const RETRY_MS: u32 = 2000;
 
 thread_local! {
-    /// The icon the retry timer should add.
+    /// The icon in the tray, or the one the retry timer should add.
     static ICON: Cell<HICON> = const { Cell::new(HICON(std::ptr::null_mut())) };
 }
 
@@ -70,21 +73,26 @@ unsafe extern "system" fn retry(window: HWND, _: u32, timer: usize, _: u32) {
 
 pub struct Tray {
     window: HWND,
-    icon: HICON,
 }
 
 impl Tray {
     pub fn new(window: HWND) -> Result<Tray> {
-        let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
-        let tray = Tray { window, icon: draw_icon(size)? };
+        ICON.set(draw_icon(icon_size())?);
+        let tray = Tray { window };
         tray.show();
         Ok(tray)
     }
 
-    /// Also called again when Explorer restarts, because the old icon goes with it.
+    /// Also called again when Explorer restarts, because the old icon goes with it. Explorer
+    /// says the same when the display scale changes, so the icon is drawn anew at that size.
     pub fn show(&self) {
-        ICON.set(self.icon);
-        if !add_icon(self.window, self.icon) {
+        if let Ok(icon) = draw_icon(icon_size()) {
+            let old = ICON.replace(icon);
+            unsafe {
+                let _ = DestroyIcon(old);
+            }
+        }
+        if !add_icon(self.window, ICON.get()) {
             // Explorer can be too busy just after signing in. Without the icon there would
             // be no way to reach the app, so keep trying.
             crate::log::write("tray icon could not be added yet, will keep trying");
@@ -99,9 +107,8 @@ impl Drop for Tray {
     fn drop(&mut self) {
         unsafe {
             let _ = KillTimer(Some(self.window), RETRY_TIMER);
-            ICON.set(HICON::default());
             let _ = Shell_NotifyIconW(NIM_DELETE, &data(self.window));
-            let _ = DestroyIcon(self.icon);
+            let _ = DestroyIcon(ICON.take());
         }
     }
 }
@@ -224,44 +231,47 @@ fn pop_up(window: HWND, state: &State) -> Option<Item> {
     }
 }
 
+/// The letter after each & is its key. Windows acts on a key at once only when no other item
+/// in the same menu shares it.
 unsafe fn fill(menu: HMENU, state: &State) -> Result<()> {
     let settings = &state.settings;
 
-    let location = submenu(menu, "Location")?;
+    let location = submenu(menu, "&Location")?;
     let city = match &settings.location {
         Location::City { name, .. } => Some(name),
         Location::Automatic => None,
     };
     let off = state.location_off && city.is_none();
-    let automatic = if off { "Automatic (off in Windows)" } else { "Automatic" };
+    let automatic = if off { "&Automatic (off in Windows)" } else { "&Automatic" };
     add(location, Item::Automatic, automatic, Mark::radio(city.is_none()))?;
     if let Some(name) = city {
-        add(location, Item::CurrentCity, name, Mark::Radio)?;
+        // A single & would underline the next letter instead of showing.
+        add(location, Item::CurrentCity, &name.replace('&', "&&"), Mark::Radio)?;
     }
-    add(location, Item::ChooseCity, "Choose city…", Mark::None)?;
+    add(location, Item::ChooseCity, "&Choose city…", Mark::None)?;
     if off {
         separator(location)?;
-        add(location, Item::LocationSettings, "Turn on location in Windows…", Mark::None)?;
+        add(location, Item::LocationSettings, "&Turn on location in Windows…", Mark::None)?;
     }
 
-    let battery = submenu(menu, "On battery")?;
+    let battery = submenu(menu, "&On battery")?;
     for (item, value, text) in [
-        (Item::BatteryStill, Battery::Still, "Freeze animation"),
-        (Item::BatterySlower, Battery::Slower, "Slower animation"),
-        (Item::BatteryFull, Battery::Full, "Full animation"),
+        (Item::BatteryStill, Battery::Still, "F&reeze animation"),
+        (Item::BatterySlower, Battery::Slower, "&Slower animation"),
+        (Item::BatteryFull, Battery::Full, "&Full animation"),
     ] {
         add(battery, item, text, Mark::radio(settings.battery == value))?;
     }
 
-    add(menu, Item::Lightning, "Lightning flashes", Mark::check(settings.lightning))?;
-    add(menu, Item::Pause, "Pause animation", Mark::check(state.paused))?;
+    add(menu, Item::Lightning, "L&ightning flashes", Mark::check(settings.lightning))?;
+    add(menu, Item::Pause, "&Pause animation", Mark::check(state.paused))?;
     separator(menu)?;
     let start = Mark::check(state.start_with_windows);
-    add(menu, Item::StartWithWindows, "Start with Windows", start)?;
-    add(menu, Item::Preview, "Preview…", Mark::None)?;
-    add(menu, Item::OpenLog, "Open log", Mark::None)?;
+    add(menu, Item::StartWithWindows, "&Start with Windows", start)?;
+    add(menu, Item::Preview, "Pre&view…", Mark::None)?;
+    add(menu, Item::OpenLog, "Open lo&g", Mark::None)?;
     separator(menu)?;
-    add(menu, Item::Quit, "Quit", Mark::None)
+    add(menu, Item::Quit, "&Quit", Mark::None)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -292,10 +302,8 @@ unsafe fn separator(menu: HMENU) -> Result<()> {
 }
 
 unsafe fn add(menu: HMENU, item: Item, text: &str, mark: Mark) -> Result<()> {
-    // A single & would underline the next letter instead of showing.
-    let text = HSTRING::from(text.replace('&', "&&"));
     let id = item as usize;
-    AppendMenuW(menu, MF_STRING, id, &text)?;
+    AppendMenuW(menu, MF_STRING, id, &HSTRING::from(text))?;
     match mark {
         Mark::None => {}
         Mark::Check => {
@@ -307,6 +315,17 @@ unsafe fn add(menu: HMENU, item: Item, text: &str, mark: Mark) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The size of tray icons at the main screen's scale as it is now. The plain system metric
+/// stays at the scale the app started with.
+fn icon_size() -> i32 {
+    unsafe {
+        let (mut dpi, mut same) = (96, 96);
+        let main = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+        let _ = GetDpiForMonitor(main, MDT_EFFECTIVE_DPI, &mut dpi, &mut same);
+        GetSystemMetricsForDpi(SM_CXSMICON, dpi).max(16)
+    }
 }
 
 /// A sun with a cloud in front of it, drawn at whatever size the tray wants.
@@ -346,5 +365,55 @@ fn draw_icon(size: i32) -> Result<HICON> {
         let _ = DeleteObject(color.into());
         let _ = DeleteObject(mask.into());
         icon
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every item's text, menu by menu.
+    unsafe fn texts(menu: HMENU, out: &mut Vec<Vec<String>>) {
+        let mut here = Vec::new();
+        for i in 0..GetMenuItemCount(Some(menu)) {
+            let mut text = [0u16; 128];
+            let len = GetMenuStringW(menu, i as u32, Some(&mut text), MF_BYPOSITION);
+            if len > 0 {
+                here.push(String::from_utf16_lossy(&text[..len as usize]));
+            }
+            let sub = GetSubMenu(menu, i);
+            if !sub.is_invalid() {
+                texts(sub, out);
+            }
+        }
+        out.push(here);
+    }
+
+    #[test]
+    fn no_two_items_in_a_menu_share_a_key() {
+        for location_off in [false, true] {
+            let state = State {
+                location_off,
+                settings: Settings::default(),
+                paused: false,
+                start_with_windows: false,
+            };
+            let mut menus = Vec::new();
+            unsafe {
+                let menu = CreatePopupMenu().unwrap();
+                fill(menu, &state).unwrap();
+                texts(menu, &mut menus);
+                let _ = DestroyMenu(menu);
+            }
+            assert!(menus.iter().any(|m| m[0] == "F&reeze animation"));
+            for menu in menus {
+                let mut keys: Vec<_> =
+                    menu.iter().map(|t| t.split_once('&').unwrap().1[..1].to_lowercase()).collect();
+                keys.sort();
+                let all = keys.len();
+                keys.dedup();
+                assert_eq!(keys.len(), all, "{menu:?}");
+            }
+        }
     }
 }
