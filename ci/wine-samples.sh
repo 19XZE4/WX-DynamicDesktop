@@ -25,11 +25,21 @@ wine() {
 if [ -z "$WXDD_XVFB" ]; then
     WXDD_XVFB=1 exec xvfb-run -a -s "-screen 0 1280x1024x24" "$0" "$out" "$@"
 fi
-grep -v '^#' "$root/ci/samples.txt" | while read -r name keys; do
-    [ -n "$name" ] || continue
-    if [ $# -gt 0 ] && [[ " $* " != *" $name "* ]]; then continue; fi
-    # shellcheck disable=SC2086
-    wine "$work/wx-dynamicdesktop.exe" --render "Z:$out/$name.bmp" width=1280 height=720 $keys </dev/null
+# The first start sets up Wine; after that several can run side by side.
+wine cmd /c exit </dev/null
+draw() {
+    name=$1; shift
+    wine "$work/wx-dynamicdesktop.exe" --render "Z:$out/$name.bmp" width=1280 height=720 "$@" </dev/null
     convert "$out/$name.bmp" "$out/$name.png" && rm "$out/$name.bmp"
     echo "$out/$name.png"
-done
+}
+failed=0
+while read -r name keys; do
+    [ -n "$name" ] || continue
+    if [ $# -gt 0 ] && [[ " $* " != *" $name "* ]]; then continue; fi
+    while [ "$(jobs -rp | wc -l)" -ge "$(nproc)" ]; do wait -n || failed=1; done
+    # shellcheck disable=SC2086
+    draw "$name" $keys &
+done < <(grep -v '^#' "$root/ci/samples.txt")
+while [ -n "$(jobs -p)" ]; do wait -n || { [ $? = 127 ] && break; failed=1; }; done
+exit $failed
