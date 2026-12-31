@@ -2,9 +2,11 @@
 //! For checking the picture from scripts. Owner: the skeleton.
 //!
 //! Keys: width, height, time, unix, lat, lon, sun (altitude in degrees, overrides the
-//! clock), scene (0 night to 8 dusk, shows only that one), ground (0 to 1), and every field of `Conditions`.
+//! clock), scene (0 night to 8 dusk, shows only that one), left (where the picture starts in the
+//! row of sky, in heights, as if next to a 16:9 main monitor), ground (0 to 1), drift, and every field of `Conditions`.
 
 use crate::render::Renderer;
+use crate::span::View;
 use crate::state::{Conditions, Place, Scene};
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -13,6 +15,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let (mut time, mut unix, mut sun) = (10.0f32, 1_782_057_600.0f64, None);
     let mut place = Place { latitude: 40.0, longitude: -75.0 };
     let mut scene_only = None;
+    let mut drift = None;
+    let mut view = View::default();
     let mut ground = 1.0f32;
     let mut c = Conditions::default();
     for option in options {
@@ -27,8 +31,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "lat" => place.latitude = v,
             "lon" => place.longitude = v,
             "sun" => sun = Some(f),
+            "drift" => drift = Some([f, 0.0]),
             "ground" => ground = f,
             "scene" => scene_only = Some(v as usize),
+            "left" => view = View { left: f, main: Some([16.0 / 9.0, 1.0]) },
             "cloud_low" => c.cloud_low = f,
             "cloud_mid" => c.cloud_mid = f,
             "cloud_high" => c.cloud_high = f,
@@ -55,8 +61,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         celestial.scenes = std::array::from_fn(|i| (i == only) as u8 as f32);
     }
     let wind = crate::state::screen_wind(&c);
-    let scene = Scene { time, celestial, weather: c, drift: [wind[0] * time, wind[1] * time],
-        air: crate::state::move_air(0.0, &c, time), lightning: true, ground };
+    let scene = Scene { time, celestial, weather: c, drift: drift.unwrap_or([wind[0] * time, wind[1] * time]),
+        air: crate::state::move_air(0.0, &c, time), lightning: true, ground, view };
 
     let renderer = Renderer::new().map_err(|e| e.to_string())?;
     let bgra = renderer.image(width, height, &scene).map_err(|e| e.to_string())?;

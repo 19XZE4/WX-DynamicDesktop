@@ -21,7 +21,7 @@ static const float3 WX_AIR_NIGHT[4][4] = {
     { float3(0.169, 0.157, 0.149), float3(0.216, 0.192, 0.174), float3(0.163, 0.147, 0.131), float3(0.157, 0.137, 0.125) },
 };
 
-// A bank of fog: `wide` is one turn of the texture in screen heights, `speed` how many of
+// A bank of fog: `wide` is one turn of the texture in units of the shorter side, `speed` how many of
 // them pass while `air` grows by one. Pressed flat, as Apple's are.
 float wx_bank(float2 at, float wide, float speed, float2 from) {
     float2 p = float2(at.x / wide + air * speed, at.y * 1.25 / wide) + from;
@@ -34,8 +34,8 @@ float4 wx_fog(float4 sum, float2 uv) {
     float total = dot(parts, 1.0);
     if (total <= 0.004) return sum;
     parts /= total;
-    float down = uv.y;
-    float2 at = float2(uv.x * aspect, uv.y);
+    float down = uv.y / tall;
+    float2 at = float2(sky_row(uv), uv.y);
 
     // The even colour of the air. It stays bright until the sun is well down.
     float bright = pow(saturate(day), 0.6);

@@ -18,6 +18,7 @@ use crate::live::Live;
 use crate::log;
 use crate::render::{Renderer, Surface};
 use crate::settings::Settings;
+use crate::span::{self, View};
 use crate::state::{Blend, Conditions, Place, Scene};
 use crate::tray::{self, Command, Tray};
 use crate::usage::Meter;
@@ -52,6 +53,7 @@ struct Attached {
 
 struct Screen {
     monitor: RECT,
+    view: View,
     /// `Scene::ground` on this monitor.
     ground: f32,
     surface: Surface,
@@ -198,6 +200,7 @@ impl Wallpaper {
                 drift: [0.0; 2],
                 air: 0.0,
                 lightning: false,
+                view: View::default(),
                 ground: 1.0,
             };
         }
@@ -211,6 +214,7 @@ impl Wallpaper {
             drift: self.blend.drift,
             air: self.blend.air,
             lightning: self.settings.lightning,
+            view: View::default(),
             ground: 1.0, // set for each monitor when it is drawn
         }
     }
@@ -233,21 +237,23 @@ impl Wallpaper {
         let attached =
             self.attached.insert(Attached { layer, windows: Vec::new(), screens: Vec::new() });
         let result = (|| -> Result<()> {
-            for rect in desktop::monitors() {
+            let monitors = desktop::monitors();
+            let edges: Vec<_> = monitors.iter().map(|m| [m.left, m.top, m.right, m.bottom]).collect();
+            for (rect, view) in monitors.into_iter().zip(span::share(&edges)) {
                 let hwnd = layer.create_window(rect)?;
                 attached.windows.push(hwnd);
                 let size = ((rect.right - rect.left) as u32, (rect.bottom - rect.top) as u32);
                 let surface = renderer.surface(hwnd, size)?;
                 // Draw before showing, so there is never an empty flash.
                 let ground = pace::ground(rect);
-                renderer.draw(&surface, &Scene { ground, ..scene })?;
-                attached.screens.push(Screen { monitor: rect, ground, surface, next_frame: Instant::now() });
+                renderer.draw(&surface, &Scene { ground, view, ..scene })?;
+                attached.screens.push(Screen { monitor: rect, view, ground, surface, next_frame: Instant::now() });
                 unsafe {
                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 }
                 log::write(&format!(
-                    "monitor {}x{} at {},{}",
-                    size.0, size.1, rect.left, rect.top
+                    "monitor {}x{} at {},{}, sky from {:.2}",
+                    size.0, size.1, rect.left, rect.top, view.left
                 ));
             }
             Ok(())
@@ -282,7 +288,7 @@ impl Wallpaper {
                         Some(wait) => {
                             // A flash of lightning must not stay up in a held picture.
                             let lightning = scene.lightning && wait <= HELD;
-                            renderer.draw(&screen.surface, &Scene { lightning, ground: screen.ground, ..scene })?;
+                            renderer.draw(&screen.surface, &Scene { lightning, ground: screen.ground, view: screen.view, ..scene })?;
                             // Counted from when it was due, so small delays do not add up.
                             screen.next_frame = (screen.next_frame + wait).max(now);
                             self.frames += 1;

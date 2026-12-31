@@ -185,6 +185,7 @@ mod tests {
             drift: [0.0; 2],
             air: 0.0,
             lightning: true,
+            view: Default::default(),
             ground: 1.0,
         };
         scene.celestial.sun_altitude = 40.0;
