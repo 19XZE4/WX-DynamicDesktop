@@ -18,8 +18,8 @@ use crate::live::Live;
 use crate::log;
 use crate::quality::{self, Governor};
 use crate::render::{Renderer, Surface};
-use crate::settings::Settings;
-use crate::span::{self, View};
+use crate::settings::{Monitors, Settings};
+use crate::span::{self, Edges, View};
 use crate::state::{Blend, Conditions, Place, Scene};
 use crate::tray::{self, Command, Tray};
 use crate::usage::Meter;
@@ -27,6 +27,8 @@ use crate::{astro, pace, startup, theme};
 
 /// Longest wait between turns of the loop, so that paused monitors notice they can go on.
 const IDLE: Duration = Duration::from_secs(1);
+/// Longer than the wait between two frames of a moving sky.
+const TOGETHER: Duration = Duration::from_millis(100);
 const CHECK: Duration = Duration::from_secs(2);
 /// Frames further apart than this are a held picture, not movement.
 const HELD: Duration = Duration::from_secs(2);
@@ -123,6 +125,8 @@ impl Wallpaper {
             if old.location != self.settings.location {
                 self.live = Live::start(&self.settings);
             }
+            // Shown at once, by the frame that a change of settings asks for.
+            self.arrange();
         }
         if REBUILD.take() {
             self.detach();
@@ -132,9 +136,7 @@ impl Wallpaper {
         if now >= self.next_check {
             self.next_check = now + CHECK;
             // The taskbar can move or start hiding itself without a word.
-            for screen in self.attached.iter_mut().flat_map(|a| &mut a.screens) {
-                screen.ground = pace::ground(screen.monitor);
-            }
+            self.arrange();
             if !self.healthy() {
                 self.detach();
                 if let Err(error) = self.attach() {
@@ -271,22 +273,21 @@ impl Wallpaper {
             self.attached.insert(Attached { layer, windows: Vec::new(), screens: Vec::new() });
         let result = (|| -> Result<()> {
             let monitors = desktop::monitors();
-            let edges: Vec<_> = monitors.iter().map(|m| [m.left, m.top, m.right, m.bottom]).collect();
-            for (rect, view) in monitors.into_iter().zip(span::share(&edges)) {
+            let places = layout(&monitors, self.settings.monitors);
+            for (rect, (view, ground)) in monitors.into_iter().zip(places) {
                 let hwnd = layer.create_window(rect)?;
                 attached.windows.push(hwnd);
                 let size = ((rect.right - rect.left) as u32, (rect.bottom - rect.top) as u32);
                 let surface = renderer.surface(hwnd, size)?;
                 // Draw before showing, so there is never an empty flash.
-                let ground = pace::ground(rect);
                 renderer.draw(&surface, &Scene { ground, view, ..scene })?;
                 attached.screens.push(Screen { monitor: rect, view, ground, surface, next_frame: Instant::now() });
                 unsafe {
                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 }
                 log::write(&format!(
-                    "monitor {}x{} at {},{}, sky from {:.2}",
-                    size.0, size.1, rect.left, rect.top, view.left
+                    "monitor {}x{} at {},{}",
+                    size.0, size.1, rect.left, rect.top
                 ));
             }
             Ok(())
@@ -302,6 +303,15 @@ impl Wallpaper {
         Ok(())
     }
 
+    /// Gives each monitor its part of the sky.
+    fn arrange(&mut self) {
+        let Some(attached) = &mut self.attached else { return };
+        let monitors: Vec<RECT> = attached.screens.iter().map(|s| s.monitor).collect();
+        for (screen, place) in attached.screens.iter_mut().zip(layout(&monitors, self.settings.monitors)) {
+            (screen.view, screen.ground) = place;
+        }
+    }
+
     fn draw(&mut self) -> Result<Duration> {
         let now = Instant::now();
         if pace::changed() {
@@ -312,11 +322,13 @@ impl Wallpaper {
         let due = |s: &Screen| s.next_frame <= now;
         let Some(attached) = &self.attached else { return Ok(IDLE) };
         if attached.screens.iter().any(due) {
+            // In one sky the monitors move together, or things would jump between them.
+            let soon = if self.settings.monitors == Monitors::Span { now + TOGETHER } else { now };
             let scene = self.scene(now.duration_since(self.last_scene).as_secs_f32());
             self.last_scene = now;
             let drawn = self.frames;
             if let (Some(renderer), Some(attached)) = (&self.renderer, &mut self.attached) {
-                for screen in attached.screens.iter_mut().filter(|s| s.next_frame <= now) {
+                for screen in attached.screens.iter_mut().filter(|s| s.next_frame <= soon) {
                     match pace::interval(screen.monitor, &scene, &self.settings) {
                         Some(wait) => {
                             // A flash of lightning must not stay up in a held picture.
@@ -354,6 +366,18 @@ impl Wallpaper {
             attached.layer.repaint();
         }
     }
+}
+
+/// The view of each monitor and its `Scene::ground`.
+fn layout(monitors: &[RECT], how: Monitors) -> Vec<(View, f32)> {
+    let edges: Vec<Edges> = monitors.iter().map(|m| [m.left, m.top, m.right, m.bottom]).collect();
+    let views = match how {
+        Monitors::Span => span::across(&edges),
+        Monitors::Each => span::each(&edges),
+    };
+    let taskbars: Vec<f32> = monitors.iter().map(|&m| pace::ground(m)).collect();
+    let grounds = span::grounds(&edges, &views, &taskbars);
+    views.into_iter().zip(grounds).collect()
 }
 
 fn quality_file() -> std::path::PathBuf {

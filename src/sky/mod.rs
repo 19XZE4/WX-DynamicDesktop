@@ -4,7 +4,6 @@
 mod palette;
 pub mod scenes;
 
-use crate::span::View;
 use crate::state::{Celestial, Conditions};
 use palette::Rgb;
 use std::time::Duration;
@@ -74,7 +73,7 @@ fn cover(w: &Conditions) -> (f32, f32) {
 pub fn frame_time(celestial: &Celestial, weather: &Conditions, time: f32) -> Duration {
     let p = paint(celestial, weather, time);
     // Looks a little ahead, so that the slow pace cannot sleep through a shooting star.
-    let soon = meteor(time + 0.1).1 > 0.0 || p.meteor_light > 0.0;
+    let soon = meteor(time + 0.1, SCREEN).1 > 0.0 || p.meteor_light > 0.0;
     Duration::from_millis(if soon && p.stars > 0.6 {
         16
     } else if p.stars > 0.02 || p.sun_disc > 0.02 || p.mist > 0.02 {
@@ -113,7 +112,7 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
 
     let moon_tint = mix(look.cloud_light, [0.42, 0.50, 0.68], moonlight);
     let stars = look.stars * (1.0 - 0.30 * moonlight) * clear;
-    let (meteor, meteor_light) = meteor(time);
+    let (meteor, meteor_light) = meteor(time, SCREEN);
     let wander = |an_hour: f32| turns(time, an_hour).sin_cos();
     let ((s1, c1), (s2, c2)) = (wander(70.0), wander(53.0));
     Paint {
@@ -155,16 +154,15 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
 }
 
 impl Paint {
-    /// Moves the sun, moon and shooting star to where they are for one monitor. They belong
-    /// to the main one, whose picture they were placed in. `size` in units of the shorter side.
-    pub fn seen_from(mut self, view: View, size: [f32; 2]) -> Paint {
-        let main = view.main.unwrap_or(size);
-        for x in [&mut self.sun_pos[0], &mut self.moon_pos[0], &mut self.meteor[0]] {
-            if view != View::default() {
-                *x = (*x * main[0] - view.left) / size[0];
-            }
+    /// Fits the sun, moon and shooting star into a picture of this size, in units. The sun and
+    /// moon stand over the main monitor, whose place in the picture is `main`; a shooting star
+    /// may cross any of it.
+    pub fn seen_from(mut self, main: [f32; 4], units: [f32; 2], time: f32) -> Paint {
+        for at in [&mut self.sun_pos, &mut self.moon_pos] {
+            *at = [main[0] + main[2] * at[0], main[1] + main[3] * at[1]];
         }
-        self.glare.middle = [0.5 * main[0] - view.left, 0.62 * size[1]];
+        self.meteor = meteor(time, units).0;
+        self.glare.middle = [(main[0] + 0.5 * main[2]) * units[0], (main[1] + 0.62 * main[3]) * units[1]];
         self
     }
 }
@@ -234,11 +232,14 @@ fn moon_lit(sun: [f32; 3], m: [f32; 3]) -> [f32; 3] {
 /// Seconds until the next shooting star.
 #[allow(dead_code)] // For the preview.
 pub fn next_meteor(time: f32) -> f32 {
-    (0..6000).map(|i| i as f32 * 0.1).find(|t| meteor((time + t) % 3600.0).1 > 0.0).unwrap_or(0.0)
+    (0..6000).map(|i| i as f32 * 0.1).find(|t| meteor((time + t) % 3600.0, SCREEN).1 > 0.0).unwrap_or(0.0)
 }
 
+/// An ordinary picture, in units, where the size does not matter yet.
+const SCREEN: [f32; 2] = [16.0 / 9.0, 1.0];
+
 /// A shooting star now and then: head position, the way back along its tail, brightness.
-fn meteor(time: f32) -> ([f32; 4], f32) {
+fn meteor(time: f32, units: [f32; 2]) -> ([f32; 4], f32) {
     // A few minutes apart, at no fixed beat. A whole number of them fits the clock's hour.
     const EVERY: f32 = 150.0;
     const LASTS: f32 = 0.9;
@@ -261,7 +262,7 @@ fn meteor(time: f32) -> ([f32; 4], f32) {
     let tail = 0.16 * smooth(0.0, 0.3, t);
     let (x, y) = (0.15 + 0.7 * random(4), 0.05 + 0.3 * random(5));
     let light = smooth(0.0, 0.15, t) * (1.0 - smooth(0.55, 1.0, t));
-    ([x + dx * run * 0.6, y + dy * run, -dx * tail, -dy * tail], light)
+    ([x + dx * run / units[0], y + dy * run / units[1], -dx * tail, -dy * tail], light)
 }
 
 #[cfg(test)]
@@ -350,7 +351,7 @@ mod tests {
         let mut seen = 0;
         let mut before = false;
         for tenth in 0..36000 {
-            let now = meteor(tenth as f32 * 0.1).1 > 0.0;
+            let now = meteor(tenth as f32 * 0.1, SCREEN).1 > 0.0;
             seen += (now && !before) as i32;
             before = now;
         }

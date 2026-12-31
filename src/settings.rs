@@ -24,16 +24,27 @@ pub enum Battery {
     Still,
 }
 
+/// How the sky uses several monitors.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum Monitors {
+    /// One picture across all of them.
+    #[default]
+    Span,
+    /// A whole sky on each.
+    Each,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub location: Location,
     pub battery: Battery,
     pub lightning: bool,
+    pub monitors: Monitors,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { location: Location::Automatic, battery: Battery::Slower, lightning: true }
+        Settings { location: Location::Automatic, battery: Battery::Slower, lightning: true, monitors: Monitors::Span }
     }
 }
 
@@ -101,6 +112,10 @@ fn format(settings: &Settings) -> String {
         Battery::Still => "battery = still\n",
     };
     text += if settings.lightning { "lightning = on\n" } else { "lightning = off\n" };
+    text += match settings.monitors {
+        Monitors::Span => "monitors = span\n",
+        Monitors::Each => "monitors = each\n",
+    };
     text
 }
 
@@ -117,6 +132,8 @@ fn parse(text: &str) -> Settings {
             ("battery", "still") => settings.battery = Battery::Still,
             ("lightning", "on") => settings.lightning = true,
             ("lightning", "off") => settings.lightning = false,
+            ("monitors", "span") => settings.monitors = Monitors::Span,
+            ("monitors", "each") => settings.monitors = Monitors::Each,
             _ => {}
         }
     }
@@ -146,6 +163,7 @@ mod tests {
             },
             battery: Battery::Still,
             lightning: false,
+            monitors: Monitors::Each,
         };
         assert_eq!(parse(&format(&settings)), settings);
         assert_eq!(parse(&format(&Settings::default())), Settings::default());
