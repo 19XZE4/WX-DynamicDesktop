@@ -91,7 +91,7 @@ struct Dome {
 /// Separate heaps, each a crowd of domes around a broad body: across, width, and lowest point.
 /// Open sky has to stay between them, because the shader shows and hides each one whole.
 const HEAPS: [[f32; 3]; 5] =
-    [[0.10, 0.096, 0.095], [0.305, 0.066, 0.125], [0.485, 0.088, 0.075], [0.71, 0.102, 0.100], [0.90, 0.064, 0.130]];
+    [[0.10, 0.100, 0.095], [0.305, 0.076, 0.110], [0.485, 0.088, 0.090], [0.71, 0.106, 0.095], [0.90, 0.074, 0.110]];
 
 fn domes(seed: u32) -> Vec<Dome> {
     let mut state = seed;
@@ -101,7 +101,7 @@ fn domes(seed: u32) -> Vec<Dome> {
     };
     let mut all = Vec::new();
     for [x, wide, low] in HEAPS {
-        for i in 0..14 {
+        for i in 0..18 {
             // From left to right along the bottom, then the body above it.
             let across = if i < 5 { (i as f32 - 2.0) / 2.0 } else { next() * 1.7 - 0.85 };
             let size = wide * (0.62 - 0.22 * across.abs()) * (0.8 + 0.4 * next());
@@ -121,6 +121,8 @@ fn inside(domes: &[Dome], p: [f32; 3]) -> f32 {
             continue;
         }
         let (y, z) = (p[1] - d.at[1], (p[2] - d.at[2]) * 0.8);
+        // Domed on top and nearly flat below.
+        let y = if y < 0.0 { y * 1.5 } else { y };
         let depth = 1.0 - (x * x + y * y + z * z).sqrt() / d.size;
         // Neighbours melt together a little where they meet.
         sum += (depth * 9.0).exp();
@@ -167,8 +169,14 @@ fn mass(width: usize, m: &Mass) -> Block {
                 }
                 let lump = billows([q[0], q[1] * m.flat.sqrt(), q[2]], m.lump_size, 3, m.seed + 30) - 0.5;
                 let torn = fbm([q[0], q[1] * m.comb, q[2]], 16, 5, m.seed + 40);
-                let v = v + m.lumps * lump + m.torn * torn;
-                let d = smooth(0.0, m.soft, v);
+                let mut v = v + m.lumps * lump + m.torn * torn;
+                let mut soft = m.soft;
+                if m.round {
+                    // Fine grain all over, and a hazy underside.
+                    v += 1.7 * (billows(q, 34, 3, m.seed + 60) - 0.5) + 0.6 * fbm(q, 80, 2, m.seed + 70);
+                    soft *= 1.0 + 1.2 * (1.0 - smooth(0.10, 0.19, y));
+                }
+                let d = smooth(0.0, soft, v);
                 plane[z * n[0] + x] = d * (0.25 + 0.75 * d);
             }
         }
@@ -179,8 +187,8 @@ fn mass(width: usize, m: &Mass) -> Block {
 /// Name, shape, opacity per unit of length, and how far up the camera looks.
 fn masses() -> [(&'static str, Mass, f32, f32); 3] {
     [
-        ("heaps", Mass { seed: 207, clumps: 8, flat: 1.3, cover: 0.05, clump: 1.25, lumps: 1.8, lump_size: 14,
-            torn: 2.3, comb: 1.3, soft: 0.55, round: true, low: [0.02, 0.06], high: [0.25, 0.32] }, 72.0, 0.12),
+        ("heaps", Mass { seed: 207, clumps: 8, flat: 1.3, cover: 0.10, clump: 1.8, lumps: 1.5, lump_size: 15,
+            torn: 1.2, comb: 1.2, soft: 0.80, round: true, low: [0.02, 0.06], high: [0.25, 0.32] }, 60.0, 0.12),
         ("bank", Mass { seed: 11, clumps: 6, flat: 1.4, cover: 0.45, clump: 1.9, lumps: 1.3, lump_size: 20,
             torn: 1.00, comb: 1.1, soft: 0.45, round: false, low: [0.03, 0.13], high: [0.25, 0.32] }, 60.0, 0.12),
         ("bands", Mass { seed: 640, clumps: 6, flat: 3.4, cover: 0.12, clump: 1.8, lumps: 0.6, lump_size: 16,
