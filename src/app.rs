@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use windows::core::{w, Result};
+use windows::core::{w, Owned, Result};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
@@ -20,11 +20,19 @@ use crate::render::{Renderer, Surface};
 use crate::settings::Settings;
 use crate::state::{Blend, Conditions, Place, Scene};
 use crate::tray::{self, Command, Tray};
+use crate::usage::Meter;
 use crate::{astro, pace, startup, theme};
 
 /// Longest wait between turns of the loop, so that paused monitors notice they can go on.
 const IDLE: Duration = Duration::from_secs(1);
 const CHECK: Duration = Duration::from_secs(2);
+/// Frames further apart than this are a held picture, not movement.
+const HELD: Duration = Duration::from_secs(2);
+/// How often to rebuild for windows in the wrong place, in case the place never fits.
+const PLACING: u32 = 3;
+/// How often the log says what the app is using: soon after starting, then now and then.
+const FIRST_USAGE: Duration = Duration::from_secs(60);
+const USAGE: Duration = Duration::from_secs(600);
 const MENU_TIMER: usize = 1;
 
 thread_local! {
@@ -52,12 +60,20 @@ struct Wallpaper {
     settings: Settings,
     live: Live,
     blend: Blend,
+    /// The weather in the last frame.
+    shown: Conditions,
     renderer: Option<Renderer>,
     attached: Option<Attached>,
     /// Animation seconds. Only runs while something is drawn, so nothing jumps after a pause.
     time: f32,
     last_scene: Instant,
     frames: u64,
+    meter: Meter,
+    next_usage: Instant,
+    /// Rebuilds so far because windows were not where they belong.
+    placed_again: u32,
+    /// The renderer has given its working memory back.
+    resting: bool,
     testing: bool,
     next_check: Instant,
     last_error: String,
@@ -71,11 +87,16 @@ impl Wallpaper {
             live: Live::start(&settings),
             settings,
             blend: Blend::default(),
+            shown: Conditions::default(),
             renderer: None,
             attached: None,
             time: 0.0,
             last_scene: now,
             frames: 0,
+            meter: Meter::new(0),
+            next_usage: now + FIRST_USAGE,
+            placed_again: 0,
+            resting: false,
             testing: std::env::var_os("WXDD_TEST").is_some(),
             next_check: now,
             last_error: String::new(),
@@ -94,13 +115,12 @@ impl Wallpaper {
         }
         if REBUILD.take() {
             self.detach();
+            self.placed_again = 0;
             self.next_check = now;
         }
         if now >= self.next_check {
             self.next_check = now + CHECK;
-            let healthy =
-                self.attached.as_ref().is_some_and(|a| a.layer.keep_in_place(&a.windows));
-            if !healthy {
+            if !self.healthy() {
                 self.detach();
                 if let Err(error) = self.attach() {
                     if error != self.last_error {
@@ -109,6 +129,16 @@ impl Wallpaper {
                     }
                 }
             }
+        }
+        if now >= self.next_usage {
+            self.next_usage = now + USAGE;
+            let over = self.meter.running().as_secs();
+            let usage = self.meter.read(self.renderer.as_ref(), self.frames);
+            let c = &self.shown;
+            log::write(&format!(
+                "used over {over} s: {usage}; now cloud {:.1}/{:.1}/{:.1} fog {:.1} rain {:.1} snow {:.1}",
+                c.cloud_low, c.cloud_mid, c.cloud_high, c.fog, c.rain, c.snow
+            ));
         }
         match self.draw() {
             Ok(wait) => wait,
@@ -121,11 +151,36 @@ impl Wallpaper {
         }
     }
 
+    /// Whether the windows are still there, in order and in the right places, and drawn by
+    /// graphics that are still current.
+    fn healthy(&mut self) -> bool {
+        let Some(attached) = &self.attached else { return false };
+        if !attached.layer.keep_in_place(&attached.windows) {
+            return false;
+        }
+        if !self.renderer.as_ref().is_some_and(Renderer::is_current) {
+            log::write("graphics changed");
+            return false;
+        }
+        // Explorer can move its own window, and ours with it, after the displays change.
+        let monitors: Vec<RECT> = attached.screens.iter().map(|s| s.monitor).collect();
+        let fits = monitors == desktop::monitors()
+            && attached.windows.iter().zip(&monitors).all(|(&w, m)| desktop::place_of(w) == Some(*m));
+        if fits {
+            self.placed_again = 0;
+        } else if self.placed_again < PLACING {
+            self.placed_again += 1;
+            log::write("windows no longer fit the monitors");
+            return false;
+        }
+        true
+    }
+
     /// The sky as it is now, `real` seconds after the last frame.
     fn scene(&mut self, real: f32) -> Scene {
         // A long gap means the picture was paused or held still: carry on from where the
         // movement stopped.
-        let moving = if real > 2.0 { 0.0 } else { real };
+        let moving = if real > HELD.as_secs_f32() { 0.0 } else { real };
         self.time = (self.time + moving) % 3600.0;
         if self.testing {
             // Noon at the fallback place under a clear sky, so CI knows what to look for.
@@ -140,6 +195,7 @@ impl Wallpaper {
         }
         let unix = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
         let weather = self.blend.step(self.live.conditions(unix), real, moving);
+        self.shown = weather;
         Scene {
             time: self.time,
             celestial: astro::celestial(unix, self.live.place()),
@@ -151,6 +207,10 @@ impl Wallpaper {
 
     fn attach(&mut self) -> std::result::Result<(), String> {
         let layer = Layer::find()?;
+        // After a driver update this may be the software stand-in, or a device that is gone.
+        if self.renderer.as_ref().is_some_and(|r| !r.is_current()) {
+            self.renderer = None;
+        }
         if self.renderer.is_none() {
             let renderer = Renderer::new().map_err(|e| format!("Direct3D: {e}"))?;
             log::write(&format!("graphics: {}", renderer.adapter));
@@ -183,6 +243,8 @@ impl Wallpaper {
         })();
         if let Err(error) = result {
             self.detach();
+            // The device itself may be lost, so the next try starts with a new one.
+            self.renderer = None;
             return Err(format!("window or surface: {error}"));
         }
         log::write(&format!("attached: {layer:?}"));
@@ -202,17 +264,27 @@ impl Wallpaper {
         if attached.screens.iter().any(due) {
             let scene = self.scene(now.duration_since(self.last_scene).as_secs_f32());
             self.last_scene = now;
+            let drawn = self.frames;
             if let (Some(renderer), Some(attached)) = (&self.renderer, &mut self.attached) {
                 for screen in attached.screens.iter_mut().filter(|s| s.next_frame <= now) {
                     match pace::interval(screen.monitor, &scene, &self.settings) {
                         Some(wait) => {
-                            renderer.draw(&screen.surface, &scene)?;
+                            // A flash of lightning must not stay up in a held picture.
+                            let lightning = scene.lightning && wait <= HELD;
+                            renderer.draw(&screen.surface, &Scene { lightning, ..scene })?;
                             // Counted from when it was due, so small delays do not add up.
                             screen.next_frame = (screen.next_frame + wait).max(now);
                             self.frames += 1;
+                            self.resting = false;
                         }
                         None => screen.next_frame = now + IDLE,
                     }
+                }
+                // Every monitor is paused: a game may have better use for the memory.
+                let paused = |s: &Screen| pace::interval(s.monitor, &scene, &self.settings).is_none();
+                if self.frames == drawn && !self.resting && attached.screens.iter().all(paused) {
+                    renderer.rest();
+                    self.resting = true;
                 }
             }
         }
@@ -295,10 +367,7 @@ fn start() -> Result<()> {
         let tray = Tray::new(control)?;
         TRAY.with(|t| *t.borrow_mut() = Some(tray));
 
-        let access = TIMER_ALL_ACCESS.0;
-        let timer = CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, access)
-            // Windows 10 before 1803 has only the ordinary kind.
-            .or_else(|_| CreateWaitableTimerExW(None, None, 0, access))?;
+        let alarm = Alarm::new()?;
         loop {
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
@@ -308,12 +377,33 @@ fn start() -> Result<()> {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            // Ordinary waits are only good to 16 ms, which turns 30 frames a second into 20.
-            let wait = tick();
-            let due = -((wait.as_nanos() / 100) as i64).max(1);
-            SetWaitableTimer(timer, &due, 0, None, None, false)?;
-            MsgWaitForMultipleObjectsEx(Some(&[timer]), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            alarm.wait(tick())?;
         }
+    }
+}
+
+/// Waits for a time or for a message, whichever comes first. Ordinary waits are only good
+/// to 16 ms, which turns 30 frames a second into 20.
+pub struct Alarm(Owned<HANDLE>);
+
+impl Alarm {
+    pub fn new() -> Result<Alarm> {
+        let access = TIMER_ALL_ACCESS.0;
+        unsafe {
+            let timer = CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, access)
+                // Windows 10 before 1803 has only the ordinary kind.
+                .or_else(|_| CreateWaitableTimerExW(None, None, 0, access))?;
+            Ok(Alarm(Owned::new(timer)))
+        }
+    }
+
+    pub fn wait(&self, wait: Duration) -> Result<()> {
+        let due = -((wait.as_nanos() / 100) as i64).max(1);
+        unsafe {
+            SetWaitableTimer(*self.0, &due, 0, None, None, false)?;
+            MsgWaitForMultipleObjectsEx(Some(&[*self.0]), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        }
+        Ok(())
     }
 }
 

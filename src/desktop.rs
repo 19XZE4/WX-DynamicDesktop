@@ -192,6 +192,13 @@ pub fn class_name(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 
+/// Where a window is on the screen.
+pub fn place_of(hwnd: HWND) -> Option<RECT> {
+    let mut rect = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut rect).ok()? };
+    Some(rect)
+}
+
 pub fn monitors() -> Vec<RECT> {
     unsafe extern "system" fn add(_: HMONITOR, _: HDC, rect: *mut RECT, out: LPARAM) -> BOOL {
         (*(out.0 as *mut Vec<RECT>)).push(*rect);
