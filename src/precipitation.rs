@@ -8,7 +8,7 @@ pub fn flashing(w: &Conditions) -> bool {
 }
 
 /// How many particles to draw at this size, each two triangles. 0 skips the pass.
-/// shaders/precipitation.hlsl splits them up the same way: bolt, rain,
+/// shaders/precipitation.hlsl splits them up the same way: bolt, rain, streaks,
 /// splashes, snow, lying snow.
 pub fn particles(weather: &Conditions, size: (u32, u32)) -> u32 {
     // How many squares of the shorter side fit into the picture.
@@ -19,8 +19,9 @@ pub fn particles(weather: &Conditions, size: (u32, u32)) -> u32 {
     };
     let bolt = if weather.thunder > 0.0 { 216 } else { 0 };
     let (drops, flakes) = (share(640.0, weather.rain), share(1500.0, weather.snow));
+    let streaks = (1500.0 * (weather.rain * 2.0 - 1.0).clamp(0.0, 1.0) * area / 1.78).ceil() as u32;
     // One drop in ten splashes into three dots; one flake in five also lies on the ground.
-    bolt + drops + drops / 10 * 3 + flakes + flakes / 5
+    bolt + drops + streaks + drops / 10 * 3 + flakes + flakes / 5
 }
 
 #[cfg(test)]
