@@ -1,0 +1,31 @@
+# How the app fits together
+
+`app.rs` runs one loop. For each monitor that is due a frame it builds a `Scene` from the
+clock, the place and the weather, and hands it to `render.rs`, which draws it into a window
+that `desktop.rs` placed behind the icons.
+
+| Part | Files | Owner |
+| --- | --- | --- |
+| Skeleton, desktop layer | `app.rs` `desktop.rs` `render.rs` `state.rs` `shot.rs` `main.rs` `log.rs` `shaders/common.hlsl` `shaders/compose.hlsl` `ci/` | Stage 1 |
+| Sky, sun, moon, stars, preview | `astro.rs` `preview.rs` `shaders/sky.hlsl` | Stage 2 |
+| Clouds, rain, snow, fog, storms | `shaders/weather.hlsl` | Stage 3 |
+| Forecast and location | `live.rs` | Stage 4 |
+| Tray, settings, pause rules | `tray.rs` `settings.rs` `pace.rs` | Stage 5 |
+
+Keep to your own files. If you need a new field in `state.rs`, a new shader input or another
+drawing pass, ask stage 1. A part may become a folder (`live/mod.rs`) if it needs more files.
+Everybody may add features or crates to `Cargo.toml`; keep the exe small.
+
+Rules every part relies on:
+- Nothing called from the loop may block. Network and location run on their own thread.
+- Files marked as free of Windows in `main.rs` must still pass `cargo test` on Linux. Put
+  Windows calls in them behind `#[cfg(windows)]`.
+
+## Building and looking at it on Linux
+
+    apt-get install gcc-mingw-w64-x86-64 && rustup target add x86_64-pc-windows-gnu
+    cargo build --release --target x86_64-pc-windows-gnu
+    cargo test
+
+To draw one frame to a file: `wx-dynamicdesktop.exe --render out.bmp sun=-3 cloud_low=0.6`.
+`src/shot.rs` lists the keys.

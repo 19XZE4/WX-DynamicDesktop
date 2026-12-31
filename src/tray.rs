@@ -1,4 +1,4 @@
-//! The tray icon and its menu: the whole user interface.
+//! The tray icon and its menu: the whole user interface. Owner: stage 5.
 
 use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::{HWND, POINT};
@@ -7,8 +7,18 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const MESSAGE: u32 = WM_APP + 1;
-pub const QUIT: usize = 1;
-pub const OPEN_LOG: usize = 2;
+const QUIT: usize = 1;
+const OPEN_LOG: usize = 2;
+
+/// What the app should do after the menu closes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Command {
+    None,
+    /// Settings were changed and saved; the app loads them again.
+    #[allow(dead_code)] // until there are settings
+    SettingsChanged,
+    Quit,
+}
 
 pub struct Tray {
     window: HWND,
@@ -60,10 +70,10 @@ impl Drop for Tray {
     }
 }
 
-/// Shows the menu at the pointer and returns the chosen command, or 0.
-pub fn menu(window: HWND) -> usize {
+/// Shows the menu at the pointer and carries out what was picked.
+pub fn menu(window: HWND) -> Command {
     unsafe {
-        let Ok(menu) = CreatePopupMenu() else { return 0 };
+        let Ok(menu) = CreatePopupMenu() else { return Command::None };
         let _ = AppendMenuW(menu, MF_STRING, OPEN_LOG, w!("Open log"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, QUIT, w!("Quit"));
@@ -74,7 +84,21 @@ pub fn menu(window: HWND) -> usize {
         let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON;
         let chosen = TrackPopupMenu(menu, flags, at.x, at.y, None, window, None);
         let _ = DestroyMenu(menu);
-        chosen.0 as usize
+        match chosen.0 as usize {
+            QUIT => Command::Quit,
+            OPEN_LOG => {
+                open(&crate::log::path());
+                Command::None
+            }
+            _ => Command::None,
+        }
+    }
+}
+
+fn open(path: &std::path::Path) {
+    let path: Vec<u16> = path.to_string_lossy().encode_utf16().chain([0]).collect();
+    unsafe {
+        ShellExecuteW(None, w!("open"), PCWSTR(path.as_ptr()), None, None, SW_SHOWNORMAL);
     }
 }
 
