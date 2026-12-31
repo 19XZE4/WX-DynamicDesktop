@@ -83,7 +83,9 @@ pub fn get(host: &str, path: &str) -> Result<String, String> {
     };
     let (status, body) = run().map_err(|e| format!("{host}: {e}"))?;
     if status != 200 {
-        return Err(format!("{host} answered {status}"));
+        // The service says why in a short piece of JSON.
+        let why = String::from_utf8_lossy(&body[..body.len().min(200)]);
+        return Err(format!("{host} answered {status}: {why}"));
     }
     String::from_utf8(body).map_err(|_| format!("{host} sent something that isn't text"))
 }
