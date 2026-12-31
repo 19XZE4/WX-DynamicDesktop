@@ -78,6 +78,12 @@ fn main() {
             log::init("measure-log.txt");
             measure::run(&args[1..]);
         }
+        Some("--compile-shaders") => {
+            if let Err(error) = shaders::compile_to(args.get(1).map_or("shaders.bin", String::as_str)) {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
         Some("--restore-lock-screen") => lockscreen::restore_and_exit(),
         _ if !compat::supported() => {}
         _ => app::run(&args),

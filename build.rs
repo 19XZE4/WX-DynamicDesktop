@@ -24,6 +24,14 @@ fn main() {
             .compile()
             .expect("embed icon and version");
     }
+    // Compiled shaders to put into the app, for src/shaders.rs. None in everyday builds.
+    println!("cargo:rerun-if-env-changed=WXDD_SHADERS");
+    let shaders = std::env::var("WXDD_SHADERS").map_or(Vec::new(), |file| {
+        println!("cargo:rerun-if-changed={file}");
+        std::fs::read(&file).expect("read the compiled shaders")
+    });
+    let out = std::path::Path::new(&std::env::var_os("OUT_DIR").unwrap()).join("shaders.bin");
+    std::fs::write(out, shaders).expect("write the compiled shaders");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=installer/icon.ico");
 }
