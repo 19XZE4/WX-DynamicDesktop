@@ -118,31 +118,40 @@ float3 shooting_star(float2 at) {
     return float3(0.86, 0.93, 1.0) * meteor_light * (line_light + 0.35 * exp(-length(d) * 160));
 }
 
+// Fitted to the full moon in a recording of iOS 26: its size next to the sun's ring, its
+// colour, its seas and its glow. In iOS 17 it was twice as large.
 float3 draw_moon(float3 color, float3 behind, float2 at, float px) {
     const float radius = 0.042;
     float2 d = (at - float2(moon_pos.x * aspect, moon_pos.y * tall)) / radius;
     float r = length(d);
-    float3 halo = float3(0.80, 0.76, 1.0) * (0.085 * moonlight * exp(-max(r - 1, 0) * 2.2));
+    // The glow lies round the lit part.
+    float2 towards = moon_lit.xy / max(length(moon_lit.xy), 1e-4);
+    float near_light = lerp(1.0, smoothstep(-0.3, 0.7, dot(d, towards)), saturate(1.2 - 1.2 * moon_lit.z));
+    float3 halo = 0.105 * sqrt(moonlight) * near_light * exp(-max(r - 1, 0) * 4.0);
     color = screen(color, halo);
-    // Its dark side hides the stars but not the air in front of it, so it is plain sky.
-    float3 dark = screen(behind, halo) + 0.012 * moonlight;
     float edge = saturate((1 - r) * radius / px + 0.5);
     if (edge <= 0) return color;
+    // Its dark side hides the stars but not the air in front of it, so it is plain sky.
+    float3 dark = screen(behind, halo);
 
     float3 n = float3(d, sqrt(saturate(1 - r * r)));
-    float lit = smoothstep(-0.03, 0.22, dot(n, moon_lit));
-    // The dark plains, roughly where they are.
-    float2 e = d;
-    float seas = 0.55 * exp(-dot(e - float2(-0.38, -0.36), e - float2(-0.38, -0.36)) * 7)
-               + 0.50 * exp(-dot(e - float2(0.22, -0.34), e - float2(0.22, -0.34)) * 14)
-               + 0.50 * exp(-dot(e - float2(0.44, -0.10), e - float2(0.44, -0.10)) * 13)
-               + 0.42 * exp(-dot(e - float2(0.68, 0.10), e - float2(0.68, 0.10)) * 22)
-               + 0.48 * exp(-dot(e - float2(-0.60, 0.05), e - float2(-0.60, 0.05)) * 7)
-               + 0.34 * exp(-dot(e - float2(-0.22, 0.34), e - float2(-0.22, 0.34)) * 13);
-    float grain = sky_noise(d * 6 + 40) * 0.45 + sky_noise(d * 13 + 90) * 0.35 + sky_noise(d * 27 + 10) * 0.20;
-    float ground = 1.08 - 0.30 * saturate(seas * (0.3 + 1.2 * grain)) - 0.26 * grain;
-    // Grey with a touch of lavender, and dimmer towards its edge.
-    float3 face = float3(0.69, 0.65, 0.80) * ground * lit * (0.76 + 0.24 * n.z);
+    float broad = sky_noise(d * 5 + 40), middling = sky_noise(d * 11 + 90), fine = sky_noise(d * 24 + 10);
+    float rough = 0.5 * middling + 0.5 * fine - 0.5;
+    // Craters break up the line between light and dark.
+    float lit = smoothstep(0.0, 0.34, dot(n, moon_lit) + 0.16 * rough * saturate(2.5 * n.z));
+    // The dark plains, roughly where they are, with ragged shores.
+    float2 e = d + 0.24 * float2(broad - 0.5, middling - 0.5);
+    float seas = 1.00 * exp(-dot(e - float2(-0.38, -0.36), e - float2(-0.38, -0.36)) * 9)
+               + 0.95 * exp(-dot(e - float2(0.22, -0.34), e - float2(0.22, -0.34)) * 18)
+               + 1.00 * exp(-dot(e - float2(0.44, -0.10), e - float2(0.44, -0.10)) * 16)
+               + 0.80 * exp(-dot(e - float2(0.68, 0.10), e - float2(0.68, 0.10)) * 26)
+               + 0.85 * exp(-dot(e - float2(-0.60, 0.05), e - float2(-0.60, 0.05)) * 9)
+               + 0.65 * exp(-dot(e - float2(-0.22, 0.34), e - float2(-0.22, 0.34)) * 16);
+    float ground = 1.02 - 0.20 * smoothstep(0.10, 1.05, seas + 0.35 * rough) + 0.22 * rough + 0.10 * (broad - 0.5);
+    // One bright young crater in the south.
+    ground += 0.14 * exp(-dot(d - float2(-0.10, 0.70), d - float2(-0.10, 0.70)) * 40);
+    // Nearly white, and dimmer towards its edge.
+    float3 face = float3(0.705, 0.693, 0.785) * ground * lit * (0.72 + 0.28 * n.z);
     float3 moon = lerp(dark, screen(dark * day, face), lit);
     return lerp(color, moon, edge * moon_disc);
 }
