@@ -93,7 +93,7 @@ struct Dome {
 /// Separate heaps, each a crowd of domes around a broad body: across, width, and lowest point.
 /// Open sky has to stay between them, because the shader shows and hides each one whole.
 const HEAPS: [[f32; 3]; 5] =
-    [[0.10, 0.100, 0.095], [0.305, 0.076, 0.110], [0.485, 0.088, 0.090], [0.71, 0.106, 0.095], [0.90, 0.074, 0.110]];
+    [[0.10, 0.090, 0.095], [0.305, 0.063, 0.110], [0.485, 0.078, 0.090], [0.71, 0.093, 0.095], [0.90, 0.062, 0.110]];
 
 fn domes(seed: u32) -> Vec<Dome> {
     let mut state = seed;
