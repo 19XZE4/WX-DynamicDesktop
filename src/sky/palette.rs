@@ -8,29 +8,30 @@ pub const HEIGHTS: [f32; 4] = [0.0, 0.37, 0.68, 1.0];
 
 /// The sky behind closed cloud, by night, in low sun and by day, matched to Apple's in the
 /// same weather. `wet` and `snow` say what falls, from 0 to 1; `heavy` is 1 in heavy rain
-/// and storms. In low sun Apple's rain is as dark as at night, and dry cloud is still light.
+/// and storms. In low sun Apple's rain is nearly as dark as at night, but dry cloud is
+/// lighter than by day.
 pub fn overcast(day: f32, wet: f32, heavy: f32, snow: f32) -> [Rgb; 4] {
     type Times = [[u32; 4]; 3];
     const DRY: Times = [
-        [0x262C38, 0x1F2631, 0x1D232F, 0x262E42],
-        [0x7A8EA1, 0x738A9E, 0x7389A0, 0x7C8E9E],
-        [0x73808F, 0x6A7888, 0x667686, 0x5E6C7C],
+        [0x161F2F, 0x131A24, 0x101420, 0x151C30],
+        [0x83A1B4, 0x8DA7BA, 0x97ADBF, 0xA5B7C2],
+        [0x5B6577, 0x545F6D, 0x4D5664, 0x45505B],
     ];
     const RAIN: Times = [
-        [0x2C3649, 0x293345, 0x253146, 0x203046],
-        [0x2C3649, 0x293345, 0x253146, 0x203046],
-        [0x6E7F93, 0x67788C, 0x5C6C80, 0x3F4E62],
+        [0x0A0F1D, 0x0B1020, 0x0D1627, 0x112032],
+        [0x2E3646, 0x293446, 0x273245, 0x202F45],
+        [0x5D6D82, 0x57677C, 0x48586D, 0x354355],
     ];
+    // The one in low sun is halfway between the others: no recording was found.
     const HEAVY: Times = [
-        [0x343845, 0x2F323F, 0x2F313D, 0x353B4A],
-        [0x343845, 0x2F323F, 0x2F313D, 0x353B4A],
-        [0x4E6070, 0x3A4A57, 0x314050, 0x2B3B50],
+        [0x232C34, 0x151C22, 0x0D1319, 0x191F29],
+        [0x303B45, 0x222B33, 0x181F27, 0x212833],
+        [0x3E4A56, 0x303A44, 0x232B34, 0x28313C],
     ];
-    // No recording of snow at night was found.
     const SNOW: Times = [
-        [0x2A3246, 0x262E42, 0x262F45, 0x2A344C],
-        [0x607699, 0x566C8C, 0x4C6486, 0x475D7F],
-        [0x98AFCD, 0x7890AE, 0x6C849F, 0x527092],
+        [0x2B3448, 0x2A3347, 0x27344A, 0x26354A],
+        [0x6B809F, 0x607692, 0x556C87, 0x556C88],
+        [0x7B94B5, 0x67809D, 0x546D88, 0x576F8D],
     ];
     let low = (day / 0.45).min(1.0);
     let high = ((day - 0.45) / 0.40).clamp(0.0, 1.0);
@@ -39,14 +40,6 @@ pub fn overcast(day: f32, wet: f32, heavy: f32, snow: f32) -> [Rgb; 4] {
         let rain = blend(at(&RAIN), at(&HEAVY), heavy);
         blend(blend(at(&DRY), at(&SNOW), snow), rain, wet)
     })
-}
-
-/// The sky below broken cloud in the evening: periwinkle over copper at sunset, and later
-/// violet that lightens to clay.
-pub fn under_cloud(day: f32) -> [Rgb; 4] {
-    const DUSK: [u32; 4] = [0x161C3C, 0x333A60, 0x4A4768, 0x6E5668];
-    const SUNSET: [u32; 4] = [0x3A4E86, 0x5C71A5, 0x958CA2, 0xBE8468];
-    std::array::from_fn(|i| blend(hex(DUSK[i]), hex(SUNSET[i]), (day / 0.45).min(1.0)))
 }
 
 pub fn hex(c: u32) -> Rgb {

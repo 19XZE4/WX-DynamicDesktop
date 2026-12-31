@@ -177,7 +177,9 @@ float3 draw_sun(float3 color, float2 at) {
         float push = (0.010 * ray * ray + 0.012 * pow(ray, 4) * some * glare_strength.x)
                    * smoothstep(0.02, 0.07, r);
         float out_from = r - push - glare_core;
-        float3 haze = float3(0.80, 0.70, 0.52) * exp(-out_from * float3(9.5, 12.0, 24.0));
+        float3 haze = float3(0.72, 0.61, 0.46) * exp(-out_from * float3(9.5, 12.0, 24.0));
+        // The pale air around it, fitted to a full-screen recording of Apple's sunny sky.
+        haze += float3(0.085, 0.120, 0.180) * (1 - smoothstep(0.10, 0.62, r));
         float along_ray = pow(ray, 7) * (0.25 + 0.75 * some) * glare_strength.y;
         haze += float3(0.10, 0.08, 0.05) * along_ray * exp(-max(out_from, 0) * 6);
         color = screen(color, haze * (sun_disc * (1 - smoothstep(0.45, 0.7, r))));
