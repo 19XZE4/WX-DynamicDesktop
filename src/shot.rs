@@ -75,6 +75,8 @@ fn draw(renderer: &Renderer, path: &str, options: &[String]) -> Result<(), Strin
             "rain" => c.rain = f,
             "snow" => c.snow = f,
             "thunder" => c.thunder = f,
+            "sleet" => c.sleet = f,
+            "hail" => c.hail = f,
             "wind_speed" => c.wind_speed = f,
             "wind_from" => c.wind_from = f,
             _ => return Err(format!("unknown key: {key}")),

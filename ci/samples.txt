@@ -68,3 +68,5 @@ like_storm_night scene=0 cloud_low=1 cloud_mid=1 cloud_high=1 rain=0.8 thunder=0
 like_snow_day scene=4 cloud_low=1 cloud_mid=0.9 cloud_high=0.7 snow=0.6
 like_mostly_day scene=4 cloud_low=0.55 cloud_mid=0.2 wind_speed=3 wind_from=270 time=700
 like_cloudy_day scene=4 cloud_low=1 cloud_mid=0.8 cloud_high=0.5
+sleet scene=4 cloud_low=1 cloud_mid=0.9 cloud_high=0.7 rain=0.5 sleet=1 ground=0.955
+hail scene=4 cloud_low=1 cloud_mid=0.9 cloud_high=0.7 rain=0.5 hail=1 ground=0.955
