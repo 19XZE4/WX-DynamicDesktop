@@ -58,6 +58,7 @@ struct Preview {
 
     seconds: f64,
     drift: [f32; 2],
+    air: f32,
     last: Instant,
 }
 
@@ -110,6 +111,7 @@ impl Preview {
         self.weather = self.weather.mix(&self.chosen, 1.0 - (-3.0 * passed as f32).exp());
         let wind = state::screen_wind(&self.weather);
         self.drift = state::drifted(self.drift, wind, passed as f32);
+        self.air = state::move_air(self.air, &self.weather, passed as f32);
 
         if let Err(error) = self.draw() {
             log::write(&format!("preview: {error}"));
@@ -164,6 +166,7 @@ impl Preview {
             celestial,
             weather: self.weather,
             drift: self.drift,
+            air: self.air,
             lightning: true,
             ground: 1.0,
         };
@@ -319,6 +322,7 @@ fn start() -> Result<()> {
             weather: Conditions::default(),
             seconds: 0.0,
             drift: crate::state::first_drift(),
+            air: 0.0,
             last: Instant::now(),
         };
         log::write(&format!("preview: {} at {place:?}", preview.renderer.adapter));
