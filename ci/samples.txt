@@ -34,12 +34,6 @@ scene_afternoon scene=5
 scene_golden scene=6
 scene_sunset scene=7
 scene_dusk scene=8
-# Other screens: vertical, ultrawide, and the monitors to the left and right of the main one.
-vertical scene=3 cloud_low=0.4 width=1080 height=1920
-vertical_snow scene=4 cloud_low=1 snow=0.7 width=1080 height=1920
-ultrawide scene=4 cloud_low=0.4 width=3440 height=1440
-beside_left scene=3 cloud_low=0.4 left=-1.7777778
-beside_right scene=5 cloud_low=0.4 left=1.7777778
 # Fog, haze, smoke and dust, by day and by night.
 air_fog scene=4 fog=0.9
 air_haze scene=4 haze=0.9
