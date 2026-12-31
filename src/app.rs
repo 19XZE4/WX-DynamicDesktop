@@ -244,7 +244,7 @@ pub fn run() {
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         return;
     }
-    log::init();
+    log::init(log::MAIN);
     log::write(&format!("WX-DynamicDesktop {} on Windows build {}", env!("CARGO_PKG_VERSION"), build()));
     theme::init(build());
     startup::follow_exe();

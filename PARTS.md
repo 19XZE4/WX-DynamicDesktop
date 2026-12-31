@@ -7,7 +7,7 @@ that `desktop.rs` placed behind the icons.
 | Part | Files | Owner |
 | --- | --- | --- |
 | Skeleton, desktop layer | `app.rs` `desktop.rs` `render.rs` `state.rs` `shot.rs` `main.rs` `log.rs` `shaders/common.hlsl` `shaders/compose.hlsl` `ci/` | Stage 1 |
-| Sky, sun, moon, stars, preview | `astro.rs` `sky.rs` `preview.rs` `shaders/sky.hlsl` `shaders/sky_light.hlsl` | Stage 2 |
+| Sky, sun, moon, stars, preview | `astro.rs` `sky/` `preview.rs` `shaders/sky.hlsl` `shaders/sky_light.hlsl` | Stage 2 |
 | Clouds, rain, snow, fog, storms | `weather.rs` `shaders/weather.hlsl` `assets/` | Stage 3 |
 | Forecast and location | `live/` | Stage 4 |
 | Tray, settings, pause rules | `tray.rs` `city.rs` `theme.rs` `settings.rs` `startup.rs` `pace.rs` `rules.rs` | Stage 5 |
@@ -35,3 +35,5 @@ There are no automatic GitHub test runs: Nick does not want to pay for them, so 
 workflow. Before pushing, run `cargo test` and the Windows build above. `ci/` holds the
 Windows checks, to be run by hand on a Windows PC: `desktop-test.ps1` for the desktop layer,
 `samples.ps1` to draw every line of `samples.txt`.
+`everyday-test.ps1` works the menu, city window and pause rules by keyboard. It switches the
+Windows theme and clears this app's settings, so keep it to a spare PC or virtual machine.

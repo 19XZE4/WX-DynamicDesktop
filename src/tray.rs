@@ -83,6 +83,14 @@ pub fn menu(window: HWND) -> Command {
     let Some(item) = pop_up(window, &state) else { return Command::None };
     match item {
         Item::Quit => return Command::Quit,
+        // On its own, so that closing it leaves the wallpaper alone.
+        Item::Preview => {
+            let started = std::env::current_exe()
+                .and_then(|exe| std::process::Command::new(exe).arg("--preview").spawn());
+            if let Err(error) = started {
+                crate::log::write(&format!("preview not started: {error}"));
+            }
+        }
         Item::OpenLog => open(&HSTRING::from(crate::log::path().as_path())),
         Item::LocationSettings => open(&HSTRING::from("ms-settings:privacy-location")),
         Item::Pause => pace::set_paused(!state.paused),
@@ -139,11 +147,12 @@ enum Item {
     Lightning,
     Pause,
     StartWithWindows,
+    Preview,
     OpenLog,
     Quit,
 }
 
-const ITEMS: [Item; 12] = {
+const ITEMS: [Item; 13] = {
     use Item::*;
     [
         Automatic,
@@ -156,6 +165,7 @@ const ITEMS: [Item; 12] = {
         Lightning,
         Pause,
         StartWithWindows,
+        Preview,
         OpenLog,
         Quit,
     ]
@@ -213,6 +223,7 @@ unsafe fn fill(menu: HMENU, state: &State) -> Result<()> {
     separator(menu)?;
     let start = Mark::check(state.start_with_windows);
     add(menu, Item::StartWithWindows, "Start with Windows", start)?;
+    add(menu, Item::Preview, "Preview…", Mark::None)?;
     add(menu, Item::OpenLog, "Open log", Mark::None)?;
     separator(menu)?;
     add(menu, Item::Quit, "Quit", Mark::None)
