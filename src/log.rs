@@ -12,17 +12,20 @@ struct Log {
     start: Instant,
 }
 
+pub const MAIN: &str = "log.txt";
+
 static LOG: Mutex<Option<Log>> = Mutex::new(None);
 
 pub fn path() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    base.join("WX-DynamicDesktop").join("log.txt")
+    base.join("WX-DynamicDesktop").join(MAIN)
 }
 
-pub fn init() {
-    let path = path();
+/// The preview logs to its own file, because the wallpaper may be running beside it.
+pub fn init(name: &str) {
+    let path = path().with_file_name(name);
     if let Some(dir) = path.parent() {
         let _ = create_dir_all(dir);
     }

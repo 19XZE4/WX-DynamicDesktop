@@ -1,21 +1,22 @@
 //! The tray icon and its menu: the whole user interface. Owner: stage 5.
 
-use windows::core::{w, Result, PCWSTR};
+use windows::core::{w, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::live::{self, City, Problem};
+use crate::settings::{self, Battery, Location, Settings};
+use crate::{city, pace, startup};
+
 pub const MESSAGE: u32 = WM_APP + 1;
-const QUIT: usize = 1;
-const OPEN_LOG: usize = 2;
 
 /// What the app should do after the menu closes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
     None,
     /// Settings were changed and saved; the app loads them again.
-    #[allow(dead_code)] // until there are settings
     SettingsChanged,
     Quit,
 }
@@ -72,34 +73,205 @@ impl Drop for Tray {
 
 /// Shows the menu at the pointer and carries out what was picked.
 pub fn menu(window: HWND) -> Command {
-    unsafe {
-        let Ok(menu) = CreatePopupMenu() else { return Command::None };
-        let _ = AppendMenuW(menu, MF_STRING, OPEN_LOG, w!("Open log"));
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING, QUIT, w!("Quit"));
-        let mut at = POINT::default();
-        let _ = GetCursorPos(&mut at);
-        // Without this the menu does not close when you click elsewhere.
-        let _ = SetForegroundWindow(window);
-        let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON;
-        let chosen = TrackPopupMenu(menu, flags, at.x, at.y, None, window, None);
-        let _ = DestroyMenu(menu);
-        match chosen.0 as usize {
-            QUIT => Command::Quit,
-            OPEN_LOG => {
-                open(&crate::log::path());
-                Command::None
+    let settings = Settings::load();
+    let state = State {
+        location_off: live::status().problem == Some(Problem::LocationOff),
+        settings: settings.clone(),
+        paused: pace::paused(),
+        start_with_windows: startup::enabled(),
+    };
+    let Some(item) = pop_up(window, &state) else { return Command::None };
+    match item {
+        Item::Quit => return Command::Quit,
+        // On its own, so that closing it leaves the wallpaper alone.
+        Item::Preview => {
+            let started = std::env::current_exe()
+                .and_then(|exe| std::process::Command::new(exe).arg("--preview").spawn());
+            if let Err(error) = started {
+                crate::log::write(&format!("preview not started: {error}"));
             }
-            _ => Command::None,
         }
+        Item::OpenLog => open(&HSTRING::from(crate::log::path().as_path())),
+        Item::LocationSettings => open(&HSTRING::from("ms-settings:privacy-location")),
+        Item::Pause => pace::set_paused(!state.paused),
+        Item::StartWithWindows => {
+            if let Err(error) = startup::set(!state.start_with_windows) {
+                crate::log::write(&format!("start with Windows not changed: {error}"));
+            }
+        }
+        Item::Automatic => settings::update(|s| s.location = Location::Automatic),
+        // Already chosen.
+        Item::CurrentCity => {}
+        Item::ChooseCity => {
+            if let Some(City { name, latitude, longitude }) = city::pick(window) {
+                settings::update(|s| s.location = Location::City { name, latitude, longitude });
+            }
+        }
+        Item::BatteryFull => settings::update(|s| s.battery = Battery::Full),
+        Item::BatterySlower => settings::update(|s| s.battery = Battery::Slower),
+        Item::BatteryStill => settings::update(|s| s.battery = Battery::Still),
+        Item::Lightning => settings::update(|s| s.lightning = !s.lightning),
+    }
+    if Settings::load() == settings {
+        return Command::None;
+    }
+    pace::ask_again();
+    Command::SettingsChanged
+}
+
+fn open(what: &HSTRING) {
+    unsafe {
+        ShellExecuteW(None, w!("open"), what, None, None, SW_SHOWNORMAL);
     }
 }
 
-fn open(path: &std::path::Path) {
-    let path: Vec<u16> = path.to_string_lossy().encode_utf16().chain([0]).collect();
+/// Everything the menu shows.
+struct State {
+    /// Windows refuses to say where the PC is.
+    location_off: bool,
+    settings: Settings,
+    paused: bool,
+    start_with_windows: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(usize)]
+enum Item {
+    Automatic = 1,
+    CurrentCity,
+    ChooseCity,
+    LocationSettings,
+    BatteryFull,
+    BatterySlower,
+    BatteryStill,
+    Lightning,
+    Pause,
+    StartWithWindows,
+    Preview,
+    OpenLog,
+    Quit,
+}
+
+const ITEMS: [Item; 13] = {
+    use Item::*;
+    [
+        Automatic,
+        CurrentCity,
+        ChooseCity,
+        LocationSettings,
+        BatteryFull,
+        BatterySlower,
+        BatteryStill,
+        Lightning,
+        Pause,
+        StartWithWindows,
+        Preview,
+        OpenLog,
+        Quit,
+    ]
+};
+
+/// Shows the menu at the pointer and returns what was chosen, if anything.
+fn pop_up(window: HWND, state: &State) -> Option<Item> {
     unsafe {
-        ShellExecuteW(None, w!("open"), PCWSTR(path.as_ptr()), None, None, SW_SHOWNORMAL);
+        let menu = CreatePopupMenu().ok()?;
+        // Destroying the menu destroys the submenus inside it too.
+        let chosen = fill(menu, state).map(|()| {
+            let mut at = POINT::default();
+            let _ = GetCursorPos(&mut at);
+            // Without this the menu does not close when you click elsewhere.
+            let _ = SetForegroundWindow(window);
+            let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON;
+            TrackPopupMenu(menu, flags, at.x, at.y, None, window, None).0 as usize
+        });
+        let _ = DestroyMenu(menu);
+        ITEMS.into_iter().find(|&i| Ok(i as usize) == chosen)
     }
+}
+
+unsafe fn fill(menu: HMENU, state: &State) -> Result<()> {
+    let settings = &state.settings;
+
+    let location = submenu(menu, "Location")?;
+    let city = match &settings.location {
+        Location::City { name, .. } => Some(name),
+        Location::Automatic => None,
+    };
+    let off = state.location_off && city.is_none();
+    let automatic = if off { "Automatic (off in Windows)" } else { "Automatic" };
+    add(location, Item::Automatic, automatic, Mark::radio(city.is_none()))?;
+    if let Some(name) = city {
+        add(location, Item::CurrentCity, name, Mark::Radio)?;
+    }
+    add(location, Item::ChooseCity, "Choose city…", Mark::None)?;
+    if off {
+        separator(location)?;
+        add(location, Item::LocationSettings, "Turn on location in Windows…", Mark::None)?;
+    }
+
+    let battery = submenu(menu, "On battery")?;
+    for (item, value, text) in [
+        (Item::BatteryFull, Battery::Full, "Full animation"),
+        (Item::BatterySlower, Battery::Slower, "Slower animation"),
+        (Item::BatteryStill, Battery::Still, "Still sky"),
+    ] {
+        add(battery, item, text, Mark::radio(settings.battery == value))?;
+    }
+
+    add(menu, Item::Lightning, "Lightning flashes", Mark::check(settings.lightning))?;
+    add(menu, Item::Pause, "Pause animation", Mark::check(state.paused))?;
+    separator(menu)?;
+    let start = Mark::check(state.start_with_windows);
+    add(menu, Item::StartWithWindows, "Start with Windows", start)?;
+    add(menu, Item::Preview, "Preview…", Mark::None)?;
+    add(menu, Item::OpenLog, "Open log", Mark::None)?;
+    separator(menu)?;
+    add(menu, Item::Quit, "Quit", Mark::None)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mark {
+    None,
+    Check,
+    Radio,
+}
+
+impl Mark {
+    fn check(on: bool) -> Mark {
+        if on { Mark::Check } else { Mark::None }
+    }
+
+    fn radio(on: bool) -> Mark {
+        if on { Mark::Radio } else { Mark::None }
+    }
+}
+
+unsafe fn submenu(menu: HMENU, text: &str) -> Result<HMENU> {
+    let sub = CreatePopupMenu()?;
+    AppendMenuW(menu, MF_POPUP, sub.0 as usize, &HSTRING::from(text))?;
+    Ok(sub)
+}
+
+unsafe fn separator(menu: HMENU) -> Result<()> {
+    AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null())
+}
+
+unsafe fn add(menu: HMENU, item: Item, text: &str, mark: Mark) -> Result<()> {
+    // A single & would underline the next letter instead of showing.
+    let text = HSTRING::from(text.replace('&', "&&"));
+    let id = item as usize;
+    AppendMenuW(menu, MF_STRING, id, &text)?;
+    match mark {
+        Mark::None => {}
+        Mark::Check => {
+            CheckMenuItem(menu, id as u32, MF_CHECKED.0);
+        }
+        Mark::Radio => {
+            let id = id as u32;
+            CheckMenuRadioItem(menu, id, id, id, MF_BYCOMMAND.0)?;
+        }
+    }
+    Ok(())
 }
 
 /// A sun with a cloud in front of it, drawn at whatever size the tray wants.

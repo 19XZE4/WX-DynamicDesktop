@@ -64,7 +64,6 @@ fn cover(w: &Conditions) -> (f32, f32) {
 
 /// How long a picture of this sky can stay up before a new one is worth drawing: smooth
 /// for a shooting star, a few frames a second for twinkling and the sun's slow shimmer.
-#[allow(dead_code)] // For `pace`.
 pub fn frame_time(celestial: &Celestial, weather: &Conditions, time: f32) -> Duration {
     let p = paint(celestial, weather, time);
     // Looks a little ahead, so that the slow pace cannot sleep through a shooting star.

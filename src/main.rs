@@ -6,6 +6,10 @@ mod astro;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod live;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod log;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod rules;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod settings;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod sky;
@@ -17,9 +21,9 @@ mod weather;
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
-mod desktop;
+mod city;
 #[cfg(windows)]
-mod log;
+mod desktop;
 #[cfg(windows)]
 mod pace;
 #[cfg(windows)]
@@ -28,6 +32,10 @@ mod preview;
 mod render;
 #[cfg(windows)]
 mod shot;
+#[cfg(windows)]
+mod startup;
+#[cfg(windows)]
+mod theme;
 #[cfg(windows)]
 mod tray;
 
@@ -42,7 +50,7 @@ fn main() {
             }
         }
         Some("--preview") => {
-            log::init();
+            log::init("preview-log.txt");
             preview::run();
         }
         _ => app::run(),
