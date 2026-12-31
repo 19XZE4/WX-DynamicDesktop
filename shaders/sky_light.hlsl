@@ -22,7 +22,19 @@ cbuffer SkyLight : register(b1) {
     float stars;
     float4 meteor;         // shooting star: head, then the way back along its tail
     float meteor_light;
-    float3 sky_pad;
+    float sky_pad;
+    float2 star_turn;      // cosine and sine of the star field's angle
+    // Slow movements of the sun's glare, for sky.hlsl only.
+    float4 glare_rays;     // cosine and minus sine of the phases of two sets of rays
+    float2 glare_rays2;    // and of the third
+    float2 glare_strength;
+    float2 ghost_sway;
+    float glare_core;
+    float ring_radius;
+    float4 ghost_light;
+    float ring_phase;
+    float glare_shaft;
+    float2 sky_pad2;
 };
 
 float2 sun_screen() { return sun_pos; }
