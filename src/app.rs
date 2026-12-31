@@ -16,7 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::desktop::{self, Layer};
 use crate::live::Live;
 use crate::lockscreen::LockScreen;
-use crate::log;
+use crate::{guard, log};
 use crate::quality::{self, Governor};
 use crate::render::{Renderer, Surface};
 use crate::settings::Settings;
@@ -31,8 +31,10 @@ const IDLE: Duration = Duration::from_secs(1);
 const CHECK: Duration = Duration::from_secs(2);
 /// Frames further apart than this are a held picture, not movement.
 const HELD: Duration = Duration::from_secs(2);
-/// How often to rebuild for windows in the wrong place, in case the place never fits.
-const PLACING: u32 = 3;
+/// Drawing that fails this often in a row goes on without the graphics card.
+const FAILURES: u32 = 3;
+/// The longest wait before trying again, and how long it must go well to forget about it.
+const RECOVER: Duration = Duration::from_secs(60);
 /// How often the log says what the app is using: soon after starting, then now and then.
 const FIRST_USAGE: Duration = Duration::from_secs(60);
 const USAGE: Duration = Duration::from_secs(600);
@@ -85,8 +87,12 @@ struct Wallpaper {
     /// When it last looked, and the drawing time and frames up to then.
     judged: (Instant, (Duration, u32)),
     next_usage: Instant,
-    /// Rebuilds so far because windows were not where they belong.
-    placed_again: u32,
+    /// Windows were not where they belong when last checked.
+    misplaced: bool,
+    /// How often in a row graphics have failed, when they last did, and when to try again.
+    failures: u32,
+    failed: Instant,
+    next_try: Instant,
     /// The renderer has given its working memory back.
     resting: bool,
     testing: bool,
@@ -113,7 +119,10 @@ impl Wallpaper {
             governor: None,
             judged: (now, (Duration::ZERO, 0)),
             next_usage: now + FIRST_USAGE,
-            placed_again: 0,
+            misplaced: false,
+            failures: 0,
+            failed: now,
+            next_try: now,
             resting: false,
             testing: std::env::var_os("WXDD_TEST").is_some(),
             next_check: now,
@@ -136,7 +145,6 @@ impl Wallpaper {
             self.detach();
         }
         if CHECK_NOW.take() || rebuild {
-            self.placed_again = 0;
             self.next_check = now;
         }
         let checking = now >= self.next_check;
@@ -148,13 +156,18 @@ impl Wallpaper {
             }
             if !self.healthy() {
                 self.detach();
-                if let Err(error) = self.attach() {
+                if now < self.next_try {
+                    // The person's own wallpaper shows meanwhile.
+                } else if let Err(error) = self.attach() {
                     if error != self.last_error {
                         log::write(&format!("not attached, will keep trying: {error}"));
                         self.last_error = error;
                     }
                 }
             }
+        }
+        if self.failures > 0 && now.duration_since(self.failed) > 2 * RECOVER && self.attached.is_some() {
+            self.failures = 0;
         }
         // Asked afresh, because the setting also turns itself off.
         if checking && self.lock_screen.due(Settings::load().lock_screen) {
@@ -176,7 +189,7 @@ impl Wallpaper {
             Err(error) => {
                 log::write(&format!("drawing failed, starting over: {error}"));
                 self.detach();
-                self.renderer = None;
+                self.graphics_failed();
                 IDLE
             }
         }
@@ -200,6 +213,15 @@ impl Wallpaper {
         self.resting = false;
     }
 
+    /// Starts over with new graphics, after a wait that doubles each time: a driver that is
+    /// being replaced needs a moment, and one that never works must not keep the PC busy.
+    fn graphics_failed(&mut self) {
+        self.renderer = None;
+        self.failed = Instant::now();
+        self.next_try = self.failed + Duration::from_secs(1 << self.failures.min(6)).min(RECOVER);
+        self.failures += 1;
+    }
+
     /// Whether the windows are still there, in order and in the right places, and drawn by
     /// graphics that are still current.
     fn healthy(&mut self) -> bool {
@@ -211,17 +233,22 @@ impl Wallpaper {
             log::write("graphics changed");
             return false;
         }
-        // Explorer can move its own window, and ours with it, after the displays change.
-        let monitors: Vec<RECT> = attached.screens.iter().map(|s| s.monitor).collect();
-        let fits = monitors == desktop::monitors()
-            && attached.windows.iter().zip(&monitors).all(|(&w, m)| desktop::place_of(w) == Some(*m));
-        if fits {
-            self.placed_again = 0;
-        } else if self.placed_again < PLACING {
-            self.placed_again += 1;
+        if !attached.screens.iter().map(|s| s.monitor).eq(desktop::monitors()) {
             log::write("windows no longer fit the monitors");
             return false;
         }
+        // Explorer can move its own window, and ours with it, after the displays change.
+        let mut misplaced = false;
+        for (&window, screen) in attached.windows.iter().zip(&attached.screens) {
+            if desktop::place_of(window) != Some(screen.monitor) {
+                misplaced = true;
+                attached.layer.move_back(window, screen.monitor);
+            }
+        }
+        if misplaced && !self.misplaced {
+            log::write("windows were moved, putting them back");
+        }
+        self.misplaced = misplaced;
         true
     }
 
@@ -287,7 +314,14 @@ impl Wallpaper {
             self.renderer = None;
         }
         if self.renderer.is_none() {
-            let renderer = Renderer::new().map_err(|e| format!("Direct3D: {e}"))?;
+            let software = guard::avoid_graphics_card() || self.failures >= FAILURES;
+            let renderer = match Renderer::on(software) {
+                Ok(renderer) => renderer,
+                Err(error) => {
+                    self.graphics_failed();
+                    return Err(format!("Direct3D: {error}"));
+                }
+            };
             let start = std::fs::read_to_string(quality_file()).unwrap_or_default();
             let step = quality::remembered(&start, &renderer.adapter);
             renderer.set_quality(step);
@@ -327,8 +361,11 @@ impl Wallpaper {
         })();
         if let Err(error) = result {
             self.detach();
-            // The device itself may be lost, so the next try starts with a new one.
-            self.renderer = None;
+            // Explorer may just have gone. Otherwise the device itself may be lost, so the next
+            // try starts with a new one.
+            if layer.is_there() {
+                self.graphics_failed();
+            }
             return Err(format!("window or surface: {error}"));
         }
         log::write(&format!("attached: {layer:?}"));
@@ -396,23 +433,44 @@ fn quality_file() -> std::path::PathBuf {
 }
 
 fn tick() -> Duration {
+    guard::beat();
     WALLPAPER.with(|w| w.try_borrow_mut().map_or(IDLE, |mut w| w.tick()))
 }
 
-pub fn run() {
-    // A second copy would fight the first over the desktop.
-    let instance = unsafe { CreateMutexW(None, true, w!("Local\\WX-DynamicDesktop")) };
-    // An error means that it is there but out of reach: the first was run as administrator.
-    if instance.is_err() || unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+/// A second copy would fight the first over the desktop. The one that gets this may run.
+fn only_copy() -> Option<Owned<HANDLE>> {
+    unsafe {
+        // An error means that it is there but out of reach: the first was run as administrator.
+        let mutex = CreateMutexW(None, true, w!("Local\\WX-DynamicDesktop"));
+        let taken = GetLastError() == ERROR_ALREADY_EXISTS;
+        mutex.ok().map(|m| Owned::new(m)).filter(|_| !taken)
+    }
+}
+
+pub fn run(args: &[String]) {
+    // The copy that failed takes a moment to be gone.
+    let tries = if guard::takes_over(args) { 100 } else { 1 };
+    let only = (0..tries).find_map(|i| {
+        if i > 0 {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        only_copy()
+    });
+    if only.is_none() {
         return;
     }
     log::init(log::MAIN);
+    guard::start();
+    if guard::avoid_graphics_card() {
+        log::write("started again without the graphics card");
+    }
     log::write(&format!("WX-DynamicDesktop {} on Windows build {}", env!("CARGO_PKG_VERSION"), build()));
     theme::init(build());
     startup::follow_exe();
     if let Err(error) = start() {
         log::write(&format!("stopped: {error}"));
     }
+    guard::leaving();
     TRAY.with(|t| t.take());
     WALLPAPER.with(|w| {
         let mut w = w.borrow_mut();
@@ -422,6 +480,7 @@ pub fn run() {
         w.lock_screen.finish();
         log::write(&format!("closed after {} frames", w.frames));
     });
+    guard::end()
 }
 
 fn start() -> Result<()> {
@@ -455,6 +514,10 @@ fn start() -> Result<()> {
             Some(instance),
             None,
         )?;
+        // Explorer may not send these to an app that was run as administrator, unless allowed.
+        for message in [TASKBAR_CREATED.get(), tray::MESSAGE] {
+            let _ = ChangeWindowMessageFilterEx(control, message, MSGFLT_ALLOW, None);
+        }
         let tray = Tray::new(control)?;
         TRAY.with(|t| *t.borrow_mut() = Some(tray));
 
