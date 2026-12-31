@@ -39,10 +39,9 @@ struct WxLight {
     float closed;       // 1 when no sky is left between the clouds
     float3 shade;       // the side turned away from it
     float glow;         // of a closed sky where the sun is behind it
-    float3 base;        // the even layer behind a closed sky
     float large;        // how much larger clouds are drawn on a high picture
-    float bands, puffs, bank, far_bank;     // how much there is of each layer
-    float bank_low, far_low;    // where the banks end
+    float bands, puffs, bank, far_bank;             // how much there is of each layer
+    float bands_low, puffs_low, bank_low, far_low;  // where each of them ends
     float3 flicker;     // see wx_flicker()
 };
 
@@ -52,23 +51,27 @@ WxLight wx_light() {
     light.closed = closed;
     light.bright = cloud_light();
     light.shade = cloud_shadow();
-    light.base = lerp(light.shade, light.bright, 0.42);
-    light.glow = 0.35 * day * closed * (1.0 - snow) * thunder;
+    light.glow = 0.35 * day * closed * thunder;
     // On a vertical screen, as on a phone, the clouds take up as much of the width.
     light.large = 1.0 + 0.64 * (clamp(tall, 1.0, 1.78) - 1.0);
 
-    float falling = saturate(4.0 * max(max(rain, snow), thunder));
-    // One bank of cloud from edge to edge, with a second one behind it.
-    light.bank = smoothstep(0.40, 0.58, cloud_low) * lerp(1.0, lerp(0.45, 1.0, falling), closed);
-    light.far_bank = smoothstep(0.46, 0.64, cloud_low) * lerp(1.0, lerp(0.60, 1.0, falling), closed);
-    light.bank_low = lerp(0.33, 0.30, falling);
-    light.far_low = 0.25;
-    // Before that, clouds with sky between them. At night they are thinner, and come later.
-    float night = 1.0 - saturate(day * 16.0);
-    light.puffs = smoothstep(lerp(0.08, 0.34, night), lerp(0.34, 0.52, night), cloud_low) * (1.0 - closed);
-    // Flat torn bands: all there is of a lightly clouded sky, and the sheet of a dry grey day.
-    float some = max(cloud_mid, smoothstep(0.0, 0.35, cloud_low));
-    light.bands = some * lerp(1.0 - 0.6 * light.puffs, 1.0 - falling, closed);
+    float falls = saturate(4.0 * max(max(rain, snow), thunder));
+    float drizzle = closed * smoothstep(0.02, 0.08, rain) * (1.0 - smoothstep(0.12, 0.35, max(max(rain, snow), thunder)));
+    // In front, separate heaps, or one bank of cloud from edge to edge: a bank when it is mostly
+    // cloudy, in snow, heavy rain and storms.
+    float joined = lerp(smoothstep(0.40, 0.58, cloud_low), max(smoothstep(0.55, 0.90, rain), max(saturate(3.0 * snow), thunder)), closed);
+    float some = smoothstep(0.08, 0.34, cloud_low);
+    light.puffs = some * (1.0 - joined) * (1.0 - drizzle);
+    light.bank = joined * (1.0 - drizzle);
+    light.puffs_low = lerp(0.32, lerp(0.38, 0.28, falls), closed);
+    light.bank_low = lerp(0.33, 0.31, saturate(3.0 * snow));
+    // Behind them a second bank.
+    light.far_bank = lerp(smoothstep(0.42, 0.62, cloud_low), 1.0, closed) * (1.0 - 0.5 * drizzle);
+    light.far_low = lerp(0.24, lerp(0.30, 0.21, falls), closed);
+    // Flat torn bands: all there is of a lightly clouded sky, and what drizzle falls from.
+    light.bands = max(cloud_mid, smoothstep(0.0, 0.35, cloud_low)) * (1.0 - 0.75 * light.puffs) * (1.0 - closed) * (1.0 - joined);
+    light.bands = max(light.bands, drizzle);
+    light.bands_low = lerp(0.34, 0.24, drizzle);
     light.flicker = wx_flicker();
     return light;
 }
@@ -108,12 +111,15 @@ float2 wx_at(float x, float y, WxLight light, float scale, float low, float ends
     return float2(x / (2.0 * scale * light.large) - drift.x * speed + shift, y / (scale * light.large) + ends - low / scale);
 }
 
+// The texture ends just below its clouds. What is left there must not be drawn out downwards.
+float wx_end(float2 at) { return 1.0 - smoothstep(0.95, 0.985, at.y); }
+
 // Low and middle clouds, laid over `sum`. None of them reaches further down than this, times
 // `large`.
 static const float WX_LOWEST = 0.52;
 
-// `drift` moves 0.0033 a second in a light wind. Then the nearer layers cross 0.010 screen
-// heights a second and the farther ones 0.008, as measured in Apple's.
+// `drift` moves 0.0033 a second in a light wind. Then the nearer layers cross 0.011 screen
+// heights a second and the farther ones 0.005, as measured in Apple's.
 float4 wx_layers(float4 sum, float2 uv, WxLight light) {
     float x = sky_row(uv);
     WxPlace place = wx_place(uv, light);
@@ -128,50 +134,46 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
         cloud_shapes.SampleLevel(linear_wrap_u, float3(x * 0.33, uv.y * 0.6, 3), 2).a,
         cloud_shapes.SampleLevel(linear_wrap_u, float3(x * 0.33 + 0.37, uv.y * 0.6 + 0.2, 3), 2).a) - 0.5;
 
-    // An even layer hides what is left of the blue in a closed sky.
-    [branch] if (light.closed > 0.004) {
-        float veil = light.closed * 0.94 * (1.0 - smoothstep(0.08, 0.46, uv.y / light.large));
-        sum = wx_over(sum, float4((light.base + flash * 0.6) * veil, veil));
-    }
-
     [branch] if (light.bands > 0.004) {
         float scale = 1.12;
-        float2 at = wx_at(x, uv.y, light, scale, lerp(0.34, 0.42, light.closed), 0.88, 1.10, 0.13);
-        float patch = cloud_shapes.SampleLevel(linear_wrap_u, float3(x * 0.23 - drift.x * 0.56 + 0.2, at.y, 3), 3).b;
+        float2 at = wx_at(x, uv.y, light, scale, light.bands_low, 0.88, 1.00, 0.13);
+        float patch = cloud_shapes.SampleLevel(linear_wrap_u, float3(x * 0.23 - drift.x * 0.52 + 0.2, at.y, 3), 3).b;
         float4 s = wx_boil(at, 2, swirl, 48.0, 0.016, wx_level(scale * light.large));
         float a = s.a * smoothstep(0.0, 0.9, light.bands + 1.2 * (patch - 0.5) * (1.0 - light.closed)) * smoothstep(0.004, 0.06, light.bands);
-        a *= 0.92 - 0.42 * light.closed;
+        a *= 0.92 * wx_end(at);
         float3 color = lerp(wx_lit(s, light, place), behind, 0.12 * (1.0 - light.closed));
         sum = wx_over(sum, float4(color * a, a));
     }
 
-    // Separate heaps, a far row and a near one. Whole clouds come and go, softly: a cut
-    // through one would leave a cliff.
-    [branch] if (light.puffs > 0.004) {
-        for (int k = 0; k < 2; k++) {
-            float scale = k == 0 ? 0.80 : 1.05;
-            float2 at = wx_at(x, uv.y, light, scale, k == 0 ? 0.22 : 0.33, 0.93, k == 0 ? 1.52 : 1.44, k == 0 ? 0.37 : 0.62);
-            float patch = cloud_shapes.SampleLevel(linear_wrap_u, float3(x * 0.19 - drift.x * (k == 0 ? 0.46 : 0.58) + 0.11 + 0.4 * k, 0.2 + 0.3 * k, 3), 3).b;
-            float show = smoothstep(0.0, 0.15, light.puffs) * smoothstep(0.0, 0.5, 1.2 * light.puffs - (k == 0 ? 0.45 : 0.25) + 1.5 * (patch - 0.5));
-            [branch] if (show > 0.004) {
-                float4 s = wx_boil(at, 0, swirl, 90.0, 0.010, wx_level(scale * light.large));
-                float a = s.a * show;
-                float3 color = lerp(wx_lit(s, light, place), behind, k == 0 ? 0.16 : 0.02);
-                sum = wx_over(sum, float4(color * a, a));
-            }
-        }
-    }
-
+    // The far bank first, then the heaps, then the near one.
     for (int j = 0; j < 2; j++) {
         float show = j == 0 ? light.far_bank : light.bank;
         [branch] if (show > 0.004) {
             float scale = j == 0 ? 0.72 : 0.92;
-            float2 at = wx_at(x, uv.y, light, scale, j == 0 ? light.far_low : light.bank_low, 0.93, j == 0 ? 1.68 : 1.64, j == 0 ? 0.43 : 0.18);
+            float2 at = wx_at(x, uv.y, light, scale, j == 0 ? light.far_low : light.bank_low, 0.93, j == 0 ? 1.05 : 1.78, j == 0 ? 0.43 : 0.18);
             float4 s = wx_boil(at, 1, swirl, 90.0, 0.010, wx_level(scale * light.large));
-            float a = s.a * show;
-            float3 color = lerp(wx_lit(s, light, place), lerp(behind, light.base, light.closed), j == 0 ? 0.12 : 0.0);
+            float a = s.a * show * wx_end(at);
+            float3 color = lerp(wx_lit(s, light, place), behind, j == 0 ? 0.25 : 0.0);
             color += flash * (0.25 + s.b);
             sum = wx_over(sum, float4(color * a, a));
+        }
+
+        // Separate heaps, a far row and a near one. Whole clouds come and go, softly: a cut
+        // through one would leave a cliff.
+        [branch] if (j == 0 && light.puffs > 0.004) {
+            for (int k = 0; k < 2; k++) {
+                float scale = k == 0 ? 0.80 : 1.05;
+                float2 at = wx_at(x, uv.y, light, scale, k == 0 ? 0.22 : light.puffs_low, 0.93, k == 0 ? 0.95 : 1.56, k == 0 ? 0.37 : 0.62);
+                float patch = cloud_shapes.SampleLevel(linear_wrap_u, float3(x * 0.19 - drift.x * (k == 0 ? 0.29 : 0.62) + 0.11 + 0.4 * k, 0.2 + 0.3 * k, 3), 3).b;
+                float show = smoothstep(0.0, 0.15, light.puffs) * (k == 0 ? 1.0 - light.far_bank : 1.0) * smoothstep(0.0, 0.5, 1.2 * light.puffs - (k == 0 ? 0.45 : 0.25) + 1.5 * (1.0 - light.closed) * (patch - 0.5));
+                [branch] if (show > 0.004) {
+                    float4 s = wx_boil(at, 0, swirl, 90.0, 0.010, wx_level(scale * light.large));
+                    float a = s.a * show * wx_end(at);
+                    float3 color = lerp(wx_lit(s, light, place), behind, k == 0 ? 0.16 : 0.02);
+                    color += flash * (0.25 + s.b);
+                    sum = wx_over(sum, float4(color * a, a));
+                }
+            }
         }
     }
     return sum;
