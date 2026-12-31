@@ -182,6 +182,7 @@ mod tests {
             weather: Default::default(),
             drift: [0.0; 2],
             lightning: true,
+            ground: 1.0,
         };
         scene.celestial.sun_altitude = 40.0;
         let clear = wanted(&scene);

@@ -25,7 +25,8 @@ cbuffer Scene : register(b0) {
     float2 wind;        // so that clouds do not jump when the wind changes. x = to the right
 
     float lightning;    // 0 when the person turned flashes off; the storm stays dark
-    float3 unused;
+    float ground;       // where rain and snow land, as a share of the height: the taskbar's top
+    float2 unused;
 };
 
 Texture2D clouds_texture : register(t0);        // the finished half-resolution clouds
