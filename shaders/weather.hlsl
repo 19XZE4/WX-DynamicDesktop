@@ -50,7 +50,7 @@ float3 wx_lit(float4 shape, float2 uv, float flat) {
     // In the dark even the shaded side is a little lighter than the sky behind it.
     shade = lerp(shade, sky_gradient(0.30) * lerp(lerp(1.20, 0.90, smoothstep(0.25, 0.55, dot(bright, 0.333))), 0.90, closed_sky) + 0.03, 1.0 - day);
     bright *= 1.0 - (0.16 * closed_sky + 0.16 * thunder + 0.12 * rain) * day;
-    float tint = saturate(flat + 0.5 * closed_sky);
+    float tint = 0.6 * saturate(flat + 0.5 * closed_sky);
     float3 slate = sky_gradient(0.5);
     float grey = dot(bright, float3(0.30, 0.59, 0.11));
     bright = lerp(bright, grey * lerp(1.0, slate / max(dot(slate, 0.333), 0.02), 0.80), tint);
@@ -105,7 +105,7 @@ float4 clouds(float2 uv) {
     [branch] if (bands > 0.004 && uv.y < 0.66) {
         float scale = 1.12;
         float2 at = float2(x / (2.0 * scale) - drift.x * 0.64 + 0.13, uv.y / scale + 0.16);
-        float patch = cloud_shapes.SampleLevel(linear_wrap_u, float3(at.x + 0.2, at.y, 3), 3).b;
+        float patch = cloud_shapes.SampleLevel(linear_wrap_u, float3(x * 0.23 - drift.x * 0.42 + 0.2, at.y, 3), 3).b;
         float4 s = wx_boil(at, 2, swirl, 48.0, 0.016, wx_level(scale));
         float a = s.a * smoothstep(0.0, 0.9, bands + 1.2 * (patch - 0.5));
         a *= (1.0 - smoothstep(0.46, 0.66, uv.y)) * 0.92;
@@ -120,7 +120,9 @@ float4 clouds(float2 uv) {
             float scale = i == 0 ? 1.10 : 1.55;
             float2 at = float2(x / (2.0 * scale) - drift.x * (i == 0 ? 0.73 : 0.66) + (i == 0 ? 0.57 : 0.05),
                 uv.y / scale + (i == 0 ? 0.14 : 0.22));
-            float patch = cloud_shapes.SampleLevel(linear_wrap_u, float3(at.x + 0.3 * i, at.y * 0.6, 3), 3).b;
+            float patch = cloud_shapes.SampleLevel(linear_wrap_u, float3(x * 0.19 - drift.x * 0.35 + 0.31 + 0.3 * i, at.y * 0.6, 3), 3).b;
+            // The map of where clouds are repeats at a length of its own, so no two repeats
+            // of the texture look the same.
             // Whole clouds come and go, softly: a cut through one would leave a cliff.
             float show = smoothstep(-0.1, 0.7, (i == 0 ? 1.5 * patches - 0.6 : 1.3 * patches) + 1.1 * (patch - 0.5));
             [branch] if (show > 0.004) {
