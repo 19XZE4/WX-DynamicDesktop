@@ -13,8 +13,11 @@ mod location;
 mod search;
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::Value;
 
 use crate::settings::Settings;
 use crate::state::{Conditions, Place};
@@ -101,7 +104,7 @@ impl Live {
         if let Some(job) = job {
             let live = self.clone();
             let thread = std::thread::Builder::new().name("weather".into());
-            if let Err(error) = thread.spawn(move || live.finish(fetch(&job))) {
+            if let Err(error) = thread.spawn(move || live.finish(fetch(&job, &live.file))) {
                 note(&format!("could not start a fetch: {error}"));
                 let place = Err(NoPlace::Unknown);
                 self.finish(Outcome { place, located: false, forecast: None });
@@ -128,7 +131,34 @@ impl Live {
     }
 }
 
-fn fetch(job: &Job) -> Outcome {
+/// How long the weather waits for the air quality, once it is here itself.
+const AIR_WAIT: Duration = Duration::from_secs(8);
+
+/// Runs `get` beside whatever comes next, so that a server that hangs holds nothing up.
+fn beside(get: impl FnOnce() -> Result<Value, String> + Send + 'static) -> Receiver<Result<Value, String>> {
+    let (send, answer) = channel();
+    // Should no thread start, the other end finds nobody there.
+    let _ = std::thread::Builder::new().name("air".into()).spawn(move || send.send(get()));
+    answer
+}
+
+/// The new air quality, or else what the saved forecast has for this place. Those hours are
+/// days ahead, and it has no say in the hours it doesn't cover.
+fn air_quality(answer: Receiver<Result<Value, String>>, wait: Duration, file: &Path, place: &Place) -> Option<Value> {
+    let why = match answer.recv_timeout(wait) {
+        Ok(Ok(air)) if air["hourly"]["time"].is_array() => return Some(air),
+        Ok(Ok(_)) => "the answer has no hours".into(),
+        Ok(Err(error)) => error,
+        Err(_) => "no answer in time".into(),
+    };
+    note(&format!("no air quality: {why}"));
+    let mut saved: Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
+    let there = Place { latitude: saved["latitude"].as_f64()?, longitude: saved["longitude"].as_f64()? };
+    let air = saved["forecast"]["air"].take();
+    (known::nearby(there, *place) && air.is_object()).then_some(air)
+}
+
+fn fetch(job: &Job, file: &Path) -> Outcome {
     let mut located = false;
     let place = if job.locate {
         match location::find() {
@@ -154,16 +184,18 @@ fn fetch(job: &Job) -> Outcome {
         job.place.ok_or(NoPlace::Unknown)
     };
     let forecast = place.as_ref().ok().and_then(|place| {
+        let there = *place;
+        let air = beside(move || {
+            let body = http::get(air::HOST, &air::path(&there))?;
+            serde_json::from_str(&body).map_err(|e| e.to_string())
+        });
         let reply = http::get(forecast::HOST, &forecast::path(place)).and_then(|body| {
-            let mut json: serde_json::Value =
-                serde_json::from_str(&body).map_err(|e| e.to_string())?;
+            let mut json: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
             // Without it there is only no smoke or dust, so the weather still counts.
-            let air = http::get(air::HOST, &air::path(place))
-                .and_then(|body| serde_json::from_str(&body).map_err(|e| e.to_string()));
-            match air {
-                Ok(air) if json.is_object() => json["air"] = air,
-                Ok(_) => {}
-                Err(error) => note(&format!("no air quality: {error}")),
+            if json.is_object() {
+                if let Some(air) = air_quality(air, AIR_WAIT, file, place) {
+                    json["air"] = air;
+                }
             }
             let forecast = Forecast::parse(&json)?;
             Ok((json, forecast))
@@ -218,6 +250,36 @@ mod tests {
         save(&file, "new").unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_air_quality_may_fail_or_hang() {
+        let folder = folder("air");
+        let file = folder.join("weather.json");
+        let leeds = Place { latitude: 53.8, longitude: -1.55 };
+        let oslo = Place { latitude: 59.9, longitude: 10.7 };
+        let (old, new) = (serde_json::json!({ "hourly": { "time": [1] } }), serde_json::json!({ "hourly": { "time": [2] } }));
+        let wait = Duration::from_millis(50);
+        let failing = || beside(|| Err("refused".into()));
+        assert_eq!(air_quality(failing(), wait, &file, &leeds), None, "nothing saved yet");
+        let saved = serde_json::json!({ "latitude": 53.8, "longitude": -1.55, "forecast": { "air": old } });
+        save(&file, &saved.to_string()).unwrap();
+
+        let fresh = new.clone();
+        assert_eq!(air_quality(beside(|| Ok(fresh)), Duration::from_secs(5), &file, &leeds), Some(new));
+        assert_eq!(air_quality(failing(), wait, &file, &leeds), Some(old.clone()));
+        assert_eq!(air_quality(beside(|| Ok(Value::Null)), wait, &file, &leeds), Some(old.clone()));
+        assert_eq!(air_quality(failing(), wait, &file, &oslo), None, "another place");
+        let start = std::time::Instant::now();
+        let hanging = beside(|| {
+            std::thread::sleep(Duration::from_secs(2));
+            Ok(Value::Null)
+        });
+        assert_eq!(air_quality(hanging, wait, &file, &leeds), Some(old));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        std::fs::write(&file, "{ broken").unwrap();
+        assert_eq!(air_quality(failing(), wait, &file, &leeds), None);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
