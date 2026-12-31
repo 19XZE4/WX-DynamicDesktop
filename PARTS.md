@@ -29,7 +29,7 @@ Rules every part relies on:
 
 To draw one frame to a file: `wx-dynamicdesktop.exe --render out.bmp sun=-3 cloud_low=0.6`.
 `src/shot.rs` lists the keys.
-Wine does not run it everywhere.
+To draw every line of `ci/samples.txt` to pictures with Wine: `ci/wine-samples.sh [folder]`.
 
 There are no automatic GitHub test runs: Nick does not want to pay for them, so do not add a
 workflow. Before pushing, run `cargo test` and the Windows build above. `ci/` holds the
