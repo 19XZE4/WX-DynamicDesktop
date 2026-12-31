@@ -115,6 +115,10 @@ impl Live {
         if !current.as_ref().is_some_and(|live| Arc::ptr_eq(&live.known, &self.known)) {
             return;
         }
+        if matches!(outcome.place, Err(NoPlace::Denied)) {
+            // It holds where the PC was, and the next start would go by it.
+            let _ = std::fs::remove_file(&self.file);
+        }
         let saved = lock(&self.known).finish(outcome, clock());
         if let Some(saved) = saved {
             if let Err(error) = save(&self.file, &saved.to_string()) {
@@ -214,6 +218,35 @@ mod tests {
         save(&file, "new").unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_refusal_and_a_change_of_city_leave_nothing_behind() {
+        let folder = folder("refused");
+        let file = folder.join("weather.json");
+        let leeds = Place { latitude: 53.8, longitude: -1.55 };
+        let fetched = || {
+            let hour = (clock() / 3600.0).floor() * 3600.0;
+            let json = serde_json::json!({ "hourly": { "time": [hour, hour + 3600.0], "weather_code": [3, 3] } });
+            let forecast = Forecast::parse(&json).unwrap();
+            Outcome { place: Ok(leeds), located: true, forecast: Some((json, forecast)) }
+        };
+        let live = Live::start_in(&folder, None);
+        live.finish(fetched());
+        assert_eq!(Live::start_in(&folder, None).place(), leeds, "remembered after a restart");
+
+        let live = Live::start_in(&folder, None);
+        live.finish(Outcome { place: Err(NoPlace::Denied), located: false, forecast: None });
+        assert!(!file.exists(), "the refused location is still on disk");
+        assert_eq!(Live::start_in(&folder, None).place(), location::guess());
+
+        // A fetch that was under way when a city was picked must not bring the old place back.
+        let old = Live::start_in(&folder, None);
+        let oslo = Place { latitude: 59.9, longitude: 10.7 };
+        let live = Live::start_in(&folder, Some(oslo));
+        old.finish(fetched());
+        assert_eq!((live.place(), status(), file.exists()), (oslo, Status::default(), false));
         std::fs::remove_dir_all(folder).unwrap();
     }
 
