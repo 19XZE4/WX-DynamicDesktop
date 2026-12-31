@@ -52,6 +52,10 @@ struct Uniforms {
     lightning: f32,
     ground: f32,
     unused: [f32; 2],
+    haze: f32,
+    smoke: f32,
+    dust: f32,
+    spare: f32,
 }
 
 pub struct Renderer {
@@ -482,6 +486,10 @@ impl Renderer {
             lightning: scene.lightning as u32 as f32,
             ground: scene.ground,
             unused: [0.0; 2],
+            haze: weather.haze,
+            smoke: weather.smoke,
+            dust: weather.dust,
+            spare: 0.0,
         };
         let c = &self.context;
         c.UpdateSubresource(&self.uniforms, 0, None, &uniforms as *const _ as *const c_void, 0, 0);

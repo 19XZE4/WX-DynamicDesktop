@@ -109,6 +109,9 @@ fn hour(get: &dyn Fn(&str) -> Option<f32>) -> Conditions {
         cloud_mid: cover("cloud_cover_mid"),
         cloud_high: cover("cloud_cover_high"),
         fog: fog.clamp(0.0, 1.0),
+        haze: 0.0,
+        smoke: 0.0,
+        dust: 0.0,
         rain: strength(rain, 0.5, 12.0),
         snow: strength(snow, 0.2, 4.0),
         thunder: match code {

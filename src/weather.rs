@@ -48,7 +48,8 @@ pub fn cloud_texture() -> Texture {
 /// Whether clouds() in shaders/weather.hlsl, with the fog and rain curtains it adds, would draw anything at all. When not, the
 /// wallpaper skips it. Keep these limits at or below the ones in the shader.
 pub fn clouds_showing(w: &Conditions) -> bool {
-    [w.cloud_low, w.cloud_mid, w.cloud_high, w.fog].iter().any(|&amount| amount > 0.004)
+    let layers = [w.cloud_low, w.cloud_mid, w.cloud_high, w.fog, w.haze, w.smoke, w.dust];
+    layers.iter().any(|&amount| amount > 0.004)
         || w.rain.max(0.7 * w.snow) > 0.02
         || crate::precipitation::flashing(w)
 }
