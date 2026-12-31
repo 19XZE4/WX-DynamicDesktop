@@ -446,8 +446,8 @@ float4 ps_particles(Particle p) : SV_Target {
         float out_of_core = saturate((d - p.kind.y) / (1.0 - p.kind.y));
         float glow = pow(1.0 - out_of_core, 3.0) * 0.42;
         a = saturate(core + glow * (1.0 - core)) * p.tint.a;
-        return float4(p.tint.rgb * a, a);
+        return float4(as_on_screen(p.tint.rgb) * a, a);
     }
     a *= p.tint.a;
-    return float4(p.tint.rgb * a, a);
+    return float4(as_on_screen(p.tint.rgb) * a, a);
 }

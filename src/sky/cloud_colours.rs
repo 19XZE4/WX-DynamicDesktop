@@ -1,5 +1,6 @@
 //! The two colours a cloud is painted with: where light lands on it, and where it does not.
-//! Matched to the brightest and darkest tenth of the cloud in recordings of Apple's.
+//! Matched to the brightest and darkest tenth of the cloud in recordings of Apple's, so in the
+//! recordings' own brightness: see `as_on_screen` in shaders/common.hlsl.
 //! Owner: the clouds, see PARTS.md.
 
 use super::palette::{blend, hex, Rgb};
@@ -14,14 +15,14 @@ type Pair = [u32; 2];
 /// of the day.
 const OPEN: [[Pair; 2]; COUNT] = [
     [[0x434167, 0x15142C], [0x3D3F60, 0x11132A]], // night
-    [[0x7C729F, 0x3E3B60], [0x766C9D, 0x46426A]], // dawn
-    [[0xDCA8B8, 0x7E6A8C], [0xCFA0B0, 0x7F6E90]], // sunrise
+    [[0x8D81B4, 0x3D3960], [0x7E73A6, 0x3B3760]], // dawn
+    [[0xDFA9B4, 0x715E7E], [0xCD9BA7, 0x716282]], // sunrise
     [[0xD2D9E6, 0x79829D], [0xD6D1DD, 0x9593A9]], // morning
     [[0xD2D9E6, 0x79829D], [0xD6D1DD, 0x9593A9]], // midday
     [[0xD2D9E6, 0x79829D], [0xD6D1DD, 0x9593A9]], // afternoon
-    [[0xD0C8CF, 0x9896AE], [0xCABFC8, 0x8C8BA6]], // golden hour
-    [[0xDCA6AE, 0x80708E], [0xCE9FA8, 0x7E7090]], // sunset
-    [[0xBE8A9A, 0x544A70], [0xA88492, 0x565072]], // dusk
+    [[0xCBC2C9, 0x8D8BA5], [0xC4B8C2, 0x807F9C]], // golden hour
+    [[0xE5B2B1, 0x75657C], [0xCD999F, 0x71627E]], // sunset
+    [[0xA97A8F, 0x453B62], [0x9A758D, 0x474164]], // dusk
 ];
 
 /// Closed cloud by night, in low sun and by day.
@@ -29,7 +30,7 @@ type Times = [Pair; 3];
 const DRY: Times = [[0x484B58, 0x1A1D29], [0xB0B3C0, 0x788398], [0xB6BDC7, 0x2F384A]];
 const DRIZZLE: Times = [[0x484A5E, 0x1A1C2B], [0x6C7488, 0x3A4254], [0xFFFFFF, 0x6C829B]];
 const RAIN: Times = [[0x313342, 0x0B0D19], [0x656980, 0x333850], [0x9099AD, 0x556279]];
-const HEAVY: Times = [[0x68727E, 0x242A34], [0x565E6B, 0x2C323E], [0x515E6E, 0x303B49]];
+const HEAVY: Times = [[0x68727E, 0x242A34], [0x4D5567, 0x262D3B], [0x515E6E, 0x303B49]];
 const STORM: Times = [[0x637480, 0x151F28], [0x7C8494, 0x363D4C], [0x909EB0, 0x4A5367]];
 const SNOW: Times = [[0x606B82, 0x3D475C], [0x9EAAC6, 0x7D8BA9], [0xA0B5D2, 0x7D94B1]];
 
