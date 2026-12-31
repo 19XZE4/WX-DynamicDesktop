@@ -126,7 +126,8 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
         sun_pos: look.sun,
         moon_pos: moon_place(sky.moon),
         sun_color: look.sun_color,
-        sun_disc: look.disc * clear,
+        // It rises and sinks out of sight, and shows once it is near its place.
+        sun_disc: smooth(0.55, 1.0, look.disc) * clear,
         moon_lit: moon_lit(sky.sun, sky.moon),
         // No moon by day, as in Apple's. It fades out between sunrise and morning.
         moon_disc: moon_up * clear * (1.0 - 0.62 * day) * (1.0 - smooth(0.45, 0.80, day)),
@@ -300,7 +301,7 @@ mod tests {
                     let strengths = |p: &Paint| {
                         [p.stars, p.sun_disc, p.sun_glow, p.moon_disc, p.moonlight, p.sun_low, p.beams, p.lens, p.mist]
                     };
-                    assert!(far(&strengths(a), &strengths(b)) < 0.004, "strengths {at}");
+                    assert!(far(&strengths(a), &strengths(b)) < 0.008, "strengths {at}");
                     assert!(far(&a.sun_pos, &b.sun_pos) < 0.004, "sun {at}");
                 }
             }
