@@ -87,5 +87,8 @@ There are no automatic GitHub test runs: Nick does not want to pay for them, so 
 workflow. Before pushing, run `cargo test` and the Windows build above. `ci/` holds the
 Windows checks, to be run by hand on a Windows PC: `desktop-test.ps1` for the desktop layer,
 `samples.ps1` to draw every line of `samples.txt`.
+`soak/soak.py --seed 1 --days 1` (Linux) runs the app under Wine through a day in about 36 minutes,
+with a stand-in for Explorer that restarts, changes monitors, locks and covers the sky, and
+forecasts that fail. The same seed repeats the same events.
 `everyday-test.ps1` works the menu, city window and pause rules by keyboard. It switches the
 Windows theme and clears this app's settings, so keep it to a spare PC or virtual machine.
