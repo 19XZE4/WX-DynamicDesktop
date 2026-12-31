@@ -36,6 +36,8 @@ const PLACING: u32 = 3;
 const FIRST_USAGE: Duration = Duration::from_secs(60);
 const USAGE: Duration = Duration::from_secs(600);
 const MENU_TIMER: usize = 1;
+/// From shellapi.h.
+const NIN_KEYSELECT: u32 = WM_USER + 1;
 
 thread_local! {
     static WALLPAPER: RefCell<Wallpaper> = RefCell::new(Wallpaper::new());
@@ -44,6 +46,7 @@ thread_local! {
     static REBUILD: Cell<bool> = const { Cell::new(false) };
     static CHECK_NOW: Cell<bool> = const { Cell::new(false) };
     static RELOAD: Cell<bool> = const { Cell::new(false) };
+    static MENU_OPEN: Cell<bool> = const { Cell::new(false) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
 }
 
@@ -472,11 +475,14 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
     match msg {
         tray::MESSAGE => {
             let event = lp.0 as u32 & 0xFFFF;
-            if event == WM_CONTEXTMENU || event == WM_LBUTTONUP {
+            // Enter or Space on the icon, which can be reported twice.
+            let key = event == NIN_KEYSELECT;
+            if (event == WM_CONTEXTMENU || event == WM_LBUTTONUP || key) && !MENU_OPEN.replace(true) {
                 // The open menu runs its own message loop; the timer keeps the sky moving.
                 SetTimer(Some(hwnd), MENU_TIMER, 33, None);
                 let chosen = tray::menu(hwnd);
                 let _ = KillTimer(Some(hwnd), MENU_TIMER);
+                MENU_OPEN.set(false);
                 match chosen {
                     Command::Quit => PostQuitMessage(0),
                     Command::SettingsChanged => RELOAD.set(true),
