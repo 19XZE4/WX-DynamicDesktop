@@ -383,6 +383,26 @@ fn tidy(w: usize, h: usize, px: &mut [u8]) {
     }
 }
 
+/// Closes the holes right through a bank of cloud. The few there are would come round again and
+/// again, and each looks like a dark slit in a closed sky.
+fn close(w: usize, h: usize, px: &mut [u8]) {
+    let mut open = vec![false; w * h];
+    let mut next: Vec<usize> = (0..w).chain((h - 1) * w..w * h).collect();
+    while let Some(i) = next.pop() {
+        if open[i] || px[i * 4 + 3] > 200 {
+            continue;
+        }
+        open[i] = true;
+        let (x, y) = (i % w, i / w);
+        next.extend([y * w + (x + 1) % w, y * w + (x + w - 1) % w, i.saturating_sub(w), (i + w).min(w * h - 1)]);
+    }
+    for (i, open) in open.iter().enumerate() {
+        if !open {
+            px[i * 4 + 3] = 255;
+        }
+    }
+}
+
 /// All the drawings as one compressed BC7 texture array, the way src/weather.rs reads it:
 /// width, height, slices and mips as u32, then every level of every slice.
 fn pack(from: &Path, to: &Path) {
@@ -396,6 +416,9 @@ fn pack(from: &Path, to: &Path) {
         let (mut w, mut h) = (info.width as usize, info.height as usize);
         if matches!(*name, "heaps" | "bank") {
             tidy(w, h, &mut px);
+        }
+        if *name == "bank" {
+            close(w, h, &mut px);
         }
         // As long as both sides are whole blocks of 4 pixels.
         let mips = w.trailing_zeros().min(h.trailing_zeros()) - 1;
