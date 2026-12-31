@@ -217,11 +217,11 @@ float3 draw_sun(float3 color, float2 at) {
     float2 off = d - axis * along;
     [branch] if (dot(off, off) < 0.008 && along > 0) {
         const float3 cold = float3(0.62, 0.80, 1.0);
-        float2 e = (d - normalize(axis) * 0.115) / float2(0.026, 0.0075);
+        float2 e = (d - normalize(axis) * 0.135) / float2(0.027, 0.0095);
         flare += float3(0.36, 0.30, 0.65) * exp(-dot(e, e)) * ghost_light.w;
-        flare += cold * ghost(d, axis, 0.36, 0.021) * ghost_light.x * 0.135;
-        flare += cold * ghost(d, axis, 0.80, 0.017) * ghost_light.y * 0.110;
-        float2 g = (d - axis * 0.98) / 0.026;
+        flare += cold * ghost(d, axis, 0.35, 0.033) * ghost_light.x * 0.180;
+        flare += cold * ghost(d, axis, 0.545, 0.022) * ghost_light.y * 0.150;
+        float2 g = (d - axis * 0.70) / 0.022;
         float g2 = dot(g, g);
         flare += cold * (saturate((1.15 - g2) * 3) * (0.65 + 0.35 * g2 * g2)) * ghost_light.z * 0.100;
     }
