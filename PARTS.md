@@ -29,5 +29,7 @@ Rules every part relies on:
 
 To draw one frame to a file: `wx-dynamicdesktop.exe --render out.bmp sun=-3 cloud_low=0.6`.
 `src/shot.rs` lists the keys.
-Wine does not run it everywhere. Every push also draws each line of `ci/samples.txt` on
+Wine does not run it everywhere. Every push that changes the app also draws each line of `ci/samples.txt` on
 Windows and puts the pictures in the job log; `ci/shots.sh <job id>` fetches them.
+Windows runs cost money: compile and `cargo test` locally first, and push when there is
+something worth testing. The Windows 10 layout is tested only when `desktop.rs` changes.

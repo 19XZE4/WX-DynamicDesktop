@@ -1,0 +1,13 @@
+# The Windows 10 desktop layout. Only when the desktop layer changed, or when started by hand.
+name: classic desktop
+on:
+  push:
+    paths: ['src/desktop.rs', 'ci/desktop-test.ps1']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  classic:
+    uses: ./.github/workflows/build.yml
+    with:
+      os: windows-2022
