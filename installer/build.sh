@@ -12,5 +12,6 @@ setup=$out/WX-DynamicDesktop-setup.exe
 makensis -V2 -WX -DVERSION="$version" -DOUT="$setup" \
     -DEXE="$PWD/target/$target/release/wx-dynamicdesktop.exe" installer/installer.nsi
 rm -f "${setup%.exe}.zip"
-zip -j -q "${setup%.exe}.zip" "$setup"
+# Measure.cmd runs the installed app with --measure.
+zip -j -q "${setup%.exe}.zip" "$setup" installer/Measure.cmd
 ls -l "$setup" "${setup%.exe}.zip"
