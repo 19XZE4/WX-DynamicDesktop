@@ -69,7 +69,7 @@ fn report(step: usize) -> Result<String> {
     let mut text = format!(
         "WX-DynamicDesktop {} measurements\r\n\r\nGraphics: {}{}\r\nQuality step: {} of 0 (full) to {}\r\nScreen: {} x {}\r\nProcessor threads: {cores}\r\n\r\n",
         env!("WXDD_VERSION"), renderer.adapter,
-        if renderer.integrated { " (part of the processor)" } else { "" },
+        if renderer.in_software { " (software, no graphics card)" } else if renderer.integrated { " (part of the processor)" } else { "" },
         renderer.quality_step(), quality::STEPS.len() - 1, size.0, size.1
     );
     let mut frames = 0u64;
@@ -95,8 +95,7 @@ fn report(step: usize) -> Result<String> {
                 view: Default::default(),
                 ground: 1.0,
             };
-            renderer.draw(&surface, &scene)?;
-            frames += 1;
+            frames += renderer.draw(&surface, &scene)? as u64;
             if frames == 1 {
                 let _ = write!(text, "First picture after {} ms\r\n\r\n", launch.elapsed().as_millis());
             }

@@ -8,7 +8,7 @@ Every file has one owner, the thread named here.
 
 | Part | Files | Owner |
 | --- | --- | --- |
-| Skeleton, merging to main | `app.rs` `guard.rs` `compat.rs` `render.rs` `shaders.rs` `usage.rs` `quality.rs` `measure.rs` `state.rs` `shot.rs` `main.rs` `log.rs` `shaders/common.hlsl` `shaders/compose.hlsl` `ci/` `PARTS.md` `Cargo.toml` | Plan live weather wallpaper app |
+| Skeleton, merging to main | `app.rs` `guard.rs` `compat.rs` `render.rs` `shaders.rs` `usage.rs` `quality.rs` `recovery.rs` `fault.rs` `measure.rs` `state.rs` `shot.rs` `main.rs` `log.rs` `shaders/common.hlsl` `shaders/compose.hlsl` `ci/` `PARTS.md` `Cargo.toml` | Plan live weather wallpaper app |
 | Desktop layer, monitors | `desktop.rs` `span.rs` | Fit the sky to every monitor |
 | Sky, sun, moon, stars, preview | `astro.rs` `sky/` `preview.rs` `shaders/sky.hlsl` `shaders/sky_light.hlsl` | Build day and night sky |
 | Clouds, weather picker | `shaders/weather.hlsl` `weather.rs` `assets/clouds.bin` `tools/cloudbake/` | Build animated clouds, rain and snow |
@@ -51,6 +51,15 @@ under Wine there is no graphics card, and the cloud pass looks many times dearer
 - Slow graphics: `quality.rs` watches the graphics time and makes the picture softer in steps,
   aiming for 5% on integrated graphics. A card with its own memory keeps the full look unless
   drawing takes over 20%. `--render out.bmp quality=4` and `--measure quality=4` show a step.
+
+## When the graphics fail
+
+`recovery.rs` decides: try again after 1, 2, 4... seconds, and after three failures in ten minutes
+draw in software for an hour. When the app itself crashes or hangs, `guard.rs` starts it again, from
+the second time in a row without the graphics card. `starting.txt` does the same for starts that
+ended without a trace: the fourth avoids the card. Too little memory means a softer picture, or a sky without clouds for a
+minute. `ci/wine-faults.sh` forces each failure (`--features faults`) and prints the logs.
+Return errors from Direct3D calls instead of unwrapping them.
 
 ## Building and looking at it on Linux
 

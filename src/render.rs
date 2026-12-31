@@ -7,8 +7,8 @@ use std::ffi::c_void;
 use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use windows::core::{Interface, Result};
-use windows::Win32::Foundation::{E_FAIL, HMODULE, HWND};
+use windows::core::{Error, Interface, Result};
+use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -19,7 +19,7 @@ use crate::sky::Paint;
 use crate::state::Scene;
 use crate::usage::GpuTimer;
 use crate::weather::{self, Format, Texture};
-use crate::shaders;
+use crate::{fault, shaders};
 
 // Constant buffers are made of 16-byte rows.
 const _: () = assert!(size_of::<Uniforms>() % 16 == 0 && size_of::<Paint>() % 16 == 0);
@@ -30,6 +30,10 @@ const CLOUDS_EVERY: Duration = Duration::from_millis(50);
 const CLOUDS_STEP: f32 = 1.5;
 /// Fog is so soft that it is drawn only this many pixels high, or wide on a vertical monitor.
 const FOG_SIZE: u32 = 270;
+/// The maker of the software renderer, among the makers of graphics cards.
+const MICROSOFT: u32 = 0x1414;
+/// How long to go without clouds after they failed.
+const CLOUDS_AGAIN: Duration = Duration::from_secs(60);
 /// How long everything to do with clouds is kept once the sky is clear. Long enough that
 /// changeable weather does not load it over and over.
 const KEEP_CLOUDS: Duration = Duration::from_secs(300);
@@ -86,6 +90,10 @@ pub struct Renderer {
     pub adapter: String,
     /// Part of the processor or done in software, rather than a card with its own memory.
     pub integrated: bool,
+    /// Nothing but the processor to draw with, as in many virtual machines.
+    pub in_software: bool,
+    /// Clouds could not be drawn, for want of memory. When to try again.
+    clouds_after: Cell<Option<Instant>>,
 }
 
 /// The cloud texture, in memory only while there are clouds.
@@ -159,19 +167,30 @@ impl Programs {
 }
 
 impl Renderer {
+    /// Draws on the graphics card, or in software where that does not work.
     pub fn new() -> Result<Renderer> {
-        Renderer::on(false)
+        Renderer::on(D3D_DRIVER_TYPE_HARDWARE).or_else(|error| {
+            crate::log::write(&format!("no graphics card to draw on: {error}"));
+            Renderer::software()
+        })
     }
 
-    /// With `software`, leaves the graphics card alone.
-    pub fn on(software: bool) -> Result<Renderer> {
-        // WARP is Windows' software renderer, for PCs without a usable graphics driver or
-        // with one too old for the compressed cloud textures.
-        let card = if software { Err(E_FAIL.into()) } else { create_device(D3D_DRIVER_TYPE_HARDWARE) };
-        let (device, context) = card.or_else(|_| create_device(D3D_DRIVER_TYPE_WARP))?;
+    /// With WARP, Windows' software renderer: for PCs without a usable graphics driver, or
+    /// with one that fails or is too old for the compressed cloud textures.
+    pub fn software() -> Result<Renderer> {
+        Renderer::on(D3D_DRIVER_TYPE_WARP)
+    }
+
+    fn on(kind: D3D_DRIVER_TYPE) -> Result<Renderer> {
+        if kind == D3D_DRIVER_TYPE_HARDWARE {
+            fault::check("card")?;
+        }
+        fault::check("device")?;
+        let (device, context) = create_device(kind)?;
         unsafe {
             let dxgi: IDXGIDevice1 = device.cast()?;
-            dxgi.SetMaximumFrameLatency(1)?;
+            // One frame on the screen and one on its way, so that a frame is hardly ever refused.
+            dxgi.SetMaximumFrameLatency(2)?;
             let adapter = dxgi.GetAdapter()?;
             let factory: IDXGIFactory2 = adapter.GetParent()?;
             let desc = adapter.GetDesc()?;
@@ -219,6 +238,8 @@ impl Renderer {
                 coming: RefCell::new(None),
                 step: Cell::new(0),
                 integrated: integrated(&device, &desc),
+                in_software: kind == D3D_DRIVER_TYPE_WARP || desc.VendorId == MICROSOFT,
+                clouds_after: Cell::new(None),
                 adapter,
                 factory,
                 context,
@@ -241,8 +262,9 @@ impl Renderer {
 
     pub fn surface(&self, hwnd: HWND, monitor: (u32, u32)) -> Result<Surface> {
         let size = self.quality().picture_size(monitor);
+        fault::check("memory")?;
         unsafe {
-            let chain = self.factory.CreateSwapChainForHwnd(
+            let make = |effect| self.factory.CreateSwapChainForHwnd(
                 &self.device,
                 hwnd,
                 &DXGI_SWAP_CHAIN_DESC1 {
@@ -254,19 +276,27 @@ impl Renderer {
                     BufferCount: 2,
                     // A smaller picture is enlarged to fill the window.
                     Scaling: DXGI_SCALING_STRETCH,
-                    SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+                    SwapEffect: effect,
                     AlphaMode: DXGI_ALPHA_MODE_IGNORE,
                     ..Default::default()
                 },
                 None,
                 None,
-            )?;
+            );
+            // Early versions of Windows 10 lack the first.
+            let chain = match make(DXGI_SWAP_EFFECT_FLIP_DISCARD) {
+                Err(error) if error.code() == DXGI_ERROR_INVALID_CALL => make(DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL)?,
+                made => made?,
+            };
             let buffer: ID3D11Texture2D = chain.GetBuffer(0)?;
             Ok(Surface { canvas: RefCell::new(Some(self.canvas(&buffer, size)?)), monitor, chain })
         }
     }
 
-    pub fn draw(&self, surface: &Surface, scene: &Scene) -> Result<()> {
+    /// False when the graphics card was too busy to take the frame. Waiting for it could
+    /// hold the whole app up.
+    pub fn draw(&self, surface: &Surface, scene: &Scene) -> Result<bool> {
+        fault::check("lost")?;
         let mut canvas = surface.canvas.borrow_mut();
         if canvas.as_ref().is_none_or(|c| c.quality != self.quality()) {
             // Windows only resizes a surface that nothing is holding on to.
@@ -282,7 +312,12 @@ impl Renderer {
             *canvas = Some(self.canvas(&buffer, size)?);
         }
         self.paint(canvas.as_ref().unwrap(), scene)?;
-        unsafe { surface.chain.Present(0, DXGI_PRESENT(0)).ok() }
+        let shown = fault::check("busy")
+            .and_then(|_| unsafe { surface.chain.Present(0, DXGI_PRESENT_DO_NOT_WAIT).ok() });
+        match shown {
+            Err(error) if error.code() == DXGI_ERROR_WAS_STILL_DRAWING => Ok(false),
+            shown => shown.map(|_| true),
+        }
     }
 
     /// One frame as BGRA bytes, top row first.
@@ -457,6 +492,21 @@ impl Renderer {
         Ok(Shapes::Failed(Instant::now()))
     }
 
+    /// A sky without clouds is better than none, so a lack of memory for them is no failure.
+    fn clouds_or_none(&self, canvas: &Canvas, scene: &Scene) -> Result<[Option<ID3D11ShaderResourceView>; 2]> {
+        match fault::check("clouds").and_then(|_| self.draw_clouds(canvas, scene)) {
+            Err(error) if self.lost().is_none() => {
+                crate::log::write(&format!("no clouds for now: {error}"));
+                self.clouds_after.set(Some(Instant::now() + CLOUDS_AGAIN));
+                *canvas.clouds.borrow_mut() = None;
+                *canvas.fog.borrow_mut() = None;
+                *self.shapes.borrow_mut() = Shapes::Absent;
+                Ok([None, None])
+            }
+            drawn => drawn,
+        }
+    }
+
     /// Brings the canvas's clouds and fog up to date. None for what there is none of.
     fn draw_clouds(&self, canvas: &Canvas, scene: &Scene) -> Result<[Option<ID3D11ShaderResourceView>; 2]> {
         let w = &scene.weather;
@@ -559,6 +609,16 @@ impl Renderer {
         }
     }
 
+    /// Why Windows took the graphics card away, if it did: a crash, a hang or an update.
+    pub fn lost(&self) -> Option<Error> {
+        unsafe { self.device.GetDeviceRemovedReason().err() }
+    }
+
+    /// Whether there is a `time_drawing` to go by. Without a graphics card it says nothing.
+    pub fn is_timed(&self) -> bool {
+        self.timer.is_some() && !self.in_software
+    }
+
     /// False once graphics cards or their drivers have come or gone since this was made.
     pub fn is_current(&self) -> bool {
         unsafe { self.factory.IsCurrent().as_bool() }
@@ -603,7 +663,8 @@ impl Renderer {
             c.PSSetConstantBuffers(0, Some(&buffers));
             c.PSSetSamplers(0, Some(&[Some(self.clamp.clone()), Some(self.wrap_u.clone())]));
             // With nothing bound the shader reads zeros, which is a sky without clouds or fog.
-            let [clouds, fog] = self.draw_clouds(canvas, scene)?;
+            let resting = self.clouds_after.get().is_some_and(|after| Instant::now() < after);
+            let [clouds, fog] = if resting { [None, None] } else { self.clouds_or_none(canvas, scene)? };
             c.PSSetShaderResources(0, Some(&[clouds, None, fog]));
             self.pass(&canvas.target, canvas.size, &self.programs.ps_compose, scene);
             if particles > 0 {
@@ -752,7 +813,6 @@ fn cloud_shapes(device: &ID3D11Device, t: &Texture) -> Result<ID3D11ShaderResour
 /// Whether the graphics share the processor's memory, which is what sets graphics built
 /// into a processor apart. Windows' software renderer counts too.
 fn integrated(device: &ID3D11Device, desc: &DXGI_ADAPTER_DESC) -> bool {
-    const MICROSOFT: u32 = 0x1414;
     let mut options = D3D11_FEATURE_DATA_D3D11_OPTIONS2::default();
     let known = unsafe {
         device.CheckFeatureSupport(
