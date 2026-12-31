@@ -125,18 +125,10 @@ int main(int argc, char **argv) {
     begun = GetTickCount64();
     trust(argv[4]);
     make_desktop();
-    run(2000);
+    run(5000); /* time runs normally for the first 25 seconds, see timeshim.c */
     STARTUPINFOA s = { .cb = sizeof s };
-    /* Wine's own services can miss their sped-up deadlines while starting on a busy computer,
-     * and then making the app's first window can fail. The app gives up on that. */
-    for (int tries = 0; tries < 5; tries++) {
-        DWORD code;
-        if (!CreateProcessA(argv[1], NULL, NULL, NULL, FALSE, 0, NULL, NULL, &s, &app)) return 3;
-        run(5 * MINUTE);
-        GetExitCodeProcess(app.hProcess, &code);
-        if (code == STILL_ACTIVE) break;
-        say("the app stopped while starting, once more");
-    }
+    if (!CreateProcessA(argv[1], NULL, NULL, NULL, FALSE, 0, NULL, NULL, &s, &app)) return 3;
+    run(5 * MINUTE);
     ULONGLONG end = begun + (ULONGLONG)(days * 1440 * MINUTE), next = 0;
     while (GetTickCount64() < end) {
         if (GetTickCount64() >= next) {
@@ -178,7 +170,9 @@ int main(int argc, char **argv) {
     }
     sample();
     PostMessageW(control(), WM_CLOSE, 0, 0);
-    if (WaitForSingleObject(app.hProcess, 20 * MINUTE)) say("FAIL the app does not close");
-    else say("closed");
+    if (WaitForSingleObject(app.hProcess, 20 * MINUTE)) {
+        say("FAIL the app does not close");
+        TerminateProcess(app.hProcess, 1); /* or soak.py would wait for it */
+    } else say("closed");
     return 0;
 }

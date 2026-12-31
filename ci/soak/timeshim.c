@@ -26,8 +26,9 @@ typedef int64_t ns;
 
 static long (*real_syscall)(long, ...);
 static double speed = 1;
-/* Shared by all processes through the environment: real times when the run began. */
-static ns wall0, mono0, start;
+/* Shared by all processes through the environment: when to speed up. Until then time is
+ * normal, because Wine cannot start its desktop against sped-up deadlines. */
+static ns wall0, mono0;
 
 static ns to_ns(const struct timespec *t) { return t->tv_sec * NS + t->tv_nsec; }
 static struct timespec from_ns(ns n) {
@@ -38,12 +39,11 @@ static struct timespec from_ns(ns n) {
 __attribute__((constructor)) static void init(void) {
     if (real_syscall) return;
     real_syscall = dlsym(RTLD_NEXT, "syscall");
-    const char *s = getenv("SOAK_SPEED"), *w = getenv("SOAK_WALL0"), *m = getenv("SOAK_MONO0"), *b = getenv("SOAK_START");
+    const char *s = getenv("SOAK_SPEED"), *w = getenv("SOAK_WALL0"), *m = getenv("SOAK_MONO0");
     if (s && w && m) {
         speed = atof(s);
         wall0 = atoll(w);
         mono0 = atoll(m);
-        start = b ? atoll(b) : wall0;
     }
 }
 
@@ -52,15 +52,18 @@ static int mono(clockid_t id) {
     return id == CLOCK_MONOTONIC || id == CLOCK_MONOTONIC_RAW || id == CLOCK_MONOTONIC_COARSE || id == CLOCK_BOOTTIME;
 }
 static ns fast(clockid_t id, ns now) {
-    if (speed == 1) return now;
-    if (wall(id)) return start + (ns)((now - wall0) * speed);
-    if (mono(id)) return mono0 + (ns)((now - mono0) * speed);
-    return now;
+    ns from = wall(id) ? wall0 : mono0;
+    if ((!wall(id) && !mono(id)) || now < from) return now;
+    return from + (ns)((now - from) * speed);
 }
 static ns slow(clockid_t id, ns then) {
-    if (speed == 1) return then;
-    if (wall(id)) return wall0 + (ns)((then - start) / speed);
-    return mono0 + (ns)((then - mono0) / speed);
+    ns from = wall(id) ? wall0 : mono0;
+    return then < from ? then : from + (ns)((then - from) / speed);
+}
+static double pace(void) {
+    struct timespec t;
+    real_syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &t);
+    return to_ns(&t) < mono0 ? 1 : speed;
 }
 
 int clock_gettime(clockid_t id, struct timespec *t) {
@@ -85,12 +88,12 @@ time_t time(time_t *out) {
 
 static struct timespec *shorter(const struct timespec *t, struct timespec *out) {
     if (!t) return NULL;
-    *out = from_ns((ns)(to_ns(t) / speed));
+    *out = from_ns((ns)(to_ns(t) / pace()));
     return out;
 }
 static struct timespec *of_ms(int ms, struct timespec *out) {
     if (ms < 0) return NULL;
-    *out = from_ns((ns)(ms * 1000000.0 / speed));
+    *out = from_ns((ns)(ms * 1000000.0 / pace()));
     return out;
 }
 int nanosleep(const struct timespec *t, struct timespec *left) {
@@ -125,7 +128,7 @@ int poll(struct pollfd *f, nfds_t n, int ms) {
 int select(int n, fd_set *r, fd_set *w, fd_set *e, struct timeval *t) {
     struct timespec s;
     init();
-    if (t) s = from_ns((ns)((t->tv_sec * NS + t->tv_usec * 1000LL) / speed));
+    if (t) s = from_ns((ns)((t->tv_sec * NS + t->tv_usec * 1000LL) / pace()));
     return real_syscall(SYS_pselect6, n, r, w, e, t ? &s : NULL, NULL);
 }
 

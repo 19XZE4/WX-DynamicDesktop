@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs the Windows build under Wine through many days, sped up: ci/soak/soak.py --seed 1 --days 3
+"""Runs the Windows build under Wine through many days, sped up: ci/soak/soak.py --seed 1 --days 1
 Build for Windows first. Needs what ci/wine-samples.sh needs, gcc, openssl and x11-apps.
 
 A stand-in for Explorer (desk.c) starts the app and disturbs it. This script plays the
@@ -16,8 +16,8 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 HOUR = 3600
 p = argparse.ArgumentParser()
 p.add_argument("--seed", type=int, default=random.randrange(10**6))
-p.add_argument("--days", type=float, default=3)
-p.add_argument("--speed", type=float, default=120)
+p.add_argument("--days", type=float, default=1)
+p.add_argument("--speed", type=float, default=40, help="much more, and the app takes slow drawing for a hang")
 p.add_argument("--out", help="default: /tmp/soak-<seed>")
 p.add_argument("--exe", default=f"{ROOT}/target/x86_64-pc-windows-gnu/release/wx-dynamicdesktop.exe")
 a = p.parse_args()
@@ -54,7 +54,8 @@ tls.load_cert_chain(ca + "-site.pem", ca + "-site.key")
 
 wall0 = time.time_ns()  # set again when the app starts
 def now():  # the sped up clock, as the app sees it
-    return wall0 / 1e9 + (time.time_ns() - wall0) / 1e9 * a.speed
+    passed = time.time_ns() - wall0
+    return (wall0 + passed * (a.speed if passed > 0 else 1)) / 1e9
 
 served = {}
 CODES = [0, 1, 2, 3, 45, 51, 61, 65, 71, 75, 95, 99]
@@ -162,9 +163,10 @@ try:
     os.makedirs(f"{local}/WX-DynamicDesktop")
     with open(f"{local}/WX-DynamicDesktop/settings.txt", "w") as f:
         f.write("location = 51.5, -0.13, London\n")
-    wall0 = time.time_ns()
+    calm = 25 * 10**9  # normal time while Wine and the app start
+    wall0 = time.time_ns() + calm
     fast = {**plain, "LD_PRELOAD": f"{a.out}/timeshim.so", "SOAK_SPEED": str(a.speed), "SOAK_WALL0": str(wall0),
-            "SOAK_MONO0": str(time.monotonic_ns()), "SOAK_PORT": str(door.getsockname()[1])}
+            "SOAK_MONO0": str(time.monotonic_ns() + calm), "SOAK_PORT": str(door.getsockname()[1])}
     desk = subprocess.Popen([wine, f"{a.out}/desk.exe", f"Z:{a.out}/app.exe", str(a.seed), str(a.days), f"Z:{ca}.der"], env=fast,
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     for line in desk.stdout:
@@ -186,6 +188,7 @@ finally:
     subprocess.run(["/usr/lib/wine/wineserver64", "-k", "-w"], env=plain, timeout=20)
     xvfb.kill()
 
+open(f"{a.out}/log.txt", "w").close()
 for log in glob.glob(f"{local}/WX-DynamicDesktop/*.*"):
     shutil.copy(log, a.out)
 log = open(f"{a.out}/log.txt", errors="replace").read()
