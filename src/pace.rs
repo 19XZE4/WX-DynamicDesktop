@@ -281,7 +281,14 @@ unsafe fn hides_what_is_behind(hwnd: HWND) -> bool {
         &mut cloaked as *mut _ as *mut c_void,
         size_of::<u32>() as u32,
     );
-    cloaked == 0 && !matches!(class_name(hwnd).as_str(), "Progman" | "WorkerW")
+    // The desktop itself, and see-through parts of Windows that can fill the screen: Start,
+    // search and notifications, then Alt+Tab and Task View. A Store app's own top-level
+    // window has another class.
+    cloaked == 0
+        && !matches!(
+            class_name(hwnd).as_str(),
+            "Progman" | "WorkerW" | "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow"
+        )
 }
 
 /// What the window visibly fills, without the invisible resize borders around it.

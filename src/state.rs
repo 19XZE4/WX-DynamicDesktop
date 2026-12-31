@@ -45,6 +45,20 @@ impl Conditions {
     }
 }
 
+impl Conditions {
+    /// Moves each amount up to `most` further towards `to`, stopping there.
+    fn finish(&mut self, to: &Conditions, most: f32) {
+        let close = |now: &mut f32, to: f32| *now += (to - *now).clamp(-most, most);
+        close(&mut self.cloud_low, to.cloud_low);
+        close(&mut self.cloud_mid, to.cloud_mid);
+        close(&mut self.cloud_high, to.cloud_high);
+        close(&mut self.fog, to.fog);
+        close(&mut self.rain, to.rain);
+        close(&mut self.snow, to.snow);
+        close(&mut self.thunder, to.thunder);
+    }
+}
+
 /// Where things are in the sky. Made by `astro`, drawn by shaders/sky.hlsl.
 /// Directions are unit vectors: x right of view, y up, z into the view.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -97,6 +111,9 @@ impl Default for Blend {
 impl Blend {
     /// Most of the way there after this many seconds.
     const PACE: f32 = 90.0;
+    /// Every amount closes in by at least this much a second. Without it a fade never ends,
+    /// and the last drops of a shower keep falling for hours.
+    const LEAST: f32 = 0.0002;
 
     /// The first weather appears at once; later changes fade in. `real` is the time since
     /// the last call, `moving` how much of it was animated: a still sky keeps its clouds
@@ -104,7 +121,11 @@ impl Blend {
     pub fn step(&mut self, target: Conditions, real: f32, moving: f32) -> Conditions {
         let shown = match self.shown {
             None => target,
-            Some(now) => now.mix(&target, 1.0 - (-real / Self::PACE).exp()),
+            Some(now) => {
+                let mut next = now.mix(&target, 1.0 - (-real / Self::PACE).exp());
+                next.finish(&target, Self::LEAST * real);
+                next
+            }
         };
         self.shown = Some(shown);
         let wind = screen_wind(&shown);
@@ -145,5 +166,20 @@ mod tests {
             blend.step(rain, 1.0, 1.0);
         }
         assert!(blend.step(rain, 1.0, 1.0).rain > 0.99);
+    }
+
+    #[test]
+    fn rain_stops_completely() {
+        let mut blend = Blend::default();
+        blend.step(Conditions { rain: 1.0, snow: 1.0, thunder: 1.0, ..Default::default() }, 0.0, 0.0);
+        let mut before = 1.0;
+        for _ in 0..10 * 60 * 30 {
+            let now = blend.step(Conditions::default(), 1.0 / 30.0, 1.0 / 30.0).rain;
+            assert!(before - now < 0.001, "no sudden end");
+            before = now;
+        }
+        let dry = blend.step(Conditions::default(), 1.0 / 30.0, 1.0 / 30.0);
+        assert_eq!((dry.rain, dry.snow, dry.thunder), (0.0, 0.0, 0.0));
+        assert_eq!(crate::weather::particles(&dry, (1920, 1080)), 0);
     }
 }
