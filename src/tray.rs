@@ -380,3 +380,53 @@ fn draw_icon(size: i32) -> Result<HICON> {
         icon
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every item's text, menu by menu.
+    unsafe fn texts(menu: HMENU, out: &mut Vec<Vec<String>>) {
+        let mut here = Vec::new();
+        for i in 0..GetMenuItemCount(Some(menu)) {
+            let mut text = [0u16; 128];
+            let len = GetMenuStringW(menu, i as u32, Some(&mut text), MF_BYPOSITION);
+            if len > 0 {
+                here.push(String::from_utf16_lossy(&text[..len as usize]));
+            }
+            let sub = GetSubMenu(menu, i);
+            if !sub.is_invalid() {
+                texts(sub, out);
+            }
+        }
+        out.push(here);
+    }
+
+    #[test]
+    fn no_two_items_in_a_menu_share_a_key() {
+        for location_off in [false, true] {
+            let state = State {
+                location_off,
+                settings: Settings::default(),
+                paused: false,
+                start_with_windows: false,
+            };
+            let mut menus = Vec::new();
+            unsafe {
+                let menu = CreatePopupMenu().unwrap();
+                fill(menu, &state).unwrap();
+                texts(menu, &mut menus);
+                let _ = DestroyMenu(menu);
+            }
+            assert!(menus.iter().any(|m| m[0] == "F&reeze animation"));
+            for menu in menus {
+                let mut keys: Vec<_> =
+                    menu.iter().map(|t| t.split_once('&').unwrap().1[..1].to_lowercase()).collect();
+                keys.sort();
+                let all = keys.len();
+                keys.dedup();
+                assert_eq!(keys.len(), all, "{menu:?}");
+            }
+        }
+    }
+}
