@@ -1,24 +1,26 @@
 //! `--preview`: an ordinary window that shows each scene of the day in any weather.
 //! Pick one and it fades in and plays at its real speed. Owner: stage 2.
 //!
-//! Optional: `lat=51.5 lon=-0.1`. Without them, a place is guessed from the time zone.
+//! Optional: `lat=51.5 lon=-0.1`. Without them, it is the place the wallpaper uses.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::time::Instant;
 
 use windows::core::{w, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Gdi::{CreateFontIndirectW, DeleteObject, GetSysColorBrush, COLOR_BTNFACE, HFONT};
+use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
 use windows::Win32::UI::Controls::*;
-use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow, SystemParametersInfoForDpi};
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::live::Live;
 use crate::render::{Renderer, Surface};
+use crate::settings::Settings;
 use crate::sky::{self, scenes};
 use crate::state::{Celestial, Conditions, Place, Scene};
-use crate::{astro, log, state};
+use crate::{astro, log, state, theme};
 
 const SCENE: usize = 1;
 const WEATHER: usize = 3;
@@ -29,6 +31,8 @@ const DAY: f64 = 86400.0;
 
 thread_local! {
     static PREVIEW: RefCell<Option<Preview>> = const { RefCell::new(None) };
+    // Plain, because controls ask for their colours in the middle of a tick.
+    static DARK: Cell<bool> = const { Cell::new(false) };
 }
 
 struct Preview {
@@ -36,14 +40,14 @@ struct Preview {
     scene: HWND,
     picker: HWND,
     text: HWND,
+    /// The list that the keyboard works.
+    focus: HWND,
     font: HFONT,
     renderer: Renderer,
     /// The picture has its own child window, replaced whenever the size changes.
     picture: Option<(HWND, Surface, (i32, i32))>,
 
     place: Place,
-    /// Seconds to add to UTC for the clock shown.
-    offset: f64,
     /// The scene picked and the moment of today that stands for it, or None for the clock's.
     picked: Option<(usize, f64)>,
     /// What was showing when it was picked, and how long ago that was.
@@ -68,7 +72,9 @@ impl Preview {
         self.before = self.shown();
         self.since = 0.0;
         self.picked = line.checked_sub(1).filter(|&scene| scene < scenes::COUNT).map(|scene| {
-            let midnight = ((now() + self.offset) / DAY).floor() * DAY - self.offset;
+            // Midnight by the sun, which knows no time zones and no summer time.
+            let east = self.place.longitude * 240.0;
+            let midnight = ((now() + east) / DAY).floor() * DAY - east;
             (scene, astro::moment_of(scene, midnight, self.place))
         });
         if matches!(self.picked, Some((scenes::NIGHT, _))) {
@@ -167,7 +173,7 @@ impl Preview {
             weather: self.weather,
             drift: self.drift,
             air: self.air,
-            lightning: true,
+            lightning: crate::settings::Settings::load().lightning,
             view: Default::default(),
             ground: 1.0,
         };
@@ -202,7 +208,11 @@ impl Preview {
     fn lay_out(&mut self) {
         let height = self.client().1;
         let s = |v| self.scale(v);
-        let y = height - s(BAR) + s(8);
+        // Windows makes a closed list as tall as its font needs, and the rest follows that.
+        let mut list = RECT::default();
+        let _ = unsafe { GetWindowRect(self.scene, &mut list) };
+        let tall = list.bottom - list.top;
+        let y = height - (s(BAR) + tall) / 2;
         let mut x = s(8);
         let mut put = |window: HWND, wide: i32, tall: i32| unsafe {
             let _ = SetWindowPos(window, None, x, y, wide, tall, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -210,7 +220,18 @@ impl Preview {
         };
         put(self.scene, s(170), s(400)); // The height includes the open list.
         put(self.picker, s(150), s(400));
-        put(self.text, s(210), s(28));
+        put(self.text, s(LABEL), tall);
+    }
+
+    fn set_theme(&self) {
+        let dark = theme::dark();
+        DARK.set(dark);
+        theme::title_bar(self.window, dark);
+        for list in [self.scene, self.picker] {
+            theme::drop_down(list, dark);
+        }
+        let all = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN;
+        let _ = unsafe { RedrawWindow(Some(self.window), None, None, all) };
     }
 
     fn set_font(&mut self) {
@@ -232,6 +253,34 @@ impl Preview {
 
 /// Height of the row of controls, before scaling.
 const BAR: i32 = 44;
+/// Room for the name of the scene the clock shows.
+const LABEL: i32 = 120;
+/// The smallest picture and row of controls that still shows everything.
+const LEAST: (i32, i32) = (8 + 170 + 8 + 150 + 8 + LABEL + 8, 180 + BAR);
+
+/// The size of the whole window around this much picture and controls, before scaling.
+fn outer(window: HWND, (width, height): (i32, i32)) -> (i32, i32) {
+    unsafe {
+        let dpi = GetDpiForWindow(window);
+        let scale = |v: i32| v * dpi as i32 / 96;
+        let mut frame = RECT { left: 0, top: 0, right: scale(width), bottom: scale(height) };
+        let _ = AdjustWindowRectExForDpi(&mut frame, WS_OVERLAPPEDWINDOW, false, Default::default(), dpi);
+        (frame.right - frame.left, frame.bottom - frame.top)
+    }
+}
+
+/// In the middle of its screen and never larger, so that the controls are in reach.
+fn centre(window: HWND) {
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe {
+        let _ = GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut info);
+        let work = info.rcWork;
+        let (width, height) = outer(window, (1280, 720 + BAR));
+        let (width, height) = (width.min(work.right - work.left), height.min(work.bottom - work.top));
+        let (left, top) = ((work.left + work.right - width) / 2, (work.top + work.bottom - height) / 2);
+        let _ = SetWindowPos(window, None, left, top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
 
 pub fn run() {
     if let Err(error) = start() {
@@ -241,6 +290,16 @@ pub fn run() {
 }
 
 fn start() -> Result<()> {
+    // Opened again from the menu: show the one there is.
+    if let Ok(open) = unsafe { FindWindowW(w!("WXPreview"), None) } {
+        unsafe {
+            if IsIconic(open).as_bool() {
+                let _ = ShowWindow(open, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(open);
+        }
+        return Ok(());
+    }
     let mut place = None::<Place>;
     for argument in std::env::args().skip(2) {
         let Some((key, value)) = argument.split_once('=') else { continue };
@@ -252,12 +311,7 @@ fn start() -> Result<()> {
             _ => {}
         }
     }
-    let offset = match place {
-        // To the nearest hour, as most time zones do.
-        Some(place) => (place.longitude / 15.0).round() * 3600.0,
-        None => utc_offset(),
-    };
-    let place = place.unwrap_or(Place { latitude: 40.0, longitude: offset / 240.0 });
+    let place = place.unwrap_or_else(|| Live::start(&Settings::load()).place());
 
     unsafe {
         InitCommonControlsEx(&INITCOMMONCONTROLSEX {
@@ -270,7 +324,7 @@ fn start() -> Result<()> {
             lpfnWndProc: Some(window_proc),
             hInstance: instance,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            hbrBackground: GetSysColorBrush(COLOR_BTNFACE),
+            hIcon: LoadIconW(Some(instance), PCWSTR(1 as *const u16)).unwrap_or_default(), // see build.rs
             lpszClassName: w!("WXPreview"),
             ..Default::default()
         });
@@ -284,7 +338,7 @@ fn start() -> Result<()> {
         let window = CreateWindowExW(
             Default::default(), w!("WXPreview"), w!("Sky preview"),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-            CW_USEDEFAULT, CW_USEDEFAULT, 1280, 800, None, None, Some(instance), None,
+            CW_USEDEFAULT, CW_USEDEFAULT, 1280, 720, None, None, Some(instance), None,
         )?;
         let control = |class: PCWSTR, text: PCWSTR, style: u32, id: usize| {
             CreateWindowExW(
@@ -309,13 +363,13 @@ fn start() -> Result<()> {
             window,
             scene,
             picker,
+            focus: scene,
             chosen: Conditions::default(),
             text: control(w!("STATIC"), PCWSTR::null(), 0x200, 0)?, // SS_CENTERIMAGE
             font: HFONT::default(),
             renderer: Renderer::new()?,
             picture: None,
             place,
-            offset,
             picked: None,
             before: astro::celestial(now(), place),
             since: FADE,
@@ -327,12 +381,16 @@ fn start() -> Result<()> {
             last: Instant::now(),
         };
         log::write(&format!("preview: {} at {place:?}", preview.renderer.adapter));
+        centre(window);
+        preview.set_theme();
         preview.set_font();
+        // The first time only gives the lists their height.
+        preview.lay_out();
         preview.lay_out();
         PREVIEW.with(|p| *p.borrow_mut() = Some(preview));
         let _ = ShowWindow(window, SW_SHOWNORMAL);
         // A timer rather than a loop, so that it keeps going while the window is dragged.
-        SetTimer(Some(window), TIMER, 15, None);
+        SetTimer(Some(window), TIMER, 33, None);
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -364,6 +422,32 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             p.lay_out();
             p.tick();
         }),
+        WM_GETMINMAXINFO => {
+            let (x, y) = outer(hwnd, LEAST);
+            (*(lp.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x, y };
+        }
+        // Windows gives the keyboard to the window itself when it opens and comes back.
+        WM_SETFOCUS => {
+            let mut list = HWND::default();
+            with(|p| list = p.focus);
+            let _ = SetFocus(Some(list));
+        }
+        WM_COMMAND if (wp.0 >> 16) as u32 == CBN_SETFOCUS => with(|p| p.focus = HWND(lp.0 as *mut _)),
+        WM_SETTINGCHANGE => with(|p| {
+            if theme::dark() != DARK.get() {
+                p.set_theme();
+            }
+        }),
+        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
+            return LRESULT(colours(HDC(wp.0 as *mut _), msg != WM_CTLCOLORSTATIC).0 as isize);
+        }
+        WM_ERASEBKGND => {
+            let mut client = RECT::default();
+            let _ = GetClientRect(hwnd, &mut client);
+            let dc = HDC(wp.0 as *mut _);
+            FillRect(dc, &client, colours(dc, false));
+            return LRESULT(1);
+        }
         WM_COMMAND if wp.0 & 0xFFFF == SCENE && (wp.0 >> 16) as u32 == CBN_SELCHANGE => {
             let line = SendMessageW(HWND(lp.0 as *mut _), CB_GETCURSEL, None, None).0;
             with(|p| p.pick(line.max(0) as usize));
@@ -393,13 +477,20 @@ unsafe extern "system" fn picture_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
     DefWindowProcW(hwnd, msg, wp, lp)
 }
 
-/// The PC's clock minus UTC, in seconds.
-fn utc_offset() -> f64 {
-    let mut zone = TIME_ZONE_INFORMATION::default();
-    let kind = unsafe { GetTimeZoneInformation(&mut zone) };
-    // 2 means that daylight saving time is on.
-    let extra = if kind == 2 { zone.DaylightBias } else { zone.StandardBias };
-    -((zone.Bias + extra) as f64) * 60.0
+/// The colours of the city window, for text and what is behind it.
+fn colours(dc: HDC, field: bool) -> HBRUSH {
+    let (text, back) = match (DARK.get(), field) {
+        (true, true) => (0xFFFFFF, 0x2B2B2B),
+        (true, false) => (0xFFFFFF, 0x202020),
+        (false, true) => (0x1A1A1A, 0xFFFFFF),
+        (false, false) => (0x1A1A1A, 0xF3F3F3),
+    };
+    unsafe {
+        SetTextColor(dc, COLORREF(text));
+        SetBkColor(dc, COLORREF(back)); // Lists paint each line on this.
+        SetDCBrushColor(dc, COLORREF(back));
+        HBRUSH(GetStockObject(DC_BRUSH).0)
+    }
 }
 
 /// Seconds since 1970, UTC.
