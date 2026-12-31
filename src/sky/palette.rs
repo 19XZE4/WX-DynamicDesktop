@@ -1,5 +1,5 @@
-//! The colours of the sky by the height of the sun, matched by eye and by sampled pixels
-//! to pictures of Apple's Weather backgrounds.
+//! The colours of the sky by the height of the sun, matched to pixels sampled from
+//! recordings of Apple's Weather backgrounds (iOS 15, 17 and iPadOS 27).
 
 pub type Rgb = [f32; 3];
 
@@ -16,38 +16,51 @@ const fn both(altitude: f32, c: [u32; 4]) -> Key {
     Key { altitude, evening: c, morning: c }
 }
 
-const KEYS: [Key; 10] = [
-    both(-18.0, [0x080A1E, 0x181A33, 0x262A48, 0x324366]),
+const KEYS: [Key; 11] = [
+    both(-18.0, [0x080918, 0x181A30, 0x23273F, 0x2D3C5E]),
     Key {
-        altitude: -12.0,
-        evening: [0x0C1029, 0x1D1F3E, 0x333357, 0x4B4A74],
-        morning: [0x0B122D, 0x1B2445, 0x303C64, 0x47587F],
+        altitude: -11.0,
+        evening: [0x15193A, 0x262A4C, 0x3C3A58, 0x574A62],
+        morning: [0x192441, 0x2A304F, 0x474162, 0x71547A],
     },
     Key {
-        altitude: -7.0,
-        evening: [0x1B2148, 0x36375F, 0x5C4F78, 0x8C6672],
-        morning: [0x182750, 0x2F3F70, 0x565F90, 0x937F9A],
+        altitude: -7.5,
+        evening: [0x212850, 0x363A63, 0x54496C, 0x7C5A66],
+        morning: [0x203256, 0x3B4570, 0x635579, 0x94657A],
     },
     Key {
-        altitude: -3.5,
-        evening: [0x2C3563, 0x51527F, 0x806A85, 0xB97C69],
-        morning: [0x294274, 0x4C6295, 0x8482A5, 0xCE9C94],
+        altitude: -4.0,
+        evening: [0x364477, 0x565C8D, 0x856F8C, 0xB67C62],
+        morning: [0x27406F, 0x505A8D, 0x7E698D, 0xB06C74],
     },
     Key {
         altitude: 0.0,
-        evening: [0x335086, 0x656C98, 0xAE8084, 0xEC9A62],
-        morning: [0x335C95, 0x6580AC, 0xB49BA8, 0xF2B78C],
+        evening: [0x36588F, 0x68739D, 0xA9888E, 0xE49A69],
+        morning: [0x305892, 0x6079A9, 0xA58C9F, 0xE59F8A],
     },
     Key {
         altitude: 4.0,
-        evening: [0x2F609B, 0x6085AE, 0xB3A29B, 0xF3BD82],
-        morning: [0x3068A3, 0x648FB9, 0xB0B2BA, 0xF2CFA4],
+        evening: [0x2A5692, 0x5F82AF, 0xA5A6A9, 0xEEC094],
+        morning: [0x285693, 0x5A81B5, 0x9DA5B8, 0xEAC9AF],
     },
-    both(10.0, [0x28649E, 0x447EB4, 0x7BA3C6, 0xC2C8C4]),
-    both(20.0, [0x215F98, 0x3876B2, 0x5D92C8, 0x86B0D4]),
-    both(35.0, [0x1D5C94, 0x3472AF, 0x5189C5, 0x659DD1]),
-    both(90.0, [0x1A5A96, 0x3072B4, 0x4B88C9, 0x639ED6]),
+    both(8.5, [0x1C4C88, 0x4476B2, 0x7698C3, 0xBFC9D4]),
+    both(13.0, [0x1D5293, 0x366BAB, 0x6093C8, 0xA0C0E4]),
+    both(21.0, [0x1D5496, 0x2E69AC, 0x4D86C5, 0x82AEDC]),
+    both(35.0, [0x1F5796, 0x2D68AA, 0x4583C7, 0x649EDF]),
+    both(90.0, [0x1E5898, 0x2B69AE, 0x4384CB, 0x5C9BE0]),
 ];
+
+/// The sky behind closed cloud, which barely changes from top to bottom.
+pub fn overcast(day: f32, wet: f32) -> [Rgb; 4] {
+    const DAY: [u32; 4] = [0x66758A, 0x566881, 0x4E627D, 0x475976];
+    const DAY_WET: [u32; 4] = [0x43505F, 0x35424F, 0x2C3845, 0x26323F];
+    const NIGHT: [u32; 4] = [0x222536, 0x24293C, 0x252A3F, 0x252D44];
+    const NIGHT_WET: [u32; 4] = [0x262B38, 0x232936, 0x222834, 0x242D3B];
+    std::array::from_fn(|i| {
+        let night = blend(hex(NIGHT[i]), hex(NIGHT_WET[i]), wet);
+        blend(night, blend(hex(DAY[i]), hex(DAY_WET[i]), wet), day)
+    })
+}
 
 pub fn sky(altitude: f32, morning: f32) -> [Rgb; 4] {
     let altitude = altitude.clamp(KEYS[0].altitude, KEYS[KEYS.len() - 1].altitude);
@@ -84,10 +97,6 @@ fn hex(c: u32) -> Rgb {
 
 fn blend(a: Rgb, b: Rgb, t: f32) -> Rgb {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
-}
-
-pub fn luminance(c: Rgb) -> f32 {
-    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
 // Oklab keeps blends between blue and orange from passing through mud.

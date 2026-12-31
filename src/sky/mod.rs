@@ -31,11 +31,13 @@ pub struct Paint {
     pad: [f32; 3],
 }
 
-/// Where a direction lands on the screen, as fractions with y down. The whole arc from
-/// horizon to horizon is kept in view, and positions stay continuous below it.
-fn place(d: [f32; 3]) -> [f32; 2] {
-    let climb = (1.0 - (-2.3 * d[1]).exp()) / (1.0 - (-2.3f32).exp());
-    [0.5 + 0.42 * d[0], 0.88 - 0.77 * climb]
+/// Where a direction lands on the screen, as fractions with y down. As in Apple's
+/// backgrounds, the sun stays near the top for most of the day and only drops towards the
+/// horizon in the last hour or so. Positions stay continuous below it.
+fn place(d: [f32; 3], top: f32) -> [f32; 2] {
+    const BEND: f32 = 7.0;
+    let climb = if d[1] > 0.0 { 1.0 - (-BEND * d[1]).exp() } else { BEND * d[1] };
+    [0.5 + 0.34 * d[0], 0.90 - (0.90 - top) * climb]
 }
 
 fn smooth(from: f32, to: f32, x: f32) -> f32 {
@@ -51,13 +53,11 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-/// How much the weather hides the sky behind it, and how much it darkens it.
+/// How much the weather hides the sky behind it, and how wet it is.
 fn cover(w: &Conditions) -> (f32, f32) {
     let open = (1.0 - w.cloud_low) * (1.0 - 0.85 * w.cloud_mid) * (1.0 - 0.35 * w.cloud_high);
-    let wet = 1.0 - (1.0 - w.rain.max(w.snow)).powi(3);
-    let hidden = smooth(0.45, 1.0, 1.0 - open).max(0.9 * wet).max(w.thunder).max(w.fog).min(1.0);
-    let gloom = 0.12 * hidden + 0.22 * w.rain.sqrt() + 0.28 * w.thunder;
-    (hidden, gloom.min(0.6))
+    let wet = (1.0 - (1.0 - w.rain.max(w.snow)).powi(3)).max(w.thunder);
+    (smooth(0.45, 1.0, 1.0 - open).max(0.9 * wet).max(w.fog).min(1.0), wet)
 }
 
 /// How long a picture of this sky can stay up before a new one is worth drawing: smooth
@@ -79,18 +79,13 @@ pub fn frame_time(celestial: &Celestial, weather: &Conditions, time: f32) -> Dur
 pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
     let sun_altitude = sky.sun_altitude;
     let moon_altitude = sky.moon[1].clamp(-1.0, 1.0).asin().to_degrees();
-    let (hidden, gloom) = cover(weather);
+    let (hidden, wet) = cover(weather);
     let clear = 1.0 - hidden;
     let day = smooth(-8.0, 6.0, sun_altitude);
 
     let mut stops = palette::sky(sun_altitude, sky.morning);
-    let average: Rgb = std::array::from_fn(|i| stops.iter().map(|s| s[i]).sum::<f32>() / 4.0);
-    // Under cloud the sky turns slate blue, loses most of its gradient, then darkens.
-    let slate = mix([0.80, 0.98, 1.42], [0.82, 1.00, 1.24], day);
-    for stop in &mut stops {
-        let flat = mix(*stop, average, 0.62 * hidden);
-        let grey = palette::luminance(flat);
-        *stop = mix(flat, slate.map(|t| t * grey), 0.85 * hidden).map(|v| v * (1.0 - gloom));
+    for (stop, closed) in stops.iter_mut().zip(palette::overcast(day, wet)) {
+        *stop = mix(*stop, closed, 0.92 * hidden).map(|v| v * (1.0 - 0.2 * weather.thunder));
     }
 
     // How much of the moon is lit, as seen from here.
@@ -113,8 +108,8 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
         day,
         shadow: mix(stops[1], stops[2], 0.5).map(|v| v * (0.80 + 0.05 * day)),
         hidden,
-        sun_pos: place(sky.sun),
-        moon_pos: place(sky.moon),
+        sun_pos: place(sky.sun, 0.05),
+        moon_pos: place(sky.moon, 0.13),
         sun_color: palette::sunlight(sun_altitude),
         sun_disc: smooth(-1.6, 0.6, sun_altitude) * clear,
         moon_lit: moon_lit(sky.sun, sky.moon),
@@ -204,10 +199,10 @@ mod tests {
                     };
                     assert!(far(&strengths(a), &strengths(b)) < 0.25, "strengths {at}");
                     if a.sun_disc > 0.0 {
-                        assert!(far(&a.sun_pos, &b.sun_pos) < 0.02, "sun {at}");
+                        assert!(far(&a.sun_pos, &b.sun_pos) < 0.04, "sun {at}");
                     }
                     if a.moon_disc > 0.0 {
-                        assert!(far(&a.moon_pos, &b.moon_pos) < 0.02, "moon {at}");
+                        assert!(far(&a.moon_pos, &b.moon_pos) < 0.04, "moon {at}");
                     }
                 }
             }
