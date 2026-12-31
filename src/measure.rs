@@ -68,7 +68,7 @@ fn report(step: usize) -> Result<String> {
     let cores = std::thread::available_parallelism().map_or(0, |n| n.get());
     let mut text = format!(
         "WX-DynamicDesktop {} measurements\r\n\r\nGraphics: {}{}\r\nQuality step: {} of 0 (full) to {}\r\nScreen: {} x {}\r\nProcessor threads: {cores}\r\n\r\n",
-        env!("CARGO_PKG_VERSION"), renderer.adapter,
+        env!("WXDD_VERSION"), renderer.adapter,
         if renderer.integrated { " (part of the processor)" } else { "" },
         renderer.quality_step(), quality::STEPS.len() - 1, size.0, size.1
     );

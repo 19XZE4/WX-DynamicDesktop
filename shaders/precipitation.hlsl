@@ -88,7 +88,7 @@ static const uint WX_SPLASHING = 10;    // one drop in this many splashes,
 static const uint WX_DOTS = 3;          // into this many dots
 static const uint WX_SETTLING = 5;      // one flake in this many stays lying for a while
 
-// A window can be a thin strip, which asks for no more than three wide monitors in a row.
+// A window can be a thin strip, which asks for no more than six monitors.
 static const float WX_MOST_AREA = 12.0;
 
 // A random number from 0 to 1 for particle `id` on its trip `turn`; `what` tells apart what it

@@ -501,7 +501,7 @@ pub fn run(args: &[String]) {
     if guard::avoid_graphics_card() {
         log::write("started again without the graphics card");
     }
-    log::write(&format!("WX-DynamicDesktop {} on Windows build {}", env!("CARGO_PKG_VERSION"), build()));
+    log::write(&format!("WX-DynamicDesktop {} on Windows build {}", env!("WXDD_VERSION"), build()));
     theme::init(build());
     startup::follow_exe();
     if let Err(error) = start() {
