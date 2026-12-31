@@ -1,6 +1,7 @@
 //! The colours and the light of the sky: turns what is up there and the weather into the
 //! values the shaders paint with, on the processor, once per frame. Owner: stage 2.
 
+mod cloud_colours;
 mod palette;
 pub mod scenes;
 
@@ -110,16 +111,16 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
     let moon_up = smooth(-1.5, 4.0, moon_altitude);
     let moonlight = full * full * moon_up * (1.0 - smooth(0.0, 0.5, day)) * clear;
 
-    let moon_tint = mix(look.cloud_light, [0.42, 0.50, 0.68], moonlight);
+    let [direct, shadow] = cloud_colours::pair(&sky.scenes, day, weather, heavy, moonlight);
     let stars = look.stars * (1.0 - 0.30 * moonlight) * clear;
     let (meteor, meteor_light) = meteor(time, SCREEN);
     let wander = |an_hour: f32| turns(time, an_hour).sin_cos();
     let ((s1, c1), (s2, c2)) = (wander(70.0), wander(53.0));
     Paint {
         stops: std::array::from_fn(|i| [stops[i][0], stops[i][1], stops[i][2], palette::HEIGHTS[i]]),
-        direct: mix(moon_tint, look.cloud_light, day),
+        direct,
         day,
-        shadow: mix(stops[1], stops[2], 0.5).map(|v| v * (0.80 + 0.05 * day)),
+        shadow,
         hidden,
         sun_pos: look.sun,
         moon_pos: moon_place(sky.moon),
