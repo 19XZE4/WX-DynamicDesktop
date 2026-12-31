@@ -192,9 +192,11 @@ open(f"{a.out}/log.txt", "w").close()
 for log in glob.glob(f"{local}/WX-DynamicDesktop/*.*"):
     shutil.copy(log, a.out)
 log = open(f"{a.out}/log.txt", errors="replace").read()
+if len(uses) < 4:
+    print("too short to judge growth")
 failures += [line for line in log.splitlines() if "PANIC" in line or "drawing failed" in line]
 # Growth: the lowest of the last quarter against the lowest of the second.
-if len(uses) >= 8:
+if len(uses) >= 4:
     q = len(uses) // 4
     # Mesa alone slowly fills a 32 MB buffer of its own, so memory gets that much room.
     for key, slack in {"handles": 15, "threads": 3, "private_kb": 40000}.items():
