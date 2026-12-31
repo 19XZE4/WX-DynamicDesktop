@@ -241,11 +241,12 @@ impl Wallpaper {
             };
         }
         let unix = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-        let weather = self.blend.step(self.live.conditions(unix), real, moving);
+        let celestial = astro::celestial(unix, self.live.place());
+        let weather = self.blend.step(self.live.conditions(unix), celestial.morning_on_left, real, moving);
         self.shown = weather;
         Scene {
             time: self.time,
-            celestial: astro::celestial(unix, self.live.place()),
+            celestial,
             weather,
             drift: self.blend.drift,
             air: self.blend.air,
