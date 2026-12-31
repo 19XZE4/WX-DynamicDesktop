@@ -5,6 +5,7 @@
 //! due, so while the wallpaper is paused the network is left alone too.
 
 mod air;
+mod clouds;
 mod forecast;
 mod http;
 mod known;

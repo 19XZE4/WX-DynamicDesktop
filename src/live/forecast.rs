@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::air;
+use super::{air, clouds};
 use crate::state::{Conditions, Place};
 
 pub const HOST: &str = "api.open-meteo.com";
@@ -17,12 +17,19 @@ pub fn path(place: &Place) -> String {
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Hour {
+    weather: Conditions,
+    /// The low cloud that the rain, snow or thunder of this hour falls from.
+    shower_cloud: f32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Forecast {
     start: f64,
     /// Clouds, fog and wind are as they are on the hour; rain, snow and thunder describe
     /// the hour that led up to it.
-    hours: Vec<Conditions>,
+    hours: Vec<Hour>,
 }
 
 impl Forecast {
@@ -57,13 +64,23 @@ impl Forecast {
         if unix < self.start - HOUR || unix > last {
             return None;
         }
-        let sky = self.between(unix);
+        let (before, after, t) = self.around(unix);
+        let sky = before.weather.mix(&after.weather, t);
         // An hour's total belongs to the middle of that hour, not its end.
-        let falling = self.between(unix + HOUR / 2.0);
-        // Clouds and rain can disagree within the hour; rain never falls from a clear sky.
-        let cover = (falling.rain.max(falling.snow) / 0.15).min(1.0) * 0.7;
+        let (before, after, t) = self.around(unix + HOUR / 2.0);
+        let falls = |hour: &Hour| hour.weather.rain.max(hour.weather.snow).max(hour.weather.thunder);
+        let (one, two) = (falls(before), falls(after));
+        // Between a wet hour and a dry one it starts or stops within 20 minutes around the
+        // full hour. Spread any further, it would rain through most of the dry hour.
+        let t = if one.min(two) == 0.0 { ((t - 0.5) * 3.0 + 0.5).clamp(0.0, 1.0) } else { t };
+        let falling = before.weather.mix(&after.weather, t);
+        // The clouds close in with the first drops, not in step with the amount.
+        let now = falling.rain.max(falling.snow).max(falling.thunder);
+        let full = (0.7 * one.max(two)).min(0.1);
+        let closed_in = if full > 0.0 { (now / full).min(1.0) } else { 0.0 };
+        let shower_cloud = before.shower_cloud.max(after.shower_cloud) * closed_in;
         Some(Conditions {
-            cloud_low: sky.cloud_low.max(cover),
+            cloud_low: sky.cloud_low.max(shower_cloud),
             rain: falling.rain,
             snow: falling.snow,
             thunder: falling.thunder,
@@ -71,11 +88,12 @@ impl Forecast {
         })
     }
 
-    fn between(&self, unix: f64) -> Conditions {
+    /// The hours either side of a moment, and how far it is from the first to the second.
+    fn around(&self, unix: f64) -> (&Hour, &Hour, f32) {
         let end = self.hours.len() - 1;
         let at = ((unix - self.start) / HOUR).clamp(0.0, end as f64);
         let i = at as usize;
-        self.hours[i].mix(&self.hours[(i + 1).min(end)], at.fract() as f32)
+        (&self.hours[i], &self.hours[(i + 1).min(end)], at.fract() as f32)
     }
 }
 
@@ -85,10 +103,14 @@ fn strength(amount: f32, scale: f32, most: f32) -> f32 {
     ((amount / scale).ln_1p() / (most / scale).ln_1p()).min(1.0)
 }
 
-fn hour(get: &dyn Fn(&str) -> Option<f32>) -> Conditions {
+fn hour(get: &dyn Fn(&str) -> Option<f32>) -> Hour {
     let code = get("weather_code").unwrap_or(0.0) as u32;
-    let total = get("cloud_cover");
-    let cover = |name| (get(name).or(total).unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
+    let cover = |name| get(name).map(|v| (v / 100.0).clamp(0.0, 1.0));
+    let sky = clouds::settle(
+        code,
+        cover("cloud_cover"),
+        [cover("cloud_cover_low"), cover("cloud_cover_mid"), cover("cloud_cover_high")],
+    );
 
     let mut rain = (get("rain").unwrap_or(0.0) + get("showers").unwrap_or(0.0)).max(0.0);
     // Snowfall is given as cm of fresh snow; 7 cm of it is 10 mm of water.
@@ -101,13 +123,14 @@ fn hour(get: &dyn Fn(&str) -> Option<f32>) -> Conditions {
         snow = 0.1;
     }
 
-    let (rain, snow) = (strength(rain, 0.5, 12.0), strength(snow, 0.2, 4.0));
+    let falls = rain + snow > 0.0;
+    let (rain, snow) = (strength(rain, 0.5, 12.0), strength(snow, 0.2, 2.5));
     let air = air::air(get, code, rain.max(snow));
 
-    Conditions {
-        cloud_low: cover("cloud_cover_low"),
-        cloud_mid: cover("cloud_cover_mid"),
-        cloud_high: cover("cloud_cover_high"),
+    let weather = Conditions {
+        cloud_low: sky.layers[0],
+        cloud_mid: sky.layers[1],
+        cloud_high: sky.layers[2],
         fog: air.fog,
         haze: air.haze,
         smoke: air.smoke,
@@ -121,7 +144,9 @@ fn hour(get: &dyn Fn(&str) -> Option<f32>) -> Conditions {
         },
         wind_speed: get("wind_speed_10m").unwrap_or(0.0).max(0.0),
         wind_from: get("wind_direction_10m").unwrap_or(270.0).rem_euclid(360.0),
-    }
+    };
+    let falls = falls || weather.thunder > 0.0;
+    Hour { weather, shower_cloud: if falls { clouds::for_showers(code, sky.total) } else { 0.0 } }
 }
 
 #[cfg(test)]
@@ -152,8 +177,8 @@ mod tests {
         let mut before = forecast.at(forecast.start).unwrap();
         for minute in 1..47 * 60 {
             let now = forecast.at(forecast.start + minute as f64 * 60.0).unwrap();
-            assert!((now.cloud_low - before.cloud_low).abs() < 0.08, "minute {minute}");
-            assert!((now.rain - before.rain).abs() < 0.05, "minute {minute}");
+            assert!((now.cloud_low - before.cloud_low).abs() < 0.3, "minute {minute}");
+            assert!((now.rain - before.rain).abs() < 0.06, "minute {minute}");
             assert!((now.fog - before.fog).abs() < 0.03, "minute {minute}");
             before = now;
         }
@@ -188,6 +213,22 @@ mod tests {
         assert_eq!(forecast.at(0.0).unwrap().fog, 1.0);
         let storm = forecast.at(3600.0).unwrap();
         assert_eq!((storm.fog, storm.thunder), (0.0, 1.0));
+    }
+
+    #[test]
+    fn rain_falls_from_a_closed_sky_and_stops_near_the_hour() {
+        // Real hours: rain under 100% cloud, with next to none of it given as low.
+        let forecast = made(json!({
+            "time": [0, 3600, 7200, 10800], "weather_code": [3, 51, 3, 0],
+            "rain": [0, 0.1, 0, 0], "cloud_cover": [100, 100, 100, 0],
+            "cloud_cover_low": [4, 4, 4, 0], "cloud_cover_mid": [0, 10, 0, 0],
+            "cloud_cover_high": [99, 99, 99, 0],
+        }));
+        let at = |minute: f64| forecast.at(minute * 60.0).unwrap();
+        assert!(at(30.0).rain > 0.05 && at(30.0).cloud_low > 0.95, "{:?}", at(30.0));
+        assert!(at(5.0).cloud_low > 0.9, "closed before the rain is at its heaviest");
+        assert!(at(45.0).rain > 0.05 && at(75.0).rain == 0.0);
+        assert!(at(75.0).cloud_low < 0.1, "high cloud alone lets the sun through");
     }
 
     #[test]
