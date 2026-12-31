@@ -34,6 +34,8 @@ pub fn check(name: &str) -> Result<()> {
     crate::log::write(&format!("fault: {name}"));
     Err(match name {
         "crash" => std::process::abort(),
+        // One that `guard` catches.
+        "trap" => unsafe { std::ptr::null_mut::<u32>().write_volatile(0); unreachable!() },
         "memory" | "clouds" => E_OUTOFMEMORY,
         "busy" => DXGI_ERROR_WAS_STILL_DRAWING,
         _ => DXGI_ERROR_DEVICE_REMOVED,

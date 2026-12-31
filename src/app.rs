@@ -7,7 +7,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::core::{w, Error, Owned, Result};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Recovery::{RegisterApplicationRestart, RESTART_NO_PATCH, RESTART_NO_REBOOT};
 use windows::Win32::System::Threading::{
     CreateMutexW, CreateWaitableTimerExW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
     INFINITE, TIMER_ALL_ACCESS,
@@ -17,12 +16,12 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::desktop::{self, Layer};
 use crate::live::Live;
 use crate::lockscreen::LockScreen;
-use crate::log;
+use crate::{guard, log};
 use crate::quality::{self, Governor};
 use crate::recovery::{self, Recovery};
 use crate::render::{Renderer, Surface};
-use crate::settings::Settings;
-use crate::span::{self, View};
+use crate::settings::{Monitors, Settings};
+use crate::span::{self, Edges, View};
 use crate::state::{Blend, Conditions, Place, Scene};
 use crate::tray::{self, Command, Tray};
 use crate::usage::{self, Meter};
@@ -30,11 +29,11 @@ use crate::{astro, fault, pace, startup, theme};
 
 /// Longest wait between turns of the loop, so that paused monitors notice they can go on.
 const IDLE: Duration = Duration::from_secs(1);
+/// Longer than the wait between two frames of a moving sky.
+const TOGETHER: Duration = Duration::from_millis(100);
 const CHECK: Duration = Duration::from_secs(2);
 /// Frames further apart than this are a held picture, not movement.
 const HELD: Duration = Duration::from_secs(2);
-/// How often to rebuild for windows in the wrong place, in case the place never fits.
-const PLACING: u32 = 3;
 /// How often the log says what the app is using: soon after starting, then now and then.
 const FIRST_USAGE: Duration = Duration::from_secs(60);
 const USAGE: Duration = Duration::from_secs(600);
@@ -97,8 +96,8 @@ struct Wallpaper {
     /// When it last looked, and the drawing time and frames up to then.
     judged: (Instant, (Duration, u32)),
     next_usage: Instant,
-    /// Rebuilds so far because windows were not where they belong.
-    placed_again: u32,
+    /// Windows were not where they belong when last checked.
+    misplaced: bool,
     /// The renderer has given its working memory back.
     resting: bool,
     testing: bool,
@@ -128,7 +127,7 @@ impl Wallpaper {
             governor: None,
             judged: (now, (Duration::ZERO, 0)),
             next_usage: now + FIRST_USAGE,
-            placed_again: 0,
+            misplaced: false,
             resting: false,
             testing: std::env::var_os("WXDD_TEST").is_some(),
             next_check: now,
@@ -145,22 +144,21 @@ impl Wallpaper {
             if old.location != self.settings.location {
                 self.live = Live::start(&self.settings);
             }
+            // Shown at once, by the frame that a change of settings asks for.
+            self.arrange();
         }
         let rebuild = REBUILD.take();
         if rebuild {
             self.detach();
         }
         if CHECK_NOW.take() || rebuild {
-            self.placed_again = 0;
             self.next_check = now;
         }
         let checking = now >= self.next_check;
         if checking {
             self.next_check = now + CHECK;
             // The taskbar can move or start hiding itself without a word.
-            for screen in self.attached.iter_mut().flat_map(|a| &mut a.screens) {
-                screen.ground = pace::ground(screen.monitor);
-            }
+            self.arrange();
             if self.unproven.is_some_and(|since| now.duration_since(since) > PROVEN) {
                 self.proven();
             }
@@ -172,6 +170,7 @@ impl Wallpaper {
             if self.attached.is_some() && !self.healthy() {
                 self.detach();
             }
+            // Until the next try the person's own wallpaper shows.
             if self.attached.is_none() && self.recovery.ready(now) {
                 if let Err(error) = self.attach() {
                     if error != self.last_error {
@@ -236,7 +235,7 @@ impl Wallpaper {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             let (avoid, left) = recovery::starting(std::fs::read_to_string(starting_file()).ok().as_deref());
-            if avoid {
+            if avoid || guard::avoid_graphics_card() {
                 log::write("the last starts did not survive, so this one does without the graphics card");
                 self.recovery.distrust(Instant::now());
             }
@@ -276,17 +275,22 @@ impl Wallpaper {
             self.recovery.changed(Instant::now());
             return false;
         }
-        // Explorer can move its own window, and ours with it, after the displays change.
-        let monitors: Vec<RECT> = attached.screens.iter().map(|s| s.monitor).collect();
-        let fits = monitors == desktop::monitors()
-            && attached.windows.iter().zip(&monitors).all(|(&w, m)| desktop::place_of(w) == Some(*m));
-        if fits {
-            self.placed_again = 0;
-        } else if self.placed_again < PLACING {
-            self.placed_again += 1;
+        if !attached.screens.iter().map(|s| s.monitor).eq(desktop::monitors()) {
             log::write("windows no longer fit the monitors");
             return false;
         }
+        // Explorer can move its own window, and ours with it, after the displays change.
+        let mut misplaced = false;
+        for (&window, screen) in attached.windows.iter().zip(&attached.screens) {
+            if desktop::place_of(window) != Some(screen.monitor) {
+                misplaced = true;
+                attached.layer.move_back(window, screen.monitor);
+            }
+        }
+        if misplaced && !self.misplaced {
+            log::write("windows were moved, putting them back");
+        }
+        self.misplaced = misplaced;
         true
     }
 
@@ -366,8 +370,10 @@ impl Wallpaper {
         }
         if self.renderer.is_none() {
             self.mark_start();
-            let _ = fault::check("crash");
             let software = self.recovery.software(Instant::now());
+            if !software {
+                let _ = fault::check("crash").and(fault::check("trap"));
+            }
             let renderer = match if software { Renderer::software() } else { Renderer::new() } {
                 Ok(renderer) => renderer,
                 Err(error) => {
@@ -400,35 +406,48 @@ impl Wallpaper {
             self.attached.insert(Attached { layer, windows: Vec::new(), screens: Vec::new() });
         let result = (|| -> Result<()> {
             let monitors = desktop::monitors();
-            let edges: Vec<_> = monitors.iter().map(|m| [m.left, m.top, m.right, m.bottom]).collect();
-            for (rect, view) in monitors.into_iter().zip(span::share(&edges)) {
+            let places = layout(&monitors, self.settings.monitors);
+            for (rect, (view, ground)) in monitors.into_iter().zip(places) {
                 let hwnd = layer.create_window(rect)?;
                 attached.windows.push(hwnd);
                 let size = ((rect.right - rect.left) as u32, (rect.bottom - rect.top) as u32);
                 let surface = renderer.surface(hwnd, size)?;
                 // Draw before showing, so there is never an empty flash.
-                let ground = pace::ground(rect);
                 renderer.draw(&surface, &Scene { ground, view, ..scene })?;
                 attached.screens.push(Screen { monitor: rect, view, ground, surface, next_frame: Instant::now() });
                 unsafe {
                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 }
                 log::write(&format!(
-                    "monitor {}x{} at {},{}, sky from {:.2}",
-                    size.0, size.1, rect.left, rect.top, view.left
+                    "monitor {}x{} at {},{}",
+                    size.0, size.1, rect.left, rect.top
                 ));
             }
             Ok(())
         })();
         if let Err(error) = result {
-            // The device itself may be lost, so the next try starts with a new one.
-            self.graphics_failed("window or surface", &error);
+            // Explorer may just have gone. Otherwise the device itself may be lost, so the next
+            // try starts with a new one.
+            if layer.is_there() {
+                self.graphics_failed("window or surface", &error);
+            } else {
+                self.detach();
+            }
             return Err(format!("window or surface: {error}"));
         }
         log::write(&format!("attached: {layer:?}"));
         self.last_error.clear();
         self.resting = false;
         Ok(())
+    }
+
+    /// Gives each monitor its part of the sky.
+    fn arrange(&mut self) {
+        let Some(attached) = &mut self.attached else { return };
+        let monitors: Vec<RECT> = attached.screens.iter().map(|s| s.monitor).collect();
+        for (screen, place) in attached.screens.iter_mut().zip(layout(&monitors, self.settings.monitors)) {
+            (screen.view, screen.ground) = place;
+        }
     }
 
     fn draw(&mut self) -> Result<Duration> {
@@ -441,12 +460,14 @@ impl Wallpaper {
         let due = |s: &Screen| s.next_frame <= now;
         let Some(attached) = &self.attached else { return Ok(IDLE) };
         if attached.screens.iter().any(due) {
+            // In one sky the monitors move together, or things would jump between them.
+            let soon = if self.settings.monitors == Monitors::Span { now + TOGETHER } else { now };
             let scene = self.scene(now.duration_since(self.last_scene).as_secs_f32());
             self.last_scene = now;
             let drawn = self.frames;
             let slower = self.governor.as_ref().map_or(1, |g| g.slower());
             if let (Some(renderer), Some(attached)) = (&self.renderer, &mut self.attached) {
-                for screen in attached.screens.iter_mut().filter(|s| s.next_frame <= now) {
+                for screen in attached.screens.iter_mut().filter(|s| s.next_frame <= soon) {
                     match pace::interval(screen.monitor, &scene, &self.settings) {
                         Some(wait) => {
                             // A flash of lightning must not stay up in a held picture.
@@ -492,6 +513,18 @@ impl Wallpaper {
     }
 }
 
+/// The view of each monitor and its `Scene::ground`.
+fn layout(monitors: &[RECT], how: Monitors) -> Vec<(View, f32)> {
+    let edges: Vec<Edges> = monitors.iter().map(|m| [m.left, m.top, m.right, m.bottom]).collect();
+    let views = match how {
+        Monitors::Span => span::across(&edges),
+        Monitors::Each => span::each(&edges),
+    };
+    let taskbars: Vec<f32> = monitors.iter().map(|&m| pace::ground(m)).collect();
+    let grounds = span::grounds(&edges, &views, &taskbars);
+    views.into_iter().zip(grounds).collect()
+}
+
 fn quality_file() -> std::path::PathBuf {
     log::path().with_file_name("quality.txt")
 }
@@ -501,28 +534,44 @@ fn starting_file() -> std::path::PathBuf {
 }
 
 fn tick() -> Duration {
+    guard::beat();
     WALLPAPER.with(|w| w.try_borrow_mut().map_or(IDLE, |mut w| w.tick()))
 }
 
-pub fn run() {
-    // A second copy would fight the first over the desktop.
-    let instance = unsafe { CreateMutexW(None, true, w!("Local\\WX-DynamicDesktop")) };
-    // An error means that it is there but out of reach: the first was run as administrator.
-    if instance.is_err() || unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+/// A second copy would fight the first over the desktop. The one that gets this may run.
+fn only_copy() -> Option<Owned<HANDLE>> {
+    unsafe {
+        // An error means that it is there but out of reach: the first was run as administrator.
+        let mutex = CreateMutexW(None, true, w!("Local\\WX-DynamicDesktop"));
+        let taken = GetLastError() == ERROR_ALREADY_EXISTS;
+        mutex.ok().map(|m| Owned::new(m)).filter(|_| !taken)
+    }
+}
+
+pub fn run(args: &[String]) {
+    // The copy that failed takes a moment to be gone.
+    let tries = if guard::takes_over(args) { 100 } else { 1 };
+    let only = (0..tries).find_map(|i| {
+        if i > 0 {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        only_copy()
+    });
+    if only.is_none() {
         return;
     }
     log::init(log::MAIN);
+    guard::start();
+    if guard::avoid_graphics_card() {
+        log::write("started again without the graphics card");
+    }
     log::write(&format!("WX-DynamicDesktop {} on Windows build {}", env!("CARGO_PKG_VERSION"), build()));
     theme::init(build());
     startup::follow_exe();
-    // After a crash or a hang Windows starts the app again. Not after a reboot: that is up to
-    // the setting.
-    unsafe {
-        let _ = RegisterApplicationRestart(None, RESTART_NO_REBOOT | RESTART_NO_PATCH);
-    }
     if let Err(error) = start() {
         log::write(&format!("stopped: {error}"));
     }
+    guard::leaving();
     TRAY.with(|t| t.take());
     WALLPAPER.with(|w| {
         let mut w = w.borrow_mut();
@@ -533,6 +582,7 @@ pub fn run() {
         w.lock_screen.finish();
         log::write(&format!("closed after {} frames", w.frames));
     });
+    guard::end()
 }
 
 fn start() -> Result<()> {
@@ -566,6 +616,10 @@ fn start() -> Result<()> {
             Some(instance),
             None,
         )?;
+        // Explorer may not send these to an app that was run as administrator, unless allowed.
+        for message in [TASKBAR_CREATED.get(), tray::MESSAGE] {
+            let _ = ChangeWindowMessageFilterEx(control, message, MSGFLT_ALLOW, None);
+        }
         let tray = Tray::new(control)?;
         TRAY.with(|t| *t.borrow_mut() = Some(tray));
 
