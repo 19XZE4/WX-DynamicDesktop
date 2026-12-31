@@ -407,8 +407,9 @@ impl Renderer {
             at.elapsed() < CLOUDS_EVERY && step * canvas.size.0.min(canvas.size.1) as f32 * 16.0 / 9.0 < CLOUDS_STEP
         });
         let w = &scene.weather;
-        let foggy = w.fog + w.haze + w.smoke + w.dust > 0.01;
-        if !fresh || foggy || crate::precipitation::flashing(w) {
+        // Without rain or snow the pace is set by the clouds themselves.
+        let falling = w.rain > 0.0 || w.snow > 0.0;
+        if !fresh || !falling || crate::precipitation::flashing(w) {
             unsafe {
                 // The finished clouds cannot be read while they are being drawn.
                 self.context.PSSetShaderResources(0, Some(&[None, Some(shapes)]));
