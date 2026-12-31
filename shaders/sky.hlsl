@@ -56,10 +56,10 @@ float3 star_layer(float2 p, float cells, uint layer, float share, float bright, 
     float3 k = sky_random(cell, layer + 1);
 
     float size = bright * (0.45 + 0.55 * k.x);
-    float radius = max(px * 0.75, 0.0011 + 0.0006 * size);
+    float radius = max(px * 0.75, 0.0011 + 0.0004 * size);
     float2 d = (frac(q) - (0.25 + 0.5 * r.xy)) / cells;
     float r2 = dot(d, d) / (radius * radius);
-    float glow = exp(-r2) + 0.07 * size * exp(-r2 * 0.12);
+    float glow = exp(-r2) + 0.04 * size * exp(-r2 * 0.12);
     // Each star swells and fades over 6 to 12 seconds. Whole numbers of turns an hour,
     // because the clock wraps there.
     float turns = floor(lerp(300, 600, k.y)) * 6.2831853 / 3600.0;
@@ -71,9 +71,9 @@ float3 star_layer(float2 p, float cells, uint layer, float share, float bright, 
 float3 star_field(float2 uv, float px) {
     // The field turns about a point just below the picture.
     float2 p = turned(float2((uv.x - 0.5) * aspect, uv.y * tall - (tall + 0.14)), star_turn);
-    float3 light = star_layer(p, 34, 20, 0.15, 0.50, px)
-                 + star_layer(p, 20, 30, 0.17, 0.80, px)
-                 + star_layer(p, 10, 40, 0.20, 1.10, px);
+    float3 light = star_layer(p, 34, 20, 0.22, 0.90, px)
+                 + star_layer(p, 20, 30, 0.25, 1.35, px)
+                 + star_layer(p, 10, 40, 0.30, 1.50, px);
     return light * (1 - 0.65 * smoothstep(0.45, 1.0, uv.y));
 }
 
@@ -91,8 +91,7 @@ float3 draw_moon(float3 color, float3 behind, float2 at, float px) {
     const float radius = 0.042;
     float2 d = (at - float2(moon_pos.x * aspect, moon_pos.y * tall)) / radius;
     float r = length(d);
-    float3 halo = float3(0.62, 0.72, 0.95) * moonlight
-        * (0.34 * exp(-max(r - 1, 0) * 0.9) + 0.13 * exp(-r * 0.16));
+    float3 halo = float3(0.80, 0.76, 1.0) * (0.085 * moonlight * exp(-max(r - 1, 0) * 2.2));
     color = screen(color, halo);
     // Its dark side hides the stars but not the air in front of it, so it is plain sky.
     float3 dark = screen(behind, halo) + 0.012 * moonlight;
@@ -109,16 +108,12 @@ float3 draw_moon(float3 color, float3 behind, float2 at, float px) {
                + 0.42 * exp(-dot(e - float2(0.68, 0.10), e - float2(0.68, 0.10)) * 22)
                + 0.48 * exp(-dot(e - float2(-0.60, 0.05), e - float2(-0.60, 0.05)) * 7)
                + 0.34 * exp(-dot(e - float2(-0.22, 0.34), e - float2(-0.22, 0.34)) * 13);
-    float grain = sky_noise(d * 7 + 40) * 0.6 + sky_noise(d * 17 + 90) * 0.4;
-    float ground = 0.97 - 0.36 * saturate(seas * (0.7 + 0.6 * grain)) - 0.09 * grain;
-    float3 face = float3(0.93, 0.93, 1.0) * ground * lit;
+    float grain = sky_noise(d * 6 + 40) * 0.45 + sky_noise(d * 13 + 90) * 0.35 + sky_noise(d * 27 + 10) * 0.20;
+    float ground = 1.08 - 0.30 * saturate(seas * (0.3 + 1.2 * grain)) - 0.26 * grain;
+    // Grey with a touch of lavender, and dimmer towards its edge.
+    float3 face = float3(0.69, 0.65, 0.80) * ground * lit * (0.76 + 0.24 * n.z);
     float3 moon = lerp(dark, screen(dark * day, face), lit);
     return lerp(color, moon, edge * moon_disc);
-}
-
-// Narrow beams in the directions where the given multiple of the angle lines up.
-float ray(float2 multiple, float2 phase, float sharp) {
-    return pow(abs(dot(multiple, phase)), sharp);
 }
 
 // One lens ghost: a soft disc, a little brighter at its rim.
@@ -128,65 +123,73 @@ float ghost(float2 d, float2 axis, float along, float radius) {
     return saturate((1.21 - g2) * 1.4) * (0.6 + 0.4 * g2);
 }
 
+// The numbers here are fitted to recordings of Apple's Weather on an iPad.
 float3 draw_sun(float3 color, float2 at) {
     float2 sun = float2(sun_pos.x * aspect, sun_pos.y * tall);
     float2 d = at - sun;
     float r = length(d);
 
-    // Air lit up around it: wide and flat along the horizon when low.
-    float2 flat_d = d * float2(lerp(1.0, 0.55, sun_low), 1);
-    float air = exp(-length(flat_d) * lerp(3.4, 2.7, sun_low));
-    color = screen(color, sun_color * (sun_glow * air * lerp(0.34, 0.50, sun_low)));
-    float2 u = d / max(r, 1e-5);
-    // Two sets of soft lobes wander round the sun in opposite directions; where they meet
-    // there is a shaft of light, which therefore keeps forming, turning and dissolving.
-    if (sun_beams > 0.004) {
-        float2 u2 = turned(u, u), u3 = turned(u2, u), u4 = turned(u2, u2), u7 = turned(u4, u3);
-        float shafts = (0.5 + 0.5 * dot(u4, beam_phase.xy)) * (0.5 + 0.5 * dot(u7, beam_phase.zw));
-        float reach = smoothstep(0.03, 0.25, r) * exp(-r * 1.5);
-        color = screen(color, sun_color * (sun_beams * 0.48 * shafts * sqrt(shafts) * reach));
-    }
+    // A low sun stays out of the picture and only lights the air along the horizon.
+    float low_light = sun_glow * sun_low;
+    if (low_light > 0.004)
+        color = screen(color, sun_color * (0.50 * low_light * exp(-length(d * float2(0.55, 1)) * 2.7)));
     if (sun_disc <= 0) return color;
 
-    // The sun itself and its rays. Fades to nothing at the edge of the part worth drawing.
-    if (r < 0.32) {
-        float2 u2 = turned(u, u), u3 = turned(u2, u), u4 = turned(u2, u2), u7 = turned(u4, u3);
-        float rays = ray(u3, glare_rays.xy, 30) * glare_strength.x
-                   + ray(u4, glare_rays.zw, 40) * glare_strength.y
-                   + ray(u7, glare_rays2, 14) * 0.30;
-        float disc = 1.35 * exp(-r * r / (glare_core * glare_core * 1.1));
-        float corona = exp(-max(r - glare_core * 0.6, 0) * 19);
-        float reach = exp(-max(r - glare_core, 0) * 19);
-        float3 white = lerp(float3(1, 1, 1), float3(1.0, 0.93, 0.80), sun_low);
-        color = screen(color, sun_disc * (1 - smoothstep(0.2, 0.32, r)) * (white * disc
-            + lerp(white, sun_color, 0.55) * corona * 0.66
-            + sun_color * rays * reach * lerp(0.42, 0.14, sun_low)));
+    float2 u = d / max(r, 1e-5);
+    float2 u2 = turned(u, u), u3 = turned(u2, u), u6 = turned(u3, u3);
+    if (r < 0.7) {
+        // A blown-out core that melts into a warm haze. Six short, blurred rays push it
+        // outwards, and a few of them run on further.
+        float ray = 0.5 + 0.5 * dot(u6, glare_rays.xy);
+        float some = 0.5 + 0.5 * dot(u2, glare_rays.zw);
+        float push = (0.010 * ray * ray + 0.012 * pow(ray, 4) * some * glare_strength.x)
+                   * smoothstep(0.02, 0.07, r);
+        float out_from = r - push - glare_core;
+        float3 haze = float3(0.80, 0.70, 0.52) * exp(-out_from * float3(9.5, 12.0, 24.0));
+        float along_ray = pow(ray, 7) * (0.25 + 0.75 * some) * glare_strength.y;
+        haze += float3(0.10, 0.08, 0.05) * along_ray * exp(-max(out_from, 0) * 6);
+        color = screen(color, haze * (sun_disc * (1 - smoothstep(0.45, 0.7, r))));
     }
 
-    // What the lens adds, all of it slowly shifting, and gone when the sun is low.
+    // Straight, narrow shafts fan out from the sun. They stay where they are, and a mask
+    // that wanders over them makes them come and go.
+    if (sun_beams > 0.004) {
+        float2 u4 = turned(u2, u2), u7 = turned(u6, u), u11 = turned(u7, u4);
+        float shafts = pow(0.5 + 0.5 * dot(u7, float2(0.28, 0.96)), 12) * (0.5 + 0.5 * dot(u3, beam_phase.xy))
+                     + pow(0.5 + 0.5 * dot(u11, float2(-0.70, 0.71)), 14) * (0.5 + 0.5 * dot(u2, beam_phase.zw));
+        float reach = smoothstep(0.06, 0.28, r) * exp(-r * 1.3);
+        color = screen(color, float3(0.80, 0.90, 1.0) * (sun_disc * sun_beams * 0.10 * shafts * reach));
+    }
+
+    // What the lens adds, all of it slowly shifting.
     float lens = sun_disc * sun_lens;
     if (lens <= 0) return color;
-    float3 flare = 0;
-    // First a pale disc of light around the sun that ends in a soft rainbow.
-    if (r < ring_radius + 0.10) {
-        float side = 0.65 + 0.35 * sin(ring_phase + dot(u, float2(1.7, 2.3)));
-        float3 ring = (r - ring_radius - float3(0.022, 0.004, -0.016)) / float3(0.026, 0.024, 0.030);
-        flare = exp(-ring * ring) * float3(0.085, 0.080, 0.095) * side
-              + float3(0.055, 0.052, 0.070) * (1 - smoothstep(ring_radius - 0.10, ring_radius + 0.03, r));
-    }
-    // Then a line of ghosts through the middle of the picture, and a faint shaft along it.
     float2 axis = middle - sun + ghost_sway;
+    float3 flare = 0;
+    // A wide rainbow, whose middle lies below the sun. The air inside it is a little mauve.
+    float2 q = d - float2(0.08 * axis.x, 0.135);
+    float o = length(q);
+    if (o < ring_radius + 0.12) {
+        float side = 0.75 + 0.25 * sin(ring_phase + dot(q, float2(5, 7)));
+        float3 band = (o - ring_radius - float3(-0.016, 0.006, 0.026)) / float3(0.022, 0.025, 0.021);
+        float3 violet = (o - ring_radius + 0.042) / 0.018;
+        flare = exp(-band * band) * float3(0.100, 0.120, 0.095) * side
+              + exp(-violet * violet) * float3(0.022, 0, 0.018) * side
+              + float3(0.050, 0.036, 0.004) * (1 - smoothstep(ring_radius - 0.05, ring_radius + 0.02, o));
+    }
+    // Ghosts in a line from the sun through the middle of the picture, the first one a
+    // violet smudge right below it.
     float along = dot(d, axis) / max(dot(axis, axis), 1e-4);
     float2 off = d - axis * along;
-    float off2 = dot(off, off);
-    if (off2 < 0.012 && along > 0) {
-        const float3 cold = float3(0.62, 0.80, 1.0), warm = float3(0.95, 0.88, 0.80);
-        flare += float3(0.91, 1.0, 1.18) * glare_shaft * exp(-off2 * 420)
-               * smoothstep(0.1, 0.6, along) * (1 - smoothstep(0.8, 2.2, along));
-        flare += lerp(cold, warm, 0.2) * ghost(d, axis, 0.70, 0.031) * ghost_light.x * 0.085;
-        flare += cold * ghost(d, axis, 0.93, 0.017) * ghost_light.y * 0.110;
-        flare += lerp(cold, warm, 0.5) * ghost(d, axis, 1.12, 0.024) * ghost_light.z * 0.070;
-        flare += lerp(cold, warm, 0.3) * ghost(d, axis, 1.75, 0.060) * ghost_light.w * 0.035;
+    if (dot(off, off) < 0.008 && along > 0) {
+        const float3 cold = float3(0.62, 0.80, 1.0);
+        float2 e = (d - normalize(axis) * 0.115) / float2(0.026, 0.0075);
+        flare += float3(0.36, 0.30, 0.65) * exp(-dot(e, e)) * ghost_light.w;
+        flare += cold * ghost(d, axis, 0.36, 0.021) * ghost_light.x * 0.105;
+        flare += cold * ghost(d, axis, 0.80, 0.017) * ghost_light.y * 0.070;
+        float2 g = (d - axis * 0.98) / 0.026;
+        float g2 = dot(g, g);
+        flare += cold * (saturate((1.15 - g2) * 3) * (0.25 + 0.75 * g2 * g2)) * ghost_light.z * 0.085;
     }
     return screen(color, flare * lens);
 }
