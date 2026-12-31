@@ -102,7 +102,7 @@ pub struct Scene {
     pub air: f32,
     /// Whether storms may flash.
     pub lightning: bool,
-    /// Which part of the sky the monitor shows.
+    /// Which part of the sky the monitor shows. `ground` is a share of the whole picture.
     pub view: View,
     /// Where rain and snow land, as a share of the height: the top of the taskbar, or 1.
     pub ground: f32,
@@ -267,6 +267,6 @@ mod tests {
         }
         let dry = blend.step(Conditions::default(), true, 1.0 / 30.0, 1.0 / 30.0);
         assert_eq!((dry.rain, dry.snow, dry.thunder), (0.0, 0.0, 0.0));
-        assert_eq!(crate::precipitation::particles(&dry, (1920, 1080)), 0);
+        assert_eq!(crate::precipitation::particles(&dry, [16.0 / 9.0, 1.0]), 0);
     }
 }

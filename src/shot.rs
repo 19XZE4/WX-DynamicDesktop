@@ -3,12 +3,13 @@
 //! For checking the picture from scripts. Owner: the skeleton.
 //!
 //! Keys: width, height, time, unix, lat, lon, sun (altitude in degrees, overrides the
-//! clock), quality (0 full to 4 softest, see quality.rs), scene (0 night to 8 dusk, shows only that one), left (where the picture starts in the
-//! row of sky, in heights, as if next to a 16:9 main monitor), ground (0 to 1), drift,
+//! clock), quality (0 full to 4 softest, see quality.rs), scene (0 night to 8 dusk, shows only that one), left (moves on along
+//! the clouds), monitors (as in ci/samples.txt) with monitor (which of them to draw, from 0) and each (1 for a
+//! whole sky on each), ground (0 to 1), drift,
 //! air (how far fog has moved, 0 to 10), lightning (0 for no flashes), and every field of `Conditions`.
 
 use crate::render::Renderer;
-use crate::span::View;
+use crate::span::{self, Edges, View};
 use crate::state::{Conditions, Place, Scene};
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -32,10 +33,19 @@ fn draw(renderer: &Renderer, path: &str, options: &[String]) -> Result<(), Strin
     let (mut scene_only, mut quality) = (None, 0);
     let (mut drift, mut air, mut lightning) = (None, None, true);
     let mut view = View::default();
+    let (mut monitors, mut monitor, mut each) = (Vec::<Edges>::new(), 0, false);
     let mut ground = 1.0f32;
     let mut c = Conditions::default();
     for option in options {
         let (key, value) = option.split_once('=').ok_or(format!("expected key=value: {option}"))?;
+        if key == "monitors" {
+            // left,top,right,bottom/left,top,right,bottom/... with the main one at 0,0
+            for one in value.split('/') {
+                let edges: Vec<i32> = one.split(',').filter_map(|n| n.parse().ok()).collect();
+                monitors.push(edges.try_into().map_err(|_| format!("not a monitor: {one}"))?);
+            }
+            continue;
+        }
         let v: f64 = value.parse().map_err(|_| format!("not a number: {option}"))?;
         let f = v as f32;
         match key {
@@ -52,7 +62,9 @@ fn draw(renderer: &Renderer, path: &str, options: &[String]) -> Result<(), Strin
             "ground" => ground = f,
             "quality" => quality = v as usize,
             "scene" => scene_only = Some(v as usize),
-            "left" => view = View { left: f, main: Some([16.0 / 9.0, 1.0]) },
+            "left" => view.left = f,
+            "monitor" => monitor = v as usize,
+            "each" => each = v != 0.0,
             "cloud_low" => c.cloud_low = f,
             "cloud_mid" => c.cloud_mid = f,
             "cloud_high" => c.cloud_high = f,
@@ -77,6 +89,12 @@ fn draw(renderer: &Renderer, path: &str, options: &[String]) -> Result<(), Strin
     }
     if let Some(only) = scene_only {
         celestial.scenes = std::array::from_fn(|i| (i == only) as u8 as f32);
+    }
+    if let Some(&[l, t, r, b]) = monitors.get(monitor) {
+        let views = if each { span::each(&monitors) } else { span::across(&monitors) };
+        view = views[monitor];
+        ground = span::grounds(&monitors, &views, &vec![ground; monitors.len()])[monitor];
+        (width, height) = ((r - l) as u32, (b - t) as u32);
     }
     let wind = crate::state::screen_wind(&c, celestial.morning_on_left);
     let scene = Scene { time, celestial, weather: c, drift: drift.unwrap_or([wind[0] * time, wind[1] * time]),
