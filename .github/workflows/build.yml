@@ -1,0 +1,28 @@
+name: build
+on: [push]
+permissions:
+  contents: read
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Server 2022 has the older desktop layout, Server 2025 the 24H2 one.
+          - { os: windows-2022, desktop: classic }
+          - { os: windows-2025, desktop: raised }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --locked
+      - name: Try it on this desktop
+        shell: pwsh
+        run: ./ci/desktop-test.ps1 -Exe target/release/wx-dynamicdesktop.exe -Out shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.desktop }}
+          path: |
+            shots
+            target/release/wx-dynamicdesktop.exe
