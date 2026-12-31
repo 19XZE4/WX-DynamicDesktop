@@ -50,7 +50,7 @@ fn main() {
             }
         }
         Some("--preview") => {
-            log::init();
+            log::init("preview-log.txt");
             preview::run();
         }
         _ => app::run(),

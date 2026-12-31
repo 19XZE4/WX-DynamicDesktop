@@ -9,22 +9,19 @@ use crate::state::Scene;
 /// How often a still sky is refreshed, so that it keeps following the time of day.
 const STILL: Duration = Duration::from_secs(60);
 
-/// How often this sky needs drawing to look right when nothing holds it back. If a part of
-/// the sky gains movement of its own, this is the place to ask for more frames.
+/// How often this scene needs drawing to look right when nothing holds it back: whichever
+/// of the sky and the weather needs it more often.
 pub fn wanted(scene: &Scene) -> Duration {
     let w = &scene.weather;
     let any = |amounts: &[f32]| amounts.iter().any(|&a| a > 0.01);
-    if any(&[w.rain, w.snow, w.thunder]) {
+    let weather = if any(&[w.rain, w.snow, w.thunder]) {
         Duration::from_millis(33)
-    } else if any(&[w.cloud_low, w.cloud_mid, w.cloud_high, w.fog])
-        || scene.celestial.sun_altitude < 5.0
-    {
-        // Drifting clouds, or stars twinkling from dusk on.
+    } else if any(&[w.cloud_low, w.cloud_mid, w.cloud_high, w.fog]) {
         Duration::from_millis(66)
     } else {
-        // A clear day: only the light changes.
-        Duration::from_secs(1)
-    }
+        Duration::MAX
+    };
+    weather.min(crate::sky::frame_time(&scene.celestial, w, scene.time))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
