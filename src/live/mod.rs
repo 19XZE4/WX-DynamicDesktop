@@ -248,6 +248,9 @@ fn note(line: &str) {
 mod tests {
     use super::*;
 
+    /// For the tests that start a service: only one can be the current one.
+    static ALONE: Mutex<()> = Mutex::new(());
+
     fn folder(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("wx-{name}-{}", std::process::id()))
     }
@@ -265,6 +268,7 @@ mod tests {
 
     #[test]
     fn a_refusal_and_a_change_of_city_leave_nothing_behind() {
+        let _alone = lock(&ALONE);
         let folder = folder("refused");
         let file = folder.join("weather.json");
         let leeds = Place { latitude: 53.8, longitude: -1.55 };
@@ -322,6 +326,7 @@ mod tests {
     #[test]
     #[ignore]
     fn fetches_for_real_and_starts_from_the_saved_copy() {
+        let _alone = lock(&ALONE);
         let folder = folder("live");
         let leeds = Some(Place { latitude: 53.8, longitude: -1.55 });
         let replaced = Live::start_in(&folder, None);
