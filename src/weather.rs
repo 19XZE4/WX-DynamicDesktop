@@ -27,22 +27,33 @@ pub struct Texture {
 /// Made by tools/cloudbake.
 const CLOUDS: &[u8] = include_bytes!("../assets/clouds.bin");
 
-/// Takes a moment, so the wallpaper calls this away from its loop.
-pub fn cloud_texture() -> Texture {
+/// Takes a moment, so the wallpaper calls this away from its loop. None if it is damaged: the
+/// sky must go on without clouds then.
+pub fn cloud_texture() -> Option<Texture> {
+    unpack(CLOUDS)
+}
+
+fn unpack(packed: &[u8]) -> Option<Texture> {
     const HEAD: usize = 16;
-    let data = miniz_oxide::inflate::decompress_to_vec(CLOUDS).expect("cloud texture");
-    let number = |i: usize| u32::from_le_bytes(data[i * 4..][..4].try_into().unwrap());
-    let (width, height, slices, mips) = (number(0), number(1), number(2), number(3));
+    /// Far more than it takes, so that damage cannot ask for all the memory there is.
+    const MOST: usize = 64 << 20;
+    let data = miniz_oxide::inflate::decompress_to_vec_with_limit(packed, MOST).ok()?;
+    let number = |i: usize| Some(u32::from_le_bytes(data.get(i * 4..i * 4 + 4)?.try_into().ok()?));
+    let (width, height, slices, mips) = (number(0)?, number(1)?, number(2)?, number(3)?);
+    let sizes = [width, height].iter().all(|side| (4..=16384).contains(side) && side % 4 == 0);
+    if !sizes || !(1..=64).contains(&slices) || !(1..=width.max(height).ilog2() + 1).contains(&mips) {
+        return None;
+    }
     let mut levels = Vec::with_capacity((slices * mips) as usize);
     let mut from = HEAD;
     for level in 0..slices * mips {
         let mip = level % mips;
-        let blocks = (width >> mip).div_ceil(4) * (height >> mip).div_ceil(4);
+        let blocks = (width >> mip).max(1).div_ceil(4) * (height >> mip).max(1).div_ceil(4);
         let to = from + blocks as usize * 16;
         levels.push(from..to);
         from = to;
     }
-    Texture { format: Format::Bc7, width, height, slices, mips, data, levels }
+    (from == data.len()).then_some(Texture { format: Format::Bc7, width, height, slices, mips, data, levels })
 }
 
 /// How much fog, haze, smoke and dust there is together, as shaders/fog.hlsl adds them up.
@@ -95,10 +106,24 @@ mod tests {
 
     #[test]
     fn the_cloud_texture_unpacks() {
-        let t = cloud_texture();
+        let t = cloud_texture().unwrap();
         assert_eq!(t.levels.len(), (t.slices * t.mips) as usize);
         assert_eq!(t.levels[0].len() as u32, t.width * t.height);
         assert_eq!(t.levels.last().unwrap().end, t.data.len());
+    }
+
+    #[test]
+    fn a_damaged_cloud_texture_is_refused() {
+        assert!(unpack(&[]).is_none());
+        assert!(unpack(&CLOUDS[..CLOUDS.len() / 2]).is_none());
+        let pack = |data: &[u8]| miniz_oxide::deflate::compress_to_vec(data, 1);
+        let head = |numbers: [u32; 4]| numbers.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>();
+        assert!(unpack(&pack(&[0; 7])).is_none());
+        for numbers in [[0; 4], [u32::MAX; 4], [8, 8, 1, 0], [8, 8, 0, 1], [6, 8, 1, 1], [8, 8, 1, 9], [8, 8, 1, 1]] {
+            assert!(unpack(&pack(&head(numbers))).is_none(), "{numbers:?}");
+        }
+        let whole = [head([8, 8, 1, 2]), vec![0; 80]].concat();
+        assert_eq!(unpack(&pack(&whole)).unwrap().levels, [16..80, 80..96]);
     }
 
     #[test]

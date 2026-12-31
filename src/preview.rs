@@ -4,17 +4,17 @@
 //! Optional: `lat=51.5 lon=-0.1`. Without them, it is the place the wallpaper uses.
 
 use std::cell::{Cell, RefCell};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use windows::core::{w, Result, HSTRING, PCWSTR};
+use windows::core::{w, Error, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::*;
-use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow, SystemParametersInfoForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::compat::{AdjustWindowRectExForDpi, GetDpiForWindow, SystemParametersInfoForDpi};
 use crate::live::Live;
 use crate::render::{Renderer, Surface};
 use crate::settings::Settings;
@@ -28,6 +28,8 @@ const TIMER: usize = 1;
 /// How long a picked scene takes to fade in.
 const FADE: f64 = 4.0;
 const DAY: f64 = 86400.0;
+/// How long to wait after graphics fail before starting them again.
+const RETRY: Duration = Duration::from_secs(2);
 
 thread_local! {
     static PREVIEW: RefCell<Option<Preview>> = const { RefCell::new(None) };
@@ -59,6 +61,10 @@ struct Preview {
     weather: Conditions,
     /// What `weather` is on its way to: the line picked in the list.
     chosen: Conditions,
+
+    /// After a failure, when to try again and what went wrong.
+    retry: Option<Instant>,
+    last_error: String,
 
     seconds: f64,
     drift: [f32; 2],
@@ -119,12 +125,28 @@ impl Preview {
         self.drift = state::drifted(self.drift, wind, passed as f32);
         self.air = state::move_air(self.air, &self.weather, passed as f32);
 
-        if let Err(error) = self.draw() {
-            log::write(&format!("preview: {error}"));
-            self.drop_picture();
-            if let Ok(renderer) = Renderer::new() {
-                self.renderer = renderer;
+        // Starting graphics takes long enough that trying on every tick would freeze the window.
+        if self.retry.is_some_and(|at| at > now) {
+            return;
+        }
+        if self.retry.take().is_some() {
+            match renderer() {
+                Ok(renderer) => self.renderer = renderer,
+                Err(error) => return self.failed(error, now),
             }
+        }
+        if let Err(error) = self.draw() {
+            self.drop_picture();
+            self.failed(error, now);
+        }
+    }
+
+    fn failed(&mut self, error: Error, now: Instant) {
+        self.retry = Some(now + RETRY);
+        let error = error.to_string();
+        if error != self.last_error {
+            log::write(&format!("preview, will keep trying: {error}"));
+            self.last_error = error;
         }
     }
 
@@ -178,7 +200,7 @@ impl Preview {
             ground: 1.0,
         };
         let (_, surface, _) = self.picture.as_ref().unwrap();
-        self.renderer.draw(surface, &scene)
+        self.renderer.draw(surface, &scene).map(|_| ())
     }
 
     fn drop_picture(&mut self) {
@@ -282,6 +304,14 @@ fn centre(window: HWND) {
     }
 }
 
+/// Graphics at the quality the wallpaper has found that this PC can keep up with.
+fn renderer() -> Result<Renderer> {
+    let renderer = Renderer::new()?;
+    let known = std::fs::read_to_string(crate::app::quality_file()).unwrap_or_default();
+    renderer.set_quality(crate::quality::remembered(&known, &renderer.adapter));
+    Ok(renderer)
+}
+
 pub fn run() {
     if let Err(error) = start() {
         log::write(&format!("preview: {error}"));
@@ -294,7 +324,8 @@ fn start() -> Result<()> {
     if let Ok(open) = unsafe { FindWindowW(w!("WXPreview"), None) } {
         unsafe {
             if IsIconic(open).as_bool() {
-                let _ = ShowWindow(open, SW_RESTORE);
+                // Not ShowWindow, which would wait for a preview that has stopped answering.
+                let _ = ShowWindowAsync(open, SW_RESTORE);
             }
             let _ = SetForegroundWindow(open);
         }
@@ -303,7 +334,7 @@ fn start() -> Result<()> {
     let mut place = None::<Place>;
     for argument in std::env::args().skip(2) {
         let Some((key, value)) = argument.split_once('=') else { continue };
-        let Ok(value) = value.parse::<f64>() else { continue };
+        let Some(value) = value.parse::<f64>().ok().filter(|v| v.is_finite()) else { continue };
         let place = place.get_or_insert(Place { latitude: 40.0, longitude: 0.0 });
         match key {
             "lat" => place.latitude = value.clamp(-90.0, 90.0),
@@ -367,7 +398,7 @@ fn start() -> Result<()> {
             chosen: Conditions::default(),
             text: control(w!("STATIC"), PCWSTR::null(), 0x200, 0)?, // SS_CENTERIMAGE
             font: HFONT::default(),
-            renderer: Renderer::new()?,
+            renderer: renderer()?,
             picture: None,
             place,
             picked: None,
@@ -375,6 +406,8 @@ fn start() -> Result<()> {
             since: FADE,
             stars: 0.0,
             weather: Conditions::default(),
+            retry: None,
+            last_error: String::new(),
             seconds: 0.0,
             drift: crate::state::first_drift(),
             air: 0.0,
@@ -393,7 +426,7 @@ fn start() -> Result<()> {
         SetTimer(Some(window), TIMER, 33, None);
 
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             if !IsDialogMessageW(window, &msg).as_bool() {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);

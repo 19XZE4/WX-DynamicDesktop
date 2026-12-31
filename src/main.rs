@@ -8,6 +8,8 @@ mod live;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod lockscreen;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod guard;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod log;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod rules;
@@ -23,6 +25,8 @@ mod precipitation;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod quality;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod recovery;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod weather;
 
 #[cfg(windows)]
@@ -30,7 +34,11 @@ mod app;
 #[cfg(windows)]
 mod city;
 #[cfg(windows)]
+mod compat;
+#[cfg(windows)]
 mod desktop;
+#[cfg(windows)]
+mod fault;
 #[cfg(windows)]
 mod measure;
 #[cfg(windows)]
@@ -70,8 +78,15 @@ fn main() {
             log::init("measure-log.txt");
             measure::run(&args[1..]);
         }
+        Some("--compile-shaders") => {
+            if let Err(error) = shaders::compile_to(args.get(1).map_or("shaders.bin", String::as_str)) {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
         Some("--restore-lock-screen") => lockscreen::restore_and_exit(),
-        _ => app::run(),
+        _ if !compat::supported() => {}
+        _ => app::run(&args),
     }
 }
 

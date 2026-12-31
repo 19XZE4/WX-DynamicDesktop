@@ -28,7 +28,7 @@ float wx_bank(float2 at, float wide, float speed, float2 from) {
     float2 p = float2(at.x / wide + air * speed, at.y * 1.25 / wide) + from;
     p.y = 1.0 - abs(1.0 - 2.0 * frac(p.y * 0.5));   // back and forth: the texture ends there
     // The level whose texels are the size of the pixels drawn here.
-    float level = max(0.0, log2(1536.0 / (wide * min(size.x, size.y))));
+    float level = max(0.0, log2(1536.0 / (wide * size.y / tall)));
     return cloud_shapes.SampleLevel(linear_wrap_u, float3(p, 3), level).g;
 }
 

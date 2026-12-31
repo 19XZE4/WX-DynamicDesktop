@@ -4,7 +4,6 @@
 mod palette;
 pub mod scenes;
 
-use crate::span::View;
 use crate::state::{Celestial, Conditions};
 use palette::Rgb;
 use std::time::Duration;
@@ -75,7 +74,7 @@ fn cover(w: &Conditions) -> (f32, f32) {
 pub fn frame_time(celestial: &Celestial, weather: &Conditions, time: f32) -> Duration {
     let p = paint(celestial, weather, time);
     // Looks a little ahead, so that the slow pace cannot sleep through a shooting star.
-    let soon = meteor(time + 0.1).1 > 0.0 || p.meteor_light > 0.0;
+    let soon = meteor(time + 0.1, SCREEN).1 > 0.0 || p.meteor_light > 0.0;
     Duration::from_micros(if soon && p.stars > 0.6 {
         16_667
     } else if p.stars > 0.02 || p.sun_disc > 0.02 {
@@ -93,18 +92,17 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
     let day = look.day;
 
     let mut stops = look.stops;
-    let dry = (1.0 - 4.0 * weather.rain.max(weather.snow).max(weather.thunder)).max(0.0) * day;
-    // Broken cloud at sunset and dusk takes the glow, and leaves the sky under it blue.
+    // Broken cloud in the evening goes with a sky of its own. In the morning it does not.
     let low_sun = smooth(0.0, 0.06, day) * (1.0 - smooth(0.50, 0.80, day));
-    let blue = 0.80 * low_sun * smooth(0.10, 0.50, weather.cloud_low);
-    for (stop, under) in stops.iter_mut().zip(palette::under_cloud(day)).skip(1) {
-        *stop = mix(*stop, under, blue);
+    let evening = 1.0 - sky.scenes[scenes::DAWN] - sky.scenes[scenes::SUNRISE];
+    let under = low_sun * evening * smooth(0.05, 0.32, weather.cloud_low);
+    for (stop, colour) in stops.iter_mut().zip(palette::under_cloud(day)).skip(1) {
+        *stop = mix(*stop, colour, under);
     }
-    for (stop, closed) in stops.iter_mut().zip(palette::overcast(day, heavy)) {
-        // Dry cloud is a more neutral grey than rain cloud.
-        let grey = dot(closed, [0.30, 0.59, 0.11]);
-        let closed = mix(closed, [grey * 0.99, grey, grey * 1.10], 0.75 * dry);
-        *stop = mix(*stop, closed, 0.92 * hidden).map(|v| v * (1.0 - 0.06 * weather.thunder));
+    let falls = |amount: f32| (4.0 * amount).min(1.0);
+    let wet = falls(weather.rain.max(weather.thunder));
+    for (stop, closed) in stops.iter_mut().zip(palette::overcast(day, wet, heavy, falls(weather.snow))) {
+        *stop = mix(*stop, closed, 0.97 * hidden);
     }
 
     // How much of the moon is lit, as seen from here.
@@ -114,7 +112,7 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
 
     let moon_tint = mix(look.cloud_light, [0.42, 0.50, 0.68], moonlight);
     let stars = look.stars * (1.0 - 0.30 * moonlight) * clear;
-    let (meteor, meteor_light) = meteor(time);
+    let (meteor, meteor_light) = meteor(time, SCREEN);
     let wander = |an_hour: f32| turns(time, an_hour).sin_cos();
     let ((s1, c1), (s2, c2)) = (wander(70.0), wander(53.0));
     Paint {
@@ -157,16 +155,15 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
 }
 
 impl Paint {
-    /// Moves the sun, moon and shooting star to where they are for one monitor. They belong
-    /// to the main one, whose picture they were placed in. `size` in units of the shorter side.
-    pub fn seen_from(mut self, view: View, size: [f32; 2]) -> Paint {
-        let main = view.main.unwrap_or(size);
-        for x in [&mut self.sun_pos[0], &mut self.moon_pos[0], &mut self.meteor[0]] {
-            if view != View::default() {
-                *x = (*x * main[0] - view.left) / size[0];
-            }
+    /// Fits the sun, moon and shooting star into a picture of this size, in units. The sun and
+    /// moon stand over the main monitor, whose place in the picture is `main`; a shooting star
+    /// may cross any of it.
+    pub fn seen_from(mut self, main: [f32; 4], units: [f32; 2], time: f32) -> Paint {
+        for at in [&mut self.sun_pos, &mut self.moon_pos] {
+            *at = [main[0] + main[2] * at[0], main[1] + main[3] * at[1]];
         }
-        self.glare.middle = [0.5 * main[0] - view.left, 0.62 * size[1]];
+        self.meteor = meteor(time, units).0;
+        self.glare.middle = [(main[0] + 0.5 * main[2]) * units[0], (main[1] + 0.62 * main[3]) * units[1]];
         self
     }
 }
@@ -207,7 +204,7 @@ fn glare(time: f32) -> Glare {
         ray_strength: [0.7 + 0.3 * wave(311.0), 0.6 + 0.3 * wave(257.0)],
         ghost_sway: [0.035 * wave(211.0), 0.035 * turns(time, 163.0).cos()],
         core: 0.066 * (1.0 + 0.03 * wave(420.0) + 0.02 * wave(673.0)),
-        ring_radius: 0.280 + 0.005 * wave(283.0),
+        ring_radius: 0.330 + 0.005 * wave(283.0),
         ghosts: std::array::from_fn(|i| {
             0.7 + 0.3 * (turns(time, 230.0 + 37.0 * i as f32) + 2.1 * i as f32).sin()
         }),
@@ -240,11 +237,14 @@ fn moon_lit(sun: [f32; 3], m: [f32; 3]) -> [f32; 3] {
 /// Seconds until the next shooting star.
 #[allow(dead_code)] // For the preview.
 pub fn next_meteor(time: f32) -> f32 {
-    (0..6000).map(|i| i as f32 * 0.1).find(|t| meteor((time + t) % 3600.0).1 > 0.0).unwrap_or(0.0)
+    (0..6000).map(|i| i as f32 * 0.1).find(|t| meteor((time + t) % 3600.0, SCREEN).1 > 0.0).unwrap_or(0.0)
 }
 
+/// An ordinary picture, in units, where the size does not matter yet.
+const SCREEN: [f32; 2] = [16.0 / 9.0, 1.0];
+
 /// A shooting star now and then: head position, the way back along its tail, brightness.
-fn meteor(time: f32) -> ([f32; 4], f32) {
+fn meteor(time: f32, units: [f32; 2]) -> ([f32; 4], f32) {
     // A few minutes apart, at no fixed beat. A whole number of them fits the clock's hour.
     const EVERY: f32 = 150.0;
     const LASTS: f32 = 0.9;
@@ -267,7 +267,7 @@ fn meteor(time: f32) -> ([f32; 4], f32) {
     let tail = 0.16 * smooth(0.0, 0.3, t);
     let (x, y) = (0.15 + 0.7 * random(4), 0.05 + 0.3 * random(5));
     let light = smooth(0.0, 0.15, t) * (1.0 - smooth(0.55, 1.0, t));
-    ([x + dx * run * 0.6, y + dy * run, -dx * tail, -dy * tail], light)
+    ([x + dx * run / units[0], y + dy * run / units[1], -dx * tail, -dy * tail], light)
 }
 
 #[cfg(test)]
@@ -284,7 +284,8 @@ mod tests {
     #[test]
     fn scenes_change_smoothly() {
         for (latitude, longitude) in
-            [(51.5, 0.0), (40.7, -74.0), (-33.9, 151.2), (69.6, 18.9), (1.3, 103.8), (62.5, 17.0), (78.2, 180.0), (-90.0, 0.0)]
+            [(51.5, 0.0), (40.7, -74.0), (-33.9, 151.2), (69.6, 18.9), (1.3, 103.8), (62.5, 17.0), (78.2, 180.0), (-90.0, 0.0),
+             (90.0, 0.0), (66.5, -180.0), (-66.5, 0.0), (57.0, 0.0), (0.0, 0.0), (23.4, 0.0)]
         {
             for start in [1798700000.0, 1782000000.0, 1790000000.0, 1777000000.0] {
                 let day: Vec<Paint> = (0..4320)
@@ -304,6 +305,48 @@ mod tests {
                     assert!(far(&strengths(a), &strengths(b)) < 0.008, "strengths {at}");
                     assert!(far(&a.sun_pos, &b.sun_pos) < 0.004, "sun {at}");
                 }
+            }
+        }
+    }
+
+    /// Clocks can be decades out, and the preview shows every scene even where it never comes.
+    #[test]
+    fn any_place_and_any_clock_gives_a_sky() {
+        let finite = |p: &Paint| {
+            // Everything in it is an f32.
+            let floats = unsafe { std::slice::from_raw_parts(p as *const Paint as *const f32, size_of::<Paint>() / 4) };
+            floats.iter().all(|v| v.is_finite() && v.abs() < 100.0)
+        };
+        // 1970, 1980, leap day 2028, both sides of New Year 2027, 2038, 2100 and 9999.
+        let clocks = [0.0, 315532800.0, 1835395200.0, 1798761599.0, 1798761600.0, 2147483648.0, 4102444800.0, 253402300799.0];
+        for latitude in [-90.0, -89.99, -66.5, 0.0, 66.5, 89.99, 90.0] {
+            for longitude in [-180.0, 0.0, 180.0] {
+                for unix in clocks {
+                    let p = clear(unix, latitude, longitude);
+                    assert!(finite(&p), "{latitude} {longitude} {unix}: {p:?}");
+                }
+                for scene in 0..scenes::COUNT {
+                    let unix = crate::astro::moment_of(scene, 1798761600.0, Place { latitude, longitude });
+                    assert!((1798761600.0..1798848000.0).contains(&unix));
+                }
+            }
+        }
+    }
+
+    /// The same sky from either side of the date line, and no step at New Year or on a leap day.
+    #[test]
+    fn no_seam_at_the_date_line_or_in_the_calendar() {
+        let far = |a: Paint, b: Paint| {
+            a.stops.as_flattened().iter().zip(b.stops.as_flattened()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
+        };
+        for hour in 0..24 {
+            let unix = 1798700000.0 + hour as f64 * 3600.0;
+            assert!(far(clear(unix, 52.0, 180.0), clear(unix, 52.0, -180.0)) < 1e-4, "{hour}");
+        }
+        for midnight in [1798761600.0, 1835395200.0, 1835481600.0] {
+            for longitude in (-180..=180).step_by(15) {
+                let longitude = longitude as f64;
+                assert!(far(clear(midnight - 0.5, 52.0, longitude), clear(midnight + 0.5, 52.0, longitude)) < 0.002);
             }
         }
     }
@@ -356,7 +399,7 @@ mod tests {
         let mut seen = 0;
         let mut before = false;
         for tenth in 0..36000 {
-            let now = meteor(tenth as f32 * 0.1).1 > 0.0;
+            let now = meteor(tenth as f32 * 0.1, SCREEN).1 > 0.0;
             seen += (now && !before) as i32;
             before = now;
         }

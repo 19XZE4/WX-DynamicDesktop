@@ -7,12 +7,13 @@ use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, DeleteObject, MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY,
 };
-use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::compat::GetSystemMetricsForDpi;
 use crate::live::{self, City, Problem};
-use crate::settings::{self, Battery, Location, Settings};
+use crate::settings::{self, Battery, Location, Monitors, Settings};
 use crate::{city, lockscreen, pace, startup};
 
 pub const MESSAGE: u32 = WM_APP + 1;
@@ -152,6 +153,8 @@ pub fn menu(window: HWND) -> Command {
         Item::BatteryFull => settings::update(|s| s.battery = Battery::Full),
         Item::BatterySlower => settings::update(|s| s.battery = Battery::Slower),
         Item::BatteryStill => settings::update(|s| s.battery = Battery::Still),
+        Item::MonitorsSpan => settings::update(|s| s.monitors = Monitors::Span),
+        Item::MonitorsEach => settings::update(|s| s.monitors = Monitors::Each),
         Item::Lightning => settings::update(|s| s.lightning = !s.lightning),
         Item::LockScreen => {
             if settings.lock_screen || lockscreen::agreed(window) {
@@ -169,6 +172,19 @@ pub fn menu(window: HWND) -> Command {
 fn open(what: &HSTRING) {
     unsafe {
         ShellExecuteW(None, w!("open"), what, None, None, SW_SHOWNORMAL);
+    }
+}
+
+/// Shows the window or question that the menu is still waiting for, if there is one.
+pub fn bring_back(window: HWND) {
+    if city::bring_back() {
+        return;
+    }
+    unsafe {
+        let question = GetLastActivePopup(window);
+        if question != window {
+            let _ = SetForegroundWindow(question);
+        }
     }
 }
 
@@ -191,6 +207,8 @@ enum Item {
     BatteryFull,
     BatterySlower,
     BatteryStill,
+    MonitorsSpan,
+    MonitorsEach,
     Lightning,
     Pause,
     LockScreen,
@@ -200,7 +218,7 @@ enum Item {
     Quit,
 }
 
-const ITEMS: [Item; 14] = {
+const ITEMS: [Item; 16] = {
     use Item::*;
     [
         Automatic,
@@ -210,6 +228,8 @@ const ITEMS: [Item; 14] = {
         BatteryFull,
         BatterySlower,
         BatteryStill,
+        MonitorsSpan,
+        MonitorsEach,
         Lightning,
         Pause,
         LockScreen,
@@ -270,14 +290,21 @@ unsafe fn fill(menu: HMENU, state: &State) -> Result<()> {
         add(battery, item, text, Mark::radio(settings.battery == value))?;
     }
 
+    // With a single monitor there is nothing to choose.
+    if GetSystemMetrics(SM_CMONITORS) > 1 {
+        let monitors = submenu(menu, "&Monitors")?;
+        for (item, value, text) in [
+            (Item::MonitorsSpan, Monitors::Span, "&One sky across all"),
+            (Item::MonitorsEach, Monitors::Each, "&A sky on each"),
+        ] {
+            add(monitors, item, text, Mark::radio(settings.monitors == value))?;
+        }
+    }
+
     add(menu, Item::Lightning, "L&ightning flashes", Mark::check(settings.lightning))?;
     add(menu, Item::Pause, "&Pause animation", Mark::check(state.paused))?;
-    let lock_screen = if lockscreen::refused() {
-        "Show on loc&k screen (Windows refused)"
-    } else {
-        "Show on loc&k screen"
-    };
-    add(menu, Item::LockScreen, lock_screen, Mark::check(settings.lock_screen))?;
+    let lock_screen = format!("Show on loc&k screen{}", lockscreen::trouble());
+    add(menu, Item::LockScreen, &lock_screen, Mark::check(settings.lock_screen))?;
     separator(menu)?;
     let start = Mark::check(state.start_with_windows);
     add(menu, Item::StartWithWindows, "&Start with Windows", start)?;

@@ -8,10 +8,10 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemServices::SS_NOPREFIX;
 use windows::Win32::UI::Controls::EM_SETCUEBANNER;
-use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::compat::{AdjustWindowRectExForDpi, GetDpiForWindow, SystemParametersInfoForDpi};
 use crate::theme;
 use crate::live::{self, City};
 
@@ -54,11 +54,7 @@ thread_local! {
 /// mind. Everything else on this thread carries on meanwhile: `control` gets a timer
 /// message for each frame, like it does while the menu is open.
 pub fn pick(control: HWND) -> Option<City> {
-    if let Some(window) = OPEN.get() {
-        // Asked for again while it is still open.
-        unsafe {
-            let _ = SetForegroundWindow(window.main);
-        }
+    if bring_back() {
         return None;
     }
     if let Err(error) = open() {
@@ -83,6 +79,18 @@ pub fn pick(control: HWND) -> Option<City> {
         let _ = KillTimer(Some(control), FRAME_TIMER);
     }
     CHOSEN.take()
+}
+
+/// Puts the window in front of the others. False when it is not open.
+pub fn bring_back() -> bool {
+    let Some(window) = OPEN.get() else { return false };
+    unsafe {
+        if IsIconic(window.main).as_bool() {
+            let _ = ShowWindow(window.main, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(window.main);
+    }
+    true
 }
 
 fn open() -> Result<()> {
