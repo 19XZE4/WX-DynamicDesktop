@@ -234,17 +234,18 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
     // Towers in front of a thunderstorm, two rows of heaps with bright rims and deep shade.
     [branch] if (light.towers > 0.004) {
         for (int k = 0; k < 2; k++) {
-            float scale = k == 0 ? 0.95 : 0.70;
-            float2 at = wx_at(x, uv.y, light, scale, k == 0 ? 0.26 : 0.34, 0.86, k == 0 ? 1.71 : 2.33, 0.29 + 0.41 * k);
+            float scale = k == 0 ? 1.45 : 0.90;
+            float2 at = wx_at(x, uv.y, light, scale, k == 0 ? 0.52 : 0.42, 0.86, k == 0 ? 1.12 : 1.81, 0.29 + 0.41 * k);
             float3 heap = wx_heap(at.x);
             float patch = cloud_shapes.SampleLevel(linear_wrap_u, float3((x + heap.x * 2.0 * scale * light.large) * 0.19 - drift.x * 0.62 + 0.33 + 0.4 * k, 0.35 + 0.3 * k, 3), 3).b;
-            float show = light.towers * smoothstep(0.30, 0.44, patch);
+            float show = light.towers * smoothstep(0.34, 0.50, patch);
             [branch] if (show > 0.004) {
-                at.y += 0.60 * clamp(0.50 - patch, -0.12, 0.25);
+                // At very different heights, so that they never stand in a row.
+                at.y += 1.30 * clamp(0.53 - patch, -0.08, 0.14);
                 float4 s = wx_boil(at, 0, swirl, 90.0, 0.010, wx_level(scale * light.large));
-                // Their undersides melt into the rain.
-                float a = 0.92 * s.a * show * wx_end(at) * heap.z * (1.0 - 0.6 * smoothstep(0.12, 0.34, uv.y / light.large));
-                float3 color = wx_lit(s, light, place, 0.20, 0.80) * (1.0 - 0.30 * smoothstep(0.52, 0.76, at.y)) + flash * (0.25 + s.b);
+                // Only their heads stand out: from there down they melt into the cloud behind.
+                float a = 0.95 * s.a * show * heap.z * (1.0 - smoothstep(0.50, 0.72, at.y)) * (1.0 - smoothstep(0.14, 0.38, uv.y / light.large));
+                float3 color = wx_lit(s, light, place, 0.26, 0.90) * (1.0 - 0.34 * smoothstep(0.44, 0.62, at.y)) + flash * (0.25 + s.b);
                 sum = wx_over(sum, float4(color * a, a));
             }
         }
