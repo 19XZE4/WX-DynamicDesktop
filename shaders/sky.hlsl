@@ -15,6 +15,37 @@ float3 sky_gradient(float y) {
     return a.rgb + width * t * (from + t * (3 * slope - 2 * from - to + t * (from + to - 2 * slope)));
 }
 
+// The same curve for drawing the whole sky, with its slopes at the four colours worked out
+// beforehand.
+struct SkyRamp {
+    float3 slope0, slope1, slope2, slope3;
+};
+
+float3 ramp_slope(int from, int to) {
+    return (sky_stops[to].rgb - sky_stops[from].rgb) / (sky_stops[to].w - sky_stops[from].w);
+}
+
+SkyRamp sky_ramp() {
+    SkyRamp ramp;
+    ramp.slope0 = ramp_slope(0, 1);
+    ramp.slope1 = ramp_slope(0, 2);
+    ramp.slope2 = ramp_slope(1, 3);
+    ramp.slope3 = ramp_slope(2, 3);
+    return ramp;
+}
+
+float3 sky_gradient(float y, SkyRamp ramp) {
+    bool first = y < sky_stops[1].w, second = y < sky_stops[2].w;
+    float4 a = first ? sky_stops[0] : (second ? sky_stops[1] : sky_stops[2]);
+    float4 b = first ? sky_stops[1] : (second ? sky_stops[2] : sky_stops[3]);
+    float width = b.w - a.w;
+    float3 from = width * (first ? ramp.slope0 : (second ? ramp.slope1 : ramp.slope2));
+    float3 to = width * (first ? ramp.slope1 : (second ? ramp.slope2 : ramp.slope3));
+    float3 rise = b.rgb - a.rgb;
+    float t = saturate((y - a.w) / width);
+    return a.rgb + t * (from + t * (3 * rise - 2 * from - to + t * (from + to - 2 * rise)));
+}
+
 // Light added the way a lens does it: never past white.
 float3 screen(float3 base, float3 light) {
     return 1 - (1 - base) * (1 - saturate(light));
@@ -203,10 +234,10 @@ float3 horizon_mist(float3 color, float2 uv) {
     return screen(color, sun_color * (sky_mist * 0.42 * low * smoothstep(0.25, 0.85, cloud)));
 }
 
-float3 sky(float2 uv) {
+float3 sky(float2 uv, SkyRamp ramp) {
     float px = tall / size.y;
     float2 at = uv * float2(aspect, tall);
-    float3 behind = sky_gradient(uv.y);
+    float3 behind = sky_gradient(uv.y, ramp);
     float3 color = behind;
     [branch] if (stars > 0.004) color = screen(color, star_field(uv, px) * stars);
     [branch] if (moon_disc > 0.004) color = draw_moon(color, behind, at, px);
