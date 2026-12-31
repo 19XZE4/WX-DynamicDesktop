@@ -68,13 +68,12 @@ WxLight wx_light() {
     float some = smoothstep(0.08, 0.34, cloud_low);
     light.puffs = some * (1.0 - joined) * (1.0 - drizzle);
     light.bank = joined * (1.0 - drizzle);
-    light.puffs_low = lerp(0.41 - 0.035 * day, lerp(0.42, 0.38, falls), closed);
+    light.puffs_low = lerp(0.455 - 0.018 * day, 0.42, closed);
     light.heavy = closed * smoothstep(0.55, 0.90, rain) * (1.0 - thunder);
-    light.bank_low = 0.33 + 0.05 * closed + 0.07 * light.heavy - 0.02 * saturate(3.0 * snow) + 0.06 * thunder + 0.010 * (1.0 - closed);
+    light.bank_low = 0.33 + 0.05 * closed + 0.07 * light.heavy - 0.02 * saturate(3.0 * snow) + 0.06 * thunder + (0.030 - 0.020 * day) * (1.0 - closed);
     // Behind them a second bank.
-    // By day there is one behind separate heaps too.
-    light.far_bank = lerp(max(smoothstep(0.42, 0.62, cloud_low), 0.85 * day * smoothstep(0.22, 0.34, cloud_low)), 1.0, closed) * (1.0 - 0.65 * drizzle);
-    light.far_low = lerp(0.24 + 0.035 * light.puffs, lerp(0.36, 0.26, falls), closed) + 0.08 * light.heavy;
+    light.far_bank = lerp(smoothstep(0.42, 0.62, cloud_low), 1.0, closed) * (1.0 - 0.65 * drizzle);
+    light.far_low = lerp(0.24, lerp(0.36, 0.26, falls), closed) + 0.08 * light.heavy;
     // Flat torn bands: all there is of a lightly clouded sky, and what drizzle falls from.
     light.bands = max(cloud_mid, smoothstep(0.0, 0.35, cloud_low)) * (1.0 - 0.75 * light.puffs) * (1.0 - closed) * (1.0 - joined);
     light.bands = max(light.bands, drizzle);
@@ -202,9 +201,7 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
         [branch] if (j == 0 && light.puffs > 0.004) {
             for (int k = 0; k < 3; k++) {
                 float scale = k == 0 ? 1.10 : k == 1 ? 1.20 : 0.90;
-                float2 at = wx_at(x, uv.y, light, scale, k == 0 ? 0.31 : k == 1 ? light.puffs_low : 0.33, 0.86, k == 0 ? 0.69 : k == 1 ? 1.36 : 1.80, 0.37 + 0.25 * k);
-                // Rounds the steep sides of the domes.
-                if (k == 2) at.x += 0.014 * sin(at.y * 22.0 + 1.2);
+                float2 at = wx_at(x, uv.y, light, scale, k == 0 ? 0.355 : k == 1 ? light.puffs_low : 0.33, 0.86, k == 0 ? 0.69 : k == 1 ? 1.36 : 1.80, 0.37 + 0.25 * k);
                 float2 heap = wx_heap(at.x);
                 float patch = cloud_shapes.SampleLevel(linear_wrap_u, float3((x + heap.x * 2.0 * scale * light.large) * 0.19 - drift.x * (k == 0 ? 0.29 : 0.62) + 0.11 + 0.4 * k, 0.2 + 0.3 * k, 3), 3).b;
                 float show = smoothstep(0.0, 0.15, light.puffs) * (k == 0 ? 1.0 - light.far_bank : k == 1 ? 1.0 - light.huge : light.huge) * smoothstep(0.0, 0.5, 1.2 * light.puffs - light.gaps * (k == 0 ? 1.35 - 1.15 * day : k == 1 ? 0.62 - 0.52 * day * (1.0 - light.closed) : 0.25) + 2.6 * light.gaps * (patch - 0.5));
