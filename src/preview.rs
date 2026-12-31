@@ -11,10 +11,10 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::*;
-use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow, SystemParametersInfoForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::compat::{AdjustWindowRectExForDpi, GetDpiForWindow, SystemParametersInfoForDpi};
 use crate::live::Live;
 use crate::render::{Renderer, Surface};
 use crate::settings::Settings;

@@ -34,6 +34,8 @@ mod app;
 #[cfg(windows)]
 mod city;
 #[cfg(windows)]
+mod compat;
+#[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
 mod fault;
@@ -77,6 +79,7 @@ fn main() {
             measure::run(&args[1..]);
         }
         Some("--restore-lock-screen") => lockscreen::restore_and_exit(),
+        _ if !compat::supported() => {}
         _ => app::run(&args),
     }
 }

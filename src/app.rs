@@ -13,6 +13,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::compat;
 use crate::desktop::{self, Layer};
 use crate::live::Live;
 use crate::lockscreen::LockScreen;
@@ -656,12 +657,22 @@ pub fn run(args: &[String]) {
     // Held until the app ends. None: another copy is running.
     let Some(_only) = only_copy(guard::takes_over(args)) else { return };
     log::init(log::MAIN);
+    if guard::given_up() {
+        log::write("staying closed until the next start, because starting again did not help");
+        guard::leaving();
+        // The last picture may still be on the desktop.
+        if let Ok(layer) = Layer::find() {
+            layer.repaint();
+        }
+        guard::end();
+    }
     guard::start();
+    guard::before_trying_again();
     if guard::avoid_graphics_card() {
         log::write("started again without the graphics card");
     }
-    log::write(&format!("WX-DynamicDesktop {} on Windows build {}", env!("WXDD_VERSION"), build()));
-    theme::init(build());
+    log::write(&format!("WX-DynamicDesktop {} on Windows build {}", env!("WXDD_VERSION"), compat::build()));
+    theme::init(compat::build());
     startup::follow_exe();
     if let Err(error) = start() {
         log::write(&format!("stopped: {error}"));
@@ -837,16 +848,4 @@ unsafe extern "system" fn layer_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
         WM_ERASEBKGND => LRESULT(1),
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
-}
-
-fn build() -> u32 {
-    use windows::Win32::System::SystemInformation::{GetVersionExW, OSVERSIONINFOW};
-    let mut info = OSVERSIONINFOW {
-        dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
-        ..Default::default()
-    };
-    unsafe {
-        let _ = GetVersionExW(&mut info);
-    }
-    info.dwBuildNumber
 }
