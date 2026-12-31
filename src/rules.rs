@@ -154,6 +154,17 @@ mod tests {
         assert!(!covered(SCREEN, &[area(1920, 0, 3840, 1080)]));
         // A window in the middle leaves a frame around it.
         assert!(!covered(SCREEN, &[area(200, 200, 1700, 900)]));
+        // Another window behind it fills that in.
+        assert!(covered(SCREEN, &[area(200, 200, 1700, 900), area(-8, -8, 1928, 1048)]));
+    }
+
+    #[test]
+    fn covered_on_a_monitor_left_of_the_main_one() {
+        let left = area(-1080, -400, 0, 1520);
+        assert!(covered(left, &[area(-1088, -408, 8, 1528)]));
+        assert!(covered(left, &[area(-1080, -400, 0, 560), area(-1080, 560, 0, 1520)]));
+        // Maximized on the main monitor, reaching a little way over.
+        assert!(!covered(left, &[area(-8, -8, 1928, 1048)]));
     }
 
     #[test]
@@ -163,6 +174,7 @@ mod tests {
         assert_eq!(Pace::choose(Conditions::default(), false, Battery::Still), Pace::Full);
         assert_eq!(Pace::choose(battery, false, Battery::Slower), Pace::Slow);
         assert_eq!(Pace::choose(battery, false, Battery::Full), Pace::Full);
+        assert_eq!(Pace::choose(battery, false, Battery::Still), Pace::Still);
         assert_eq!(Pace::choose(paused, false, Battery::Full), Pace::Still);
         assert_eq!(Pace::choose(battery, true, Battery::Full), Pace::Still);
         for unseen in [
