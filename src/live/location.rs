@@ -1,6 +1,9 @@
 //! Where the PC is: from Windows if the person allows it, otherwise a rough guess that is
 //! only good enough to put the sun in about the right part of the sky.
 
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
+
 use crate::state::Place;
 
 pub enum Found {
@@ -10,10 +13,81 @@ pub enum Found {
     Failed(String),
 }
 
-/// Waits for Windows, and the first time for the person to answer its question.
+/// Windows can take as long as the person does to answer its question, or never answer.
+/// So the asking has a thread of its own, and only one at a time.
+struct Desk {
+    slip: Mutex<Slip>,
+    news: Condvar,
+}
+
+struct Slip {
+    asking: bool,
+    waiting: bool,
+    answer: Option<(Found, Instant)>,
+}
+
+/// An answer that came too late for one fetch is still good for the next.
+const KEEPS: Duration = Duration::from_secs(600);
+
+impl Desk {
+    const fn new() -> Desk {
+        let slip = Slip { asking: false, waiting: false, answer: None };
+        Desk { slip: Mutex::new(slip), news: Condvar::new() }
+    }
+
+    fn find(
+        &'static self,
+        patience: Duration,
+        ask: impl FnOnce() -> Found + Send + 'static,
+        late: impl FnOnce() + Send + 'static,
+    ) -> Found {
+        let lock = || self.slip.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slip = lock();
+        slip.answer.take_if(|(_, at)| at.elapsed() > KEEPS);
+        if !slip.asking && slip.answer.is_none() {
+            let asker = std::thread::Builder::new().name("location".into()).spawn(move || {
+                let found = ask();
+                let mut slip = lock();
+                slip.asking = false;
+                slip.answer = Some((found, Instant::now()));
+                let missed = !slip.waiting;
+                drop(slip);
+                self.news.notify_all();
+                if missed {
+                    late();
+                }
+            });
+            if let Err(error) = asker {
+                return Found::Failed(error.to_string());
+            }
+            slip.asking = true;
+        }
+        slip.waiting = true;
+        let waited = self.news.wait_timeout_while(slip, patience, |s| s.answer.is_none());
+        let mut slip = waited.unwrap_or_else(|e| e.into_inner()).0;
+        slip.waiting = false;
+        match slip.answer.take() {
+            Some((found, _)) => found,
+            None => Found::Failed("Windows hasn't answered yet".into()),
+        }
+    }
+}
+
+/// Where the PC is, or a failure if Windows takes too long. `late` is called when its
+/// answer does come: ask again then.
+pub fn find(late: impl FnOnce() + Send + 'static) -> Found {
+    static DESK: Desk = Desk::new();
+    match DESK.find(Duration::from_secs(45), ask, late) {
+        // Some drivers report the middle of nowhere when they have no idea.
+        Found::At(place) if !super::real(place) || (place.latitude == 0.0 && place.longitude == 0.0) => {
+            Found::Failed(format!("Windows gave an impossible place: {place:?}"))
+        }
+        found => found,
+    }
+}
+
 #[cfg(windows)]
-pub fn find() -> Found {
-    use std::time::Duration;
+fn ask() -> Found {
     use windows::Devices::Geolocation::{GeolocationAccessStatus, Geolocator};
 
     let run = || -> windows::core::Result<Found> {
@@ -41,7 +115,7 @@ pub fn find() -> Found {
 }
 
 #[cfg(not(windows))]
-pub fn find() -> Found {
+fn ask() -> Found {
     Found::Failed("no location service for this system yet".into())
 }
 
@@ -71,4 +145,34 @@ pub fn guess() -> Place {
 #[cfg(not(windows))]
 pub fn guess() -> Place {
     Place { latitude: 40.0, longitude: 0.0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+
+    const HERE: Place = Place { latitude: 53.8, longitude: -1.55 };
+
+    #[test]
+    fn an_unanswered_question_holds_nothing_up() {
+        static DESK: Desk = Desk::new();
+        let (answer, question) = channel();
+        let (told, late) = channel();
+        let short = Duration::from_millis(20);
+        let ask = move || {
+            question.recv().unwrap();
+            Found::At(HERE)
+        };
+        assert!(matches!(DESK.find(short, ask, move || told.send(()).unwrap()), Found::Failed(_)));
+        // Asked again meanwhile: no second question on the screen.
+        assert!(matches!(DESK.find(short, || panic!("asked twice"), || ()), Found::Failed(_)));
+        answer.send(()).unwrap();
+        late.recv_timeout(Duration::from_secs(5)).expect("told about the late answer");
+        let found = DESK.find(short, || panic!("the answer was there"), || ());
+        assert!(matches!(found, Found::At(HERE)));
+        // Used up, so the next one asks again.
+        let found = DESK.find(Duration::from_secs(5), || Found::Denied, || panic!("not late"));
+        assert!(matches!(found, Found::Denied));
+    }
 }
