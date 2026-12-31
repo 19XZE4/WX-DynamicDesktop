@@ -219,10 +219,14 @@ fn glare(time: f32) -> Glare {
 fn moon_lit(sun: [f32; 3], m: [f32; 3]) -> [f32; 3] {
     let along = dot(sun, m);
     let across: [f32; 3] = std::array::from_fn(|i| sun[i] - along * m[i]);
-    // Rightwards seen while facing the moon. Straight overhead that has no meaning, so the
-    // screen's own right is used there.
-    let length = (m[0] * m[0] + m[2] * m[2]).sqrt();
-    let right = if length < 0.05 { [1.0, 0.0, 0.0] } else { [m[2] / length, 0.0, -m[0] / length] };
+    // Rightwards seen while facing the moon. A moon that passes nearly overhead would turn over
+    // in a moment there, so high up it is taken to stay a little in front of the viewer.
+    let high = smooth(0.50, 0.86, m[1]);
+    let ahead = m[2] + (m[2].max(0.15) - m[2]) * high;
+    let tilt = m[0] * (ahead - m[2]);
+    let right = [ahead - tilt * m[0], -tilt * m[1], -m[0] - tilt * m[2]];
+    let length = dot(right, right).sqrt().max(1e-6);
+    let right = right.map(|v| v / length);
     let up = [
         m[1] * right[2] - m[2] * right[1],
         m[2] * right[0] - m[0] * right[2],
@@ -278,9 +282,9 @@ mod tests {
     #[test]
     fn scenes_change_smoothly() {
         for (latitude, longitude) in
-            [(51.5, 0.0), (40.7, -74.0), (-33.9, 151.2), (69.6, 18.9), (1.3, 103.8)]
+            [(51.5, 0.0), (40.7, -74.0), (-33.9, 151.2), (69.6, 18.9), (1.3, 103.8), (62.5, 17.0), (78.2, 180.0), (-90.0, 0.0)]
         {
-            for start in [1798700000.0, 1782000000.0, 1790000000.0] {
+            for start in [1798700000.0, 1782000000.0, 1790000000.0, 1777000000.0] {
                 let day: Vec<Paint> = (0..4320)
                     .map(|step| clear(start + step as f64 * 20.0, latitude, longitude))
                     .collect();
@@ -365,6 +369,27 @@ mod tests {
         assert!(p.moon_lit[0] > 0.6 && p.moon_lit[2].abs() < 0.4, "{:?}", p.moon_lit);
         // The same evening from the south it is lit on the left.
         assert!(clear(1800039600.0, -50.0, 0.0).moon_lit[0] < -0.4);
+    }
+
+    /// A moon that goes through the zenith turns there, but takes its time.
+    #[test]
+    fn the_moon_turns_slowly_overhead() {
+        let mut highest = 0.0f32;
+        for (latitude, longitude) in [(21.3, -157.8), (25.8, -80.2), (1.3, 103.8), (-12.0, -77.0)] {
+            let mut before = [0.0; 3];
+            for step in 0..30 * 1440 {
+                let sky = celestial(1798761600.0 + step as f64 * 60.0, Place { latitude, longitude });
+                let lit = moon_lit(sky.sun, sky.moon);
+                assert!((dot(lit, lit) - 1.0).abs() < 1e-3);
+                let far = lit.iter().zip(before).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+                if step > 0 && sky.moon[1] > 0.0 {
+                    assert!(far < 0.05, "{latitude} minute {step}: {before:?} {lit:?}");
+                }
+                highest = highest.max(sky.moon[1]);
+                before = lit;
+            }
+        }
+        assert!(highest > 0.999);
     }
 
     #[test]
