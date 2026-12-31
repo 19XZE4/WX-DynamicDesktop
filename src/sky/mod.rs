@@ -93,18 +93,17 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
     let day = look.day;
 
     let mut stops = look.stops;
-    let dry = (1.0 - 4.0 * weather.rain.max(weather.snow).max(weather.thunder)).max(0.0) * day;
-    // Broken cloud at sunset and dusk takes the glow, and leaves the sky under it blue.
+    // Broken cloud in the evening goes with a sky of its own. In the morning it does not.
     let low_sun = smooth(0.0, 0.06, day) * (1.0 - smooth(0.50, 0.80, day));
-    let blue = 0.80 * low_sun * smooth(0.10, 0.50, weather.cloud_low);
-    for (stop, under) in stops.iter_mut().zip(palette::under_cloud(day)).skip(1) {
-        *stop = mix(*stop, under, blue);
+    let evening = 1.0 - sky.scenes[scenes::DAWN] - sky.scenes[scenes::SUNRISE];
+    let under = low_sun * evening * smooth(0.05, 0.32, weather.cloud_low);
+    for (stop, colour) in stops.iter_mut().zip(palette::under_cloud(day)).skip(1) {
+        *stop = mix(*stop, colour, under);
     }
-    for (stop, closed) in stops.iter_mut().zip(palette::overcast(day, heavy)) {
-        // Dry cloud is a more neutral grey than rain cloud.
-        let grey = dot(closed, [0.30, 0.59, 0.11]);
-        let closed = mix(closed, [grey * 0.99, grey, grey * 1.10], 0.75 * dry);
-        *stop = mix(*stop, closed, 0.92 * hidden).map(|v| v * (1.0 - 0.06 * weather.thunder));
+    let falls = |amount: f32| (4.0 * amount).min(1.0);
+    let wet = falls(weather.rain.max(weather.thunder));
+    for (stop, closed) in stops.iter_mut().zip(palette::overcast(day, wet, heavy, falls(weather.snow))) {
+        *stop = mix(*stop, closed, 0.97 * hidden);
     }
 
     // How much of the moon is lit, as seen from here.
@@ -207,7 +206,7 @@ fn glare(time: f32) -> Glare {
         ray_strength: [0.7 + 0.3 * wave(311.0), 0.6 + 0.3 * wave(257.0)],
         ghost_sway: [0.035 * wave(211.0), 0.035 * turns(time, 163.0).cos()],
         core: 0.066 * (1.0 + 0.03 * wave(420.0) + 0.02 * wave(673.0)),
-        ring_radius: 0.280 + 0.005 * wave(283.0),
+        ring_radius: 0.330 + 0.005 * wave(283.0),
         ghosts: std::array::from_fn(|i| {
             0.7 + 0.3 * (turns(time, 230.0 + 37.0 * i as f32) + 2.1 * i as f32).sin()
         }),
