@@ -9,8 +9,8 @@ that `desktop.rs` placed behind the icons.
 | Skeleton, desktop layer | `app.rs` `desktop.rs` `render.rs` `state.rs` `shot.rs` `main.rs` `log.rs` `shaders/common.hlsl` `shaders/compose.hlsl` `ci/` | Stage 1 |
 | Sky, sun, moon, stars, preview | `astro.rs` `sky.rs` `preview.rs` `shaders/sky.hlsl` `shaders/sky_light.hlsl` | Stage 2 |
 | Clouds, rain, snow, fog, storms | `weather.rs` `shaders/weather.hlsl` `assets/` | Stage 3 |
-| Forecast and location | `live.rs` | Stage 4 |
-| Tray, settings, pause rules | `tray.rs` `settings.rs` `pace.rs` | Stage 5 |
+| Forecast and location | `live/` | Stage 4 |
+| Tray, settings, pause rules | `tray.rs` `city.rs` `theme.rs` `settings.rs` `startup.rs` `pace.rs` `rules.rs` | Stage 5 |
 
 Keep to your own files. If you need a new field in `state.rs`, a new shader input or another
 drawing pass, ask stage 1. A part may become a folder (`live/mod.rs`) if it needs more files.

@@ -6,7 +6,7 @@ use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::live::Place;
+use crate::live::{self, City, Problem};
 use crate::settings::{self, Battery, Location, Settings};
 use crate::{city, pace, startup};
 
@@ -75,8 +75,7 @@ impl Drop for Tray {
 pub fn menu(window: HWND) -> Command {
     let settings = Settings::load();
     let state = State {
-        automatic: None,
-        location_off: false,
+        location_off: live::status().problem == Some(Problem::LocationOff),
         settings: settings.clone(),
         paused: pace::paused(),
         start_with_windows: startup::enabled(),
@@ -96,7 +95,7 @@ pub fn menu(window: HWND) -> Command {
         // Already chosen.
         Item::CurrentCity => {}
         Item::ChooseCity => {
-            if let Some(Place { name, latitude, longitude }) = city::pick(window) {
+            if let Some(City { name, latitude, longitude }) = city::pick(window) {
                 settings::update(|s| s.location = Location::City { name, latitude, longitude });
             }
         }
@@ -120,8 +119,6 @@ fn open(what: &HSTRING) {
 
 /// Everything the menu shows.
 struct State {
-    /// What to say next to "Automatic", such as the place Windows reports.
-    automatic: Option<String>,
     /// Windows refuses to say where the PC is.
     location_off: bool,
     settings: Settings,
@@ -186,21 +183,18 @@ unsafe fn fill(menu: HMENU, state: &State) -> Result<()> {
     let settings = &state.settings;
 
     let location = submenu(menu, "Location")?;
-    let automatic = match (&state.automatic, state.location_off) {
-        (_, true) => "Automatic (off in Windows)".to_string(),
-        (Some(place), _) => format!("Automatic ({place})"),
-        (None, _) => "Automatic".to_string(),
-    };
     let city = match &settings.location {
         Location::City { name, .. } => Some(name),
         Location::Automatic => None,
     };
-    add(location, Item::Automatic, &automatic, Mark::radio(city.is_none()))?;
+    let off = state.location_off && city.is_none();
+    let automatic = if off { "Automatic (off in Windows)" } else { "Automatic" };
+    add(location, Item::Automatic, automatic, Mark::radio(city.is_none()))?;
     if let Some(name) = city {
         add(location, Item::CurrentCity, name, Mark::Radio)?;
     }
     add(location, Item::ChooseCity, "Choose city…", Mark::None)?;
-    if state.location_off && city.is_none() {
+    if off {
         separator(location)?;
         add(location, Item::LocationSettings, "Turn on location in Windows…", Mark::None)?;
     }
