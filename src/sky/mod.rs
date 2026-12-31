@@ -28,7 +28,9 @@ pub struct Paint {
     stars: f32,
     meteor: [f32; 4],
     meteor_light: f32,
-    pad: [f32; 3],
+    pad: f32,
+    star_turn: [f32; 2],
+    glare: Glare,
 }
 
 /// Where a direction lands on the screen, as fractions with y down. As in Apple's
@@ -120,7 +122,59 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
         stars,
         meteor,
         meteor_light: if stars > 0.5 { meteor_light * stars } else { 0.0 },
-        pad: [0.0; 3],
+        pad: 0.0,
+        star_turn: {
+            // The slow drift measured in Apple's night sky, one turn an hour, plus the real
+            // turning of the sky, which shows when time is sped up.
+            let angle = turns(time, 1.0) - sky.star_angle;
+            [angle.cos(), angle.sin()]
+        },
+        glare: glare(time),
+    }
+}
+
+/// The slow movements of the sun's glare and of what the lens makes of it. Worked out here
+/// because every pixel shares them.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Glare {
+    /// Cosine and sine of the phases of three sets of rays, then two strengths.
+    rays: [f32; 6],
+    ray_strength: [f32; 2],
+    ghost_sway: [f32; 2],
+    core: f32,
+    ring_radius: f32,
+    ghosts: [f32; 4],
+    ring_phase: f32,
+    shaft: f32,
+    pad: [f32; 2],
+}
+
+/// An angle that goes round this many times an hour. Whole numbers only, because the
+/// animation clock starts again every hour.
+fn turns(time: f32, an_hour: f32) -> f32 {
+    time * an_hour * (std::f32::consts::TAU / 3600.0)
+}
+
+fn glare(time: f32) -> Glare {
+    let wave = |an_hour: f32| turns(time, an_hour).sin();
+    let creep = 0.30 * wave(97.0);
+    let phases = [0.4 + creep, 1.3 - 0.12 * wave(151.0), 2.1 + 0.20 * wave(113.0)];
+    Glare {
+        rays: std::array::from_fn(|i| {
+            let phase = phases[i / 2];
+            if i % 2 == 0 { phase.cos() } else { -phase.sin() }
+        }),
+        ray_strength: [0.7 + 0.3 * wave(311.0), 0.6 + 0.3 * wave(257.0)],
+        ghost_sway: [0.035 * wave(211.0), 0.035 * turns(time, 163.0).cos()],
+        core: 0.036 * (1.0 + 0.03 * wave(420.0) + 0.02 * wave(673.0)),
+        ring_radius: 0.385 + 0.008 * wave(283.0),
+        ghosts: std::array::from_fn(|i| {
+            0.7 + 0.3 * (turns(time, 230.0 + 37.0 * i as f32) + 2.1 * i as f32).sin()
+        }),
+        ring_phase: turns(time, 199.0),
+        shaft: 0.055 * wave(180.0).max(0.0),
+        pad: [0.0; 2],
     }
 }
 
@@ -230,7 +284,15 @@ mod tests {
     }
 
     #[test]
+    fn nothing_jumps_when_the_clock_starts_again() {
+        let (end, start) = (glare(3599.999), glare(0.0));
+        assert!((end.core - start.core).abs() < 1e-3 && (end.shaft - start.shaft).abs() < 1e-3);
+        assert!(end.rays.iter().zip(start.rays).all(|(a, b)| (a - b).abs() < 1e-2));
+        assert!(end.ghosts.iter().zip(start.ghosts).all(|(a, b)| (a - b).abs() < 1e-2));
+    }
+
+    #[test]
     fn matches_the_shader_layout() {
-        assert_eq!(size_of::<Paint>(), 12 * 16);
+        assert_eq!(size_of::<Paint>(), 17 * 16);
     }
 }

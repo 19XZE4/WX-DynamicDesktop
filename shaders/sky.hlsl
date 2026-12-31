@@ -4,28 +4,25 @@
 
 float3 sky_gradient(float y) {
     // A smooth curve through the four colours: straight segments would show as bands.
-    float3 c = sky_stops[0].rgb;
-    float3 slope_from = 0;
-    for (int i = 0; i < 3; i++) {
-        float3 a = sky_stops[i].rgb, b = sky_stops[i + 1].rgb;
-        float width = sky_stops[i + 1].w - sky_stops[i].w;
-        float3 slope_to = i < 2
-            ? (sky_stops[min(i + 2, 3)].rgb - a) / (sky_stops[min(i + 2, 3)].w - sky_stops[i].w)
-            : (b - a) / width;
-        if (i == 0) slope_from = (b - a) / width;
-        float t = saturate((y - sky_stops[i].w) / width);
-        float3 curve = a + t * (width * slope_from
-            + t * (3 * (b - a) - width * (2 * slope_from + slope_to)
-            + t * (2 * (a - b) + width * (slope_from + slope_to))));
-        if (y >= sky_stops[i].w) c = curve;
-        slope_from = slope_to;
-    }
-    return c;
+    int i = y < sky_stops[1].w ? 0 : (y < sky_stops[2].w ? 1 : 2);
+    float4 a = sky_stops[i], b = sky_stops[i + 1];
+    float width = b.w - a.w;
+    float3 slope = (b.rgb - a.rgb) / width;
+    float4 before = sky_stops[max(i - 1, 0)], after = sky_stops[min(i + 2, 3)];
+    float3 from = i > 0 ? (b.rgb - before.rgb) / (b.w - before.w) : slope;
+    float3 to = i < 2 ? (after.rgb - a.rgb) / (after.w - a.w) : slope;
+    float t = saturate((y - a.w) / width);
+    return a.rgb + width * t * (from + t * (3 * slope - 2 * from - to + t * (from + to - 2 * slope)));
 }
 
 // Light added the way a lens does it: never past white.
 float3 screen(float3 base, float3 light) {
     return 1 - (1 - base) * (1 - saturate(light));
+}
+
+// Complex multiplication: adds the angles of two directions, without any arctangent.
+float2 turned(float2 a, float2 b) {
+    return float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
 }
 
 uint3 sky_hash(uint3 v) {
@@ -70,12 +67,8 @@ float3 star_layer(float2 p, float cells, uint layer, float share, float bright, 
 }
 
 float3 star_field(float2 uv, float px) {
-    // The field drifts round a point just below the picture, once an hour, as measured in
-    // Apple's night sky. The real turning of the sky is added, and shows when time is sped up.
-    float2 p = (uv - float2(0.5, 1.14)) * float2(aspect, 1);
-    float angle = time * 6.2831853 / 3600.0 - star_angle;
-    float s = sin(angle), c = cos(angle);
-    p = float2(c * p.x - s * p.y, s * p.x + c * p.y);
+    // The field turns about a point just below the picture.
+    float2 p = turned((uv - float2(0.5, 1.14)) * float2(aspect, 1), star_turn);
     float3 light = star_layer(p, 34, 20, 0.15, 0.50, px)
                  + star_layer(p, 20, 30, 0.17, 0.80, px)
                  + star_layer(p, 10, 40, 0.20, 1.10, px);
@@ -121,73 +114,69 @@ float3 draw_moon(float3 color, float3 behind, float2 at, float px) {
     return lerp(color, moon, edge * moon_disc);
 }
 
-// Complex multiplication: adds the angles of two directions, without any arctangent.
-float2 turned(float2 a, float2 b) {
-    return float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
+// Narrow beams in the directions where the given multiple of the angle lines up.
+float ray(float2 multiple, float2 phase, float sharp) {
+    return pow(abs(dot(multiple, phase)), sharp);
 }
 
-// Narrow beams in the directions where the given multiple of the angle lines up.
-float ray(float2 multiple, float phase, float sharp) {
-    return pow(abs(dot(multiple, float2(cos(phase), -sin(phase)))), sharp);
+// One lens ghost: a soft disc, a little brighter at its rim.
+float ghost(float2 d, float2 axis, float along, float radius) {
+    float2 e = (d - axis * along) / radius;
+    float g2 = dot(e, e);
+    return saturate((1.21 - g2) * 1.4) * (0.6 + 0.4 * g2);
 }
 
 float3 draw_sun(float3 color, float2 at) {
     float2 sun = float2(sun_pos.x * aspect, sun_pos.y);
     float2 d = at - sun;
     float r = length(d);
-    float high = 1 - sun_low;
 
     // Air lit up around it: wide and flat along the horizon when low.
     float2 flat_d = d * float2(lerp(1.0, 0.55, sun_low), 1);
     float air = exp(-length(flat_d) * lerp(3.4, 2.7, sun_low));
-    color = screen(color, sun_color * sun_glow * air * lerp(0.34, 0.50, sun_low));
+    color = screen(color, sun_color * (sun_glow * air * lerp(0.34, 0.50, sun_low)));
     if (sun_disc <= 0) return color;
 
-    // The glare breathes and its rays creep round. Whole turns an hour, as for the stars.
-    const float turn = 6.2831853 / 3600.0;
-    float breath = 1 + 0.03 * sin(time * turn * 420) + 0.02 * sin(time * turn * 673);
     float2 u = d / max(r, 1e-5);
-    float2 u2 = turned(u, u), u3 = turned(u2, u), u4 = turned(u2, u2), u7 = turned(u4, u3);
-    float creep = 0.10 * sin(time * turn * 97);
-    float rays = ray(u3, 0.4 + creep * 3, 30) * (0.7 + 0.3 * sin(time * turn * 311))
-               + ray(u4, 1.3 - 0.12 * sin(time * turn * 151), 40) * (0.6 + 0.3 * sin(time * turn * 257))
-               + ray(u7, 2.1 + 0.20 * sin(time * turn * 113), 14) * 0.30;
-    float core = 0.036 * breath;
-    float disc = 1.35 * exp(-r * r / (core * core * 1.1));
-    float corona = exp(-max(r - core * 0.6, 0) * 19 / breath);
-    float reach = exp(-max(r - core, 0) * 19);
-    float3 white = lerp(float3(1, 1, 1), float3(1.0, 0.93, 0.80), sun_low);
-    color = screen(color, sun_disc * (white * disc
-        + lerp(white, sun_color, 0.55) * corona * 0.66
-        + sun_color * rays * reach * lerp(0.42, 0.14, sun_low)));
+    // The sun itself and its rays. Fades to nothing at the edge of the part worth drawing.
+    if (r < 0.32) {
+        float2 u2 = turned(u, u), u3 = turned(u2, u), u4 = turned(u2, u2), u7 = turned(u4, u3);
+        float rays = ray(u3, glare_rays.xy, 30) * glare_strength.x
+                   + ray(u4, glare_rays.zw, 40) * glare_strength.y
+                   + ray(u7, glare_rays2, 14) * 0.30;
+        float disc = 1.35 * exp(-r * r / (glare_core * glare_core * 1.1));
+        float corona = exp(-max(r - glare_core * 0.6, 0) * 19);
+        float reach = exp(-max(r - glare_core, 0) * 19);
+        float3 white = lerp(float3(1, 1, 1), float3(1.0, 0.93, 0.80), sun_low);
+        color = screen(color, sun_disc * (1 - smoothstep(0.2, 0.32, r)) * (white * disc
+            + lerp(white, sun_color, 0.55) * corona * 0.66
+            + sun_color * rays * reach * lerp(0.42, 0.14, sun_low)));
+    }
 
-    // What the lens adds, all of it slowly shifting. First a pale disc of light around the
-    // sun that ends in a soft rainbow.
-    float lens = sun_disc * high;
-    float radius = 0.385 + 0.008 * sin(time * turn * 283);
-    float side = 0.65 + 0.35 * sin(time * turn * 199 + dot(u, float2(1.7, 2.3)));
-    float3 ring = (r - radius - float3(0.022, 0.004, -0.016)) / float3(0.026, 0.024, 0.030);
-    float3 flare = exp(-ring * ring) * float3(0.085, 0.080, 0.095) * side
-                 + float3(0.055, 0.052, 0.070) * (1 - smoothstep(radius - 0.10, radius + 0.03, r));
-
+    // What the lens adds, all of it slowly shifting, and gone when the sun is low.
+    float lens = sun_disc * (1 - sun_low);
+    if (lens <= 0) return color;
+    float3 flare = 0;
+    // First a pale disc of light around the sun that ends in a soft rainbow.
+    if (r < ring_radius + 0.10) {
+        float side = 0.65 + 0.35 * sin(ring_phase + dot(u, float2(1.7, 2.3)));
+        float3 ring = (r - ring_radius - float3(0.022, 0.004, -0.016)) / float3(0.026, 0.024, 0.030);
+        flare = exp(-ring * ring) * float3(0.085, 0.080, 0.095) * side
+              + float3(0.055, 0.052, 0.070) * (1 - smoothstep(ring_radius - 0.10, ring_radius + 0.03, r));
+    }
     // Then a line of ghosts through the middle of the picture, and a faint shaft along it.
-    float2 axis = float2(0.5 * aspect, 0.56) - sun;
-    axis += 0.035 * float2(sin(time * turn * 211), cos(time * turn * 163));
+    float2 axis = float2(0.5 * aspect, 0.56) - sun + ghost_sway;
     float along = dot(d, axis) / max(dot(axis, axis), 1e-4);
-    float off = length(d - axis * along);
-    float shaft = max(0, sin(time * turn * 180)) * exp(-off * off * 420)
-        * smoothstep(0.1, 0.6, along) * (1 - smoothstep(0.8, 2.2, along));
-    flare += float3(0.05, 0.055, 0.065) * shaft;
-    const float4 ghosts[4] = {
-        // place along the line, radius, strength, warmth
-        float4(0.70, 0.031, 0.085, 0.2), float4(0.93, 0.017, 0.110, 0.0),
-        float4(1.12, 0.024, 0.070, 0.5), float4(1.75, 0.060, 0.035, 0.3) };
-    for (int i = 0; i < 4; i++) {
-        float g = length(d - axis * ghosts[i].x) / ghosts[i].y;
-        float glow = (1 - smoothstep(0.70, 1.10, g)) * (0.6 + 0.4 * g * g);
-        float pulse = 0.7 + 0.3 * sin(time * turn * (230 + 37 * i) + i * 2.1);
-        flare += lerp(float3(0.62, 0.80, 1.0), float3(0.95, 0.88, 0.80), ghosts[i].w)
-            * glow * pulse * ghosts[i].z;
+    float2 off = d - axis * along;
+    float off2 = dot(off, off);
+    if (off2 < 0.012 && along > 0) {
+        const float3 cold = float3(0.62, 0.80, 1.0), warm = float3(0.95, 0.88, 0.80);
+        flare += float3(0.91, 1.0, 1.18) * glare_shaft * exp(-off2 * 420)
+               * smoothstep(0.1, 0.6, along) * (1 - smoothstep(0.8, 2.2, along));
+        flare += lerp(cold, warm, 0.2) * ghost(d, axis, 0.70, 0.031) * ghost_light.x * 0.085;
+        flare += cold * ghost(d, axis, 0.93, 0.017) * ghost_light.y * 0.110;
+        flare += lerp(cold, warm, 0.5) * ghost(d, axis, 1.12, 0.024) * ghost_light.z * 0.070;
+        flare += lerp(cold, warm, 0.3) * ghost(d, axis, 1.75, 0.060) * ghost_light.w * 0.035;
     }
     return screen(color, flare * lens);
 }
