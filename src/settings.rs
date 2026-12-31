@@ -185,8 +185,8 @@ mod tests {
         save(&path, &changed).unwrap();
         assert_eq!(load(&path), changed);
         // Saved by an editor that doesn't write UTF-8: only the name suffers.
-        fs::write(&path, b"location = -23.5, -46.6, S\xe3o Paulo\nbattery = still\n").unwrap();
-        assert_eq!(load(&path).battery, Battery::Still);
+        fs::write(&path, b"location = -23.5, -46.6, S\xe3o Paulo\nunplugged = full\n").unwrap();
+        assert_eq!(load(&path).battery, Battery::Full);
         assert!(load(&path).place().is_some());
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
         assert_eq!(load(&path), Settings::default());
