@@ -276,6 +276,8 @@ impl Renderer {
             // The cloud texture cannot be read while it is being drawn.
             c.PSSetShaderResources(0, Some(&[None, shapes]));
             self.pass(&canvas.clouds_target, half(canvas.size), &self.ps_clouds, scene);
+            // Direct3D silently refuses a texture that is still the target, so let go first.
+            c.OMSetRenderTargets(None, None);
             c.PSSetShaderResources(0, Some(&[Some(canvas.clouds_view.clone())]));
             self.pass(&canvas.target, canvas.size, &self.ps_compose, scene);
             if particles > 0 {
