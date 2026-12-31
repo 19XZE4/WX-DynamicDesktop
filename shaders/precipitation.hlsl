@@ -215,9 +215,8 @@ Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) 
     float slant = wx_slant();
     float land = ground * tall;
     // Every monitor has drops, flakes and bolts of its own.
-    // Never below 0, where fmod() would turn all of them into the same kind.
-    float place = round(left * 64.0);
-    float here_only = (place < 0.0 ? 37.0 - place : place) * 70.0;
+    // Never below 0, where fmod() turns negative.
+    float here_only = fmod(round(left * 64.0) + 640.0, 640.0) * 30.0;
     float area = aspect * tall / 1.78;
 
     uint bolt = thunder > 0.0 ? WX_BOLT : 0;
@@ -275,12 +274,13 @@ Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) 
         float vary = wx_hash(id + 0.5);
         float len = lerp(0.035, 0.080, vary);
         float4 trips = wx_trips(lerp(1.5, 2.0, wx_hash(id + 0.7)), tall + 0.12, wx_hash(id + 0.2));
-        float foot = min(land - (1.0 - trips.x) * (tall + 0.12) + len, land);
+        float to_go = (1.0 - trips.x) * (tall + 0.12);
+        float foot = min(land - to_go + len, land);
         float above = (0.5 - corner.y * 0.5) * len;
         float column = wx_hash(id * 1.31 + trips.y * 0.173) * (aspect + 0.4) - 0.2;
         at = float2(column + slant * (foot - above) + corner.x * max(lerp(0.0012, 0.0024, vary), 0.8 * pixel), foot - above);
         // They stop at the ground, so they fade in and out rather than cut off there.
-        float fade = smoothstep(0.0, 0.1, trips.x) * (1.0 - smoothstep(0.88, 0.94, trips.x));
+        float fade = smoothstep(0.0, 0.1, trips.x) * smoothstep(0.067, 0.134, to_go);
         p.tint = float4(wx_wet_tint(), fade * lerp(0.03, 0.085, wx_hash(id + 0.8)) * lerp(0.7, 1.0, day));
         p.kind = float4(0, 2, 0, 0);
     } else if (instance < bolt + drops + streaks + dots) {
