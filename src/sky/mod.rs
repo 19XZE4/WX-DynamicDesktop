@@ -119,7 +119,8 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
         sun_color: look.sun_color,
         sun_disc: look.disc * clear,
         moon_lit: moon_lit(sky.sun, sky.moon),
-        moon_disc: moon_up * clear * (1.0 - 0.62 * day),
+        // No moon by day, as in Apple's. It fades out between sunrise and morning.
+        moon_disc: moon_up * clear * (1.0 - 0.62 * day) * (1.0 - smooth(0.45, 0.80, day)),
         sun_glow: look.glow * clear,
         sun_low: look.low,
         moonlight,
@@ -290,6 +291,17 @@ mod tests {
                     assert!(share > 0.95, "{latitude} {start} {}: {share}", scenes::NAMES[scene]);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn no_moon_by_day() {
+        let mut sky = crate::astro::celestial(1782014400.0, Place { latitude: 40.0, longitude: -75.0 });
+        sky.moon = [0.3, 0.8, 0.52];
+        for scene in 0..scenes::COUNT {
+            sky.scenes = std::array::from_fn(|i| (i == scene) as u8 as f32);
+            let shown = paint(&sky, &Conditions::default(), 0.0).moon_disc > 0.0;
+            assert_eq!(shown, !(scenes::MORNING..=scenes::GOLDEN).contains(&scene), "{}", scenes::NAMES[scene]);
         }
     }
 
