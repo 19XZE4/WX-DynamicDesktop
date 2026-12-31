@@ -76,7 +76,7 @@ fn report(step: usize) -> Result<String> {
     for (name, scene_shown, conditions) in skies() {
         let mut celestial = astro::celestial(1_782_057_600.0, Place { latitude: 40.0, longitude: -75.0 });
         celestial.scenes = std::array::from_fn(|i| (i == scene_shown) as u8 as f32);
-        let wind = state::screen_wind(&conditions);
+        let wind = state::screen_wind(&conditions, celestial.morning_on_left);
         let start = Instant::now();
         let mut due = start;
         let mut meter = None;
