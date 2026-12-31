@@ -17,3 +17,10 @@ sky_late unix=1782079200
 sky_sunset unix=1782088100
 sky_dusk unix=1782089800
 sky_full_moon unix=1782705600
+partly_dusk sun=-3 cloud_low=0.45 cloud_high=0.3
+partly_night sun=-30 cloud_low=0.45
+fog_cloudy sun=20 fog=0.85 cloud_low=0.6
+streaks sun=35 cloud_mid=0.7 cloud_high=0.4
+rain_night sun=-30 cloud_low=1 cloud_mid=1 rain=0.6
+snow_night sun=-30 cloud_low=1 snow=0.8
+strike sun=20 cloud_low=1 rain=0.8 thunder=1 time=3.45
