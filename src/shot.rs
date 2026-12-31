@@ -3,7 +3,7 @@
 //!
 //! Keys: width, height, time, unix, lat, lon, sun (altitude in degrees, overrides the
 //! clock), scene (0 night to 8 dusk, shows only that one), left (where the picture starts in the
-//! row of sky, in heights, as if next to a 16:9 main monitor), and every field of `Conditions`.
+//! row of sky, in heights, as if next to a 16:9 main monitor), ground (0 to 1), and every field of `Conditions`.
 
 use crate::render::Renderer;
 use crate::span::View;
@@ -16,6 +16,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut place = Place { latitude: 40.0, longitude: -75.0 };
     let mut scene_only = None;
     let mut view = View::default();
+    let mut ground = 1.0f32;
     let mut c = Conditions::default();
     for option in options {
         let (key, value) = option.split_once('=').ok_or(format!("expected key=value: {option}"))?;
@@ -29,6 +30,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "lat" => place.latitude = v,
             "lon" => place.longitude = v,
             "sun" => sun = Some(f),
+            "ground" => ground = f,
             "scene" => scene_only = Some(v as usize),
             "left" => view = View { left: f, main: Some([16.0 / 9.0, 1.0]) },
             "cloud_low" => c.cloud_low = f,
@@ -54,7 +56,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         celestial.scenes = std::array::from_fn(|i| (i == only) as u8 as f32);
     }
     let wind = crate::state::screen_wind(&c);
-    let scene = Scene { time, celestial, weather: c, drift: [wind[0] * time, wind[1] * time], lightning: true, view };
+    let scene = Scene { time, celestial, weather: c, drift: [wind[0] * time, wind[1] * time], lightning: true, ground, view };
 
     let renderer = Renderer::new().map_err(|e| e.to_string())?;
     let bgra = renderer.image(width, height, &scene).map_err(|e| e.to_string())?;

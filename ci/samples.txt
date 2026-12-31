@@ -5,10 +5,10 @@ dusk sun=-5
 night sun=-40
 fair sun=45 cloud_low=0.4
 overcast sun=40 cloud_low=1 cloud_mid=1
-rain sun=30 cloud_low=1 rain=0.7
-snow sun=25 cloud_low=0.9 snow=0.7
+rain sun=30 cloud_low=1 rain=0.7 ground=0.955
+snow sun=25 cloud_low=0.9 snow=0.7 ground=0.955
 fog sun=20 fog=0.8
-storm sun=20 cloud_low=1 rain=0.9 thunder=1
+storm sun=20 cloud_low=1 rain=0.9 thunder=1 ground=0.955
 # Real moments at 40 north, 75 west.
 sky_dawn unix=1782032400
 sky_sunrise unix=1782034500
@@ -21,9 +21,9 @@ partly_dusk sun=-3 cloud_low=0.45 cloud_high=0.3
 partly_night sun=-30 cloud_low=0.45
 fog_cloudy sun=20 fog=0.85 cloud_low=0.6
 streaks sun=35 cloud_mid=0.7 cloud_high=0.4
-rain_night sun=-30 cloud_low=1 cloud_mid=1 rain=0.6
-snow_night sun=-30 cloud_low=1 snow=0.8
-strike sun=20 cloud_low=1 rain=0.8 thunder=1 time=3.45
+rain_night sun=-30 cloud_low=1 cloud_mid=1 rain=0.6 ground=0.955
+snow_night sun=-30 cloud_low=1 snow=0.8 ground=0.955
+strike sun=20 cloud_low=1 rain=0.8 thunder=1 time=3.0 ground=0.955
 # Every scene on its own, in the order of the day.
 scene_night scene=0
 scene_dawn scene=1
@@ -40,3 +40,6 @@ vertical_snow scene=4 cloud_low=1 snow=0.7 width=1080 height=1920
 ultrawide scene=4 cloud_low=0.4 width=3440 height=1440
 beside_left scene=3 cloud_low=0.4 left=-1.7777778
 beside_right scene=5 cloud_low=0.4 left=1.7777778
+drizzle sun=30 cloud_low=0.9 cloud_mid=0.8 rain=0.1 ground=0.955
+storm_night sun=-30 cloud_low=1 cloud_mid=1 rain=0.8 thunder=0.7 ground=0.955
+bolt_grows sun=-30 cloud_low=1 cloud_mid=1 rain=0.8 thunder=0.7 ground=0.955 time=13.55

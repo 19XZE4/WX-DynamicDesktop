@@ -50,7 +50,8 @@ struct Uniforms {
     drift: [f32; 2],
     wind: [f32; 2],
     lightning: f32,
-    unused: [f32; 2],
+    ground: f32,
+    unused: f32,
     left: f32,
 }
 
@@ -481,7 +482,8 @@ impl Renderer {
             drift: scene.drift,
             wind: crate::state::screen_wind(weather),
             lightning: scene.lightning as u32 as f32,
-            unused: [0.0; 2],
+            ground: scene.ground,
+            unused: 0.0,
             left: scene.view.left,
         };
         let c = &self.context;

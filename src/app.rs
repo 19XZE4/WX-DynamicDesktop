@@ -54,6 +54,8 @@ struct Attached {
 struct Screen {
     monitor: RECT,
     view: View,
+    /// `Scene::ground` on this monitor.
+    ground: f32,
     surface: Surface,
     next_frame: Instant,
 }
@@ -122,6 +124,10 @@ impl Wallpaper {
         }
         if now >= self.next_check {
             self.next_check = now + CHECK;
+            // The taskbar can move or start hiding itself without a word.
+            for screen in self.attached.iter_mut().flat_map(|a| &mut a.screens) {
+                screen.ground = pace::ground(screen.monitor);
+            }
             if !self.healthy() {
                 self.detach();
                 if let Err(error) = self.attach() {
@@ -194,6 +200,7 @@ impl Wallpaper {
                 drift: [0.0; 2],
                 lightning: false,
                 view: View::default(),
+                ground: 1.0,
             };
         }
         let unix = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
@@ -206,6 +213,7 @@ impl Wallpaper {
             drift: self.blend.drift,
             lightning: self.settings.lightning,
             view: View::default(),
+            ground: 1.0, // set for each monitor when it is drawn
         }
     }
 
@@ -235,8 +243,9 @@ impl Wallpaper {
                 let size = ((rect.right - rect.left) as u32, (rect.bottom - rect.top) as u32);
                 let surface = renderer.surface(hwnd, size)?;
                 // Draw before showing, so there is never an empty flash.
-                renderer.draw(&surface, &Scene { view, ..scene })?;
-                attached.screens.push(Screen { monitor: rect, view, surface, next_frame: Instant::now() });
+                let ground = pace::ground(rect);
+                renderer.draw(&surface, &Scene { ground, view, ..scene })?;
+                attached.screens.push(Screen { monitor: rect, view, ground, surface, next_frame: Instant::now() });
                 unsafe {
                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 }
@@ -277,7 +286,7 @@ impl Wallpaper {
                         Some(wait) => {
                             // A flash of lightning must not stay up in a held picture.
                             let lightning = scene.lightning && wait <= HELD;
-                            renderer.draw(&screen.surface, &Scene { lightning, view: screen.view, ..scene })?;
+                            renderer.draw(&screen.surface, &Scene { lightning, ground: screen.ground, view: screen.view, ..scene })?;
                             // Counted from when it was due, so small delays do not add up.
                             screen.next_frame = (screen.next_frame + wait).max(now);
                             self.frames += 1;
