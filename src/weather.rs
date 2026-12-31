@@ -1,9 +1,9 @@
-//! What the weather effects need from the processor. Owner: stage 3. Placeholder.
+//! What the weather effects need from the processor. Owner: stage 3.
 
 use crate::state::Conditions;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[allow(dead_code)] // until the real textures are in
+#[allow(dead_code)] // the renderer reads all three
 pub enum Format {
     Rgba8,
     /// A quarter of the memory. Bc7 needs feature level 11, which old graphics may lack.
@@ -22,19 +22,79 @@ pub struct Texture {
     pub data: Vec<Vec<u8>>,
 }
 
+/// Made by tools/cloudbake.
+const CLOUDS: &[u8] = include_bytes!("../assets/clouds.bin");
+
 /// Loaded once, when drawing starts.
 pub fn cloud_texture() -> Texture {
-    Texture {
-        format: Format::Rgba8,
-        width: 1,
-        height: 1,
-        slices: 1,
-        mips: 1,
-        data: vec![vec![255; 4]],
+    let bytes = miniz_oxide::inflate::decompress_to_vec(CLOUDS).expect("cloud texture");
+    let (head, mut rest) = bytes.split_at(16);
+    let number = |i: usize| u32::from_le_bytes(head[i * 4..][..4].try_into().unwrap());
+    let (width, height, slices, mips) = (number(0), number(1), number(2), number(3));
+    let mut data = Vec::with_capacity((slices * mips) as usize);
+    for level in 0..slices * mips {
+        let mip = level % mips;
+        let blocks = (width >> mip).div_ceil(4) * (height >> mip).div_ceil(4);
+        let (this, after) = rest.split_at(blocks as usize * 16);
+        data.push(this.to_vec());
+        rest = after;
     }
+    Texture { format: Format::Bc7, width, height, slices, mips, data }
+}
+
+/// The weather picker in the preview: a name, and what it looks like. The numbers are what
+/// the forecast gives in that weather.
+pub fn presets() -> Vec<(&'static str, Conditions)> {
+    let calm = Conditions { wind_speed: 3.0, wind_from: 270.0, ..Default::default() };
+    let sky = |low, mid, high| Conditions { cloud_low: low, cloud_mid: mid, cloud_high: high, ..calm };
+    vec![
+        ("Clear", calm),
+        ("Mostly clear", sky(0.0, 0.05, 0.6)),
+        ("Partly cloudy", sky(0.35, 0.1, 0.2)),
+        ("Mostly cloudy", sky(0.6, 0.4, 0.3)),
+        ("Cloudy", sky(1.0, 0.8, 0.5)),
+        ("Windy", Conditions { wind_speed: 14.0, ..sky(0.5, 0.6, 0.4) }),
+        ("Fog", Conditions { fog: 0.85, wind_speed: 1.0, ..sky(0.6, 0.0, 0.0) }),
+        ("Drizzle", Conditions { rain: 0.1, ..sky(0.9, 0.8, 0.5) }),
+        ("Rain", Conditions { rain: 0.5, ..sky(1.0, 0.9, 0.7) }),
+        ("Heavy rain", Conditions { rain: 0.95, wind_speed: 7.0, ..sky(1.0, 1.0, 1.0) }),
+        ("Thunderstorm", Conditions { rain: 0.8, thunder: 0.7, wind_speed: 8.0, ..sky(1.0, 1.0, 1.0) }),
+        ("Light snow", Conditions { snow: 0.3, ..sky(0.9, 0.8, 0.5) }),
+        ("Snow", Conditions { snow: 0.6, ..sky(1.0, 0.9, 0.7) }),
+        ("Heavy snow", Conditions { snow: 0.95, wind_speed: 7.0, ..sky(1.0, 1.0, 1.0) }),
+    ]
 }
 
 /// How many particles to draw at this size, each two triangles. 0 skips the pass.
-pub fn particles(_weather: &Conditions, _size: (u32, u32)) -> u32 {
-    0
+/// shaders/weather.hlsl splits them up the same way: bolt, then rain, then snow.
+pub fn particles(weather: &Conditions, size: (u32, u32)) -> u32 {
+    let aspect = size.0 as f32 / size.1.max(1) as f32;
+    let share = |most: f32, amount: f32| {
+        (most * amount.max(0.0).powf(0.7) * aspect / 1.78).ceil() as u32
+    };
+    let bolt = if weather.thunder > 0.0 { 112 } else { 0 };
+    bolt + share(460.0, weather.rain) + share(900.0, weather.snow)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_cloud_texture_unpacks() {
+        let t = cloud_texture();
+        assert_eq!((t.width, t.height, t.slices), (2048, 1024, 4));
+        assert_eq!(t.data.len(), (t.slices * t.mips) as usize);
+        assert_eq!(t.data[0].len(), 2048 * 1024);
+    }
+
+    #[test]
+    fn particles_follow_the_weather() {
+        let size = (1920, 1080);
+        assert_eq!(particles(&Conditions::default(), size), 0);
+        let trace = Conditions { rain: 0.05, ..Default::default() };
+        let heavy = Conditions { rain: 1.0, ..Default::default() };
+        assert!(particles(&trace, size) > 30);
+        assert!(particles(&heavy, size) > 5 * particles(&trace, size));
+    }
 }
