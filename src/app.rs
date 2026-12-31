@@ -497,7 +497,17 @@ pub fn run(args: &[String]) {
         return;
     }
     log::init(log::MAIN);
+    if guard::given_up() {
+        log::write("staying closed until the next start, because starting again did not help");
+        guard::leaving();
+        // The last picture may still be on the desktop.
+        if let Ok(layer) = Layer::find() {
+            layer.repaint();
+        }
+        guard::end();
+    }
     guard::start();
+    guard::before_trying_again();
     if guard::avoid_graphics_card() {
         log::write("started again without the graphics card");
     }
