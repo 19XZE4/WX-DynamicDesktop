@@ -4,12 +4,12 @@
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use windows::core::{w, Error, Owned, Result};
+use windows::core::{w, Error, Owned, Result, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
-    CreateMutexW, CreateWaitableTimerExW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-    INFINITE, TIMER_ALL_ACCESS,
+    CreateMutexW, CreateWaitableTimerExW, SetWaitableTimer, WaitForSingleObject,
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE, TIMER_ALL_ACCESS,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -20,7 +20,7 @@ use crate::{guard, log};
 use crate::quality::{self, Governor};
 use crate::recovery::{self, Recovery};
 use crate::render::{Renderer, Surface};
-use crate::settings::{Monitors, Settings};
+use crate::settings::{self, Monitors, Settings};
 use crate::span::{self, Edges, View};
 use crate::state::{Blend, Conditions, Place, Scene};
 use crate::tray::{self, Command, Tray};
@@ -49,6 +49,10 @@ const PROVEN: Duration = Duration::from_secs(60);
 /// When a frame was not taken, the next try.
 const BUSY: Duration = Duration::from_millis(8);
 const MENU_TIMER: usize = 1;
+/// To the control window, from a second copy.
+const OPENED_AGAIN: u32 = WM_APP + 2;
+/// Set on the control window once it answers no more, which can be seconds before the end.
+const CLOSING: PCWSTR = w!("WXClosing");
 /// From shellapi.h.
 const NIN_KEYSELECT: u32 = WM_USER + 1;
 
@@ -222,6 +226,12 @@ impl Wallpaper {
                         self.last_error = error;
                     }
                 }
+            }
+        }
+        if checking {
+            settings::catch_up();
+            if Settings::load() != self.settings {
+                RELOAD.set(true);
             }
         }
         // Asked afresh, because the setting also turns itself off.
@@ -615,28 +625,36 @@ fn tick() -> Duration {
     WALLPAPER.with(|w| w.try_borrow_mut().map_or(IDLE, |mut w| w.tick()))
 }
 
-/// A second copy would fight the first over the desktop. The one that gets this may run.
-fn only_copy() -> Option<Owned<HANDLE>> {
+/// A second copy would fight the first over the desktop. Opening the app again shows the
+/// menu of the one that runs, or waits for one that is just closing. `takes_over`: that one has
+/// crashed or hangs, and will be gone in a moment.
+fn only_copy(takes_over: bool) -> Option<Owned<HANDLE>> {
     unsafe {
         // An error means that it is there but out of reach: the first was run as administrator.
-        let mutex = CreateMutexW(None, true, w!("Local\\WX-DynamicDesktop"));
-        let taken = GetLastError() == ERROR_ALREADY_EXISTS;
-        mutex.ok().map(|m| Owned::new(m)).filter(|_| !taken)
+        let made = CreateMutexW(None, true, w!("Local\\WX-DynamicDesktop"));
+        let first = GetLastError() != ERROR_ALREADY_EXISTS;
+        let mutex = made.ok().map(|m| Owned::new(m));
+        if first && mutex.is_some() {
+            return mutex;
+        }
+        let running = FindWindowW(w!("WXDynamicDesktop"), None).ok();
+        if let Some(running) = running.filter(|&r| !takes_over && GetPropW(r, CLOSING).is_invalid()) {
+            let mut process = 0;
+            GetWindowThreadProcessId(running, Some(&mut process));
+            // Otherwise its menu would not close when you click elsewhere.
+            let _ = AllowSetForegroundWindow(process);
+            let _ = PostMessageW(Some(running), OPENED_AGAIN, WPARAM(0), LPARAM(0));
+            return None;
+        }
+        let mutex = mutex?;
+        let free = WaitForSingleObject(*mutex, 20_000);
+        (free == WAIT_OBJECT_0 || free == WAIT_ABANDONED).then_some(mutex)
     }
 }
 
 pub fn run(args: &[String]) {
-    // The copy that failed takes a moment to be gone.
-    let tries = if guard::takes_over(args) { 100 } else { 1 };
-    let only = (0..tries).find_map(|i| {
-        if i > 0 {
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        only_copy()
-    });
-    if only.is_none() {
-        return;
-    }
+    // Held until the app ends. None: another copy is running.
+    let Some(_only) = only_copy(guard::takes_over(args)) else { return };
     log::init(log::MAIN);
     guard::start();
     if guard::avoid_graphics_card() {
@@ -693,8 +711,9 @@ fn start() -> Result<()> {
             Some(instance),
             None,
         )?;
-        // Explorer may not send these to an app that was run as administrator, unless allowed.
-        for message in [TASKBAR_CREATED.get(), tray::MESSAGE] {
+        // Run as administrator, it would not hear these from ordinary programs: that Explorer
+        // has restarted, that the installer wants it closed, and that it was opened again.
+        for message in [TASKBAR_CREATED.get(), tray::MESSAGE, WM_CLOSE, OPENED_AGAIN] {
             let _ = ChangeWindowMessageFilterEx(control, message, MSGFLT_ALLOW, None);
         }
         let tray = Tray::new(control)?;
@@ -705,6 +724,7 @@ fn start() -> Result<()> {
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT {
+                    let _ = SetPropW(control, CLOSING, Some(HANDLE(control.0)));
                     return Ok(());
                 }
                 let _ = TranslateMessage(&msg);
@@ -740,25 +760,37 @@ impl Alarm {
     }
 }
 
+unsafe fn open_menu(control: HWND) {
+    if MENU_OPEN.replace(true) {
+        // What the last choice opened may be lost behind other windows.
+        tray::bring_back(control);
+        return;
+    }
+    // The open menu runs its own message loop; the timer keeps the sky moving.
+    SetTimer(Some(control), MENU_TIMER, 33, None);
+    let chosen = tray::menu(control);
+    let _ = KillTimer(Some(control), MENU_TIMER);
+    MENU_OPEN.set(false);
+    match chosen {
+        Command::Quit => PostQuitMessage(0),
+        Command::SettingsChanged => RELOAD.set(true),
+        Command::None => {}
+    }
+}
+
 unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     pace::on_message(hwnd, msg, wp, lp);
     match msg {
         tray::MESSAGE => {
             let event = lp.0 as u32 & 0xFFFF;
             // Enter or Space on the icon, which can be reported twice.
-            let key = event == NIN_KEYSELECT;
-            if (event == WM_CONTEXTMENU || event == WM_LBUTTONUP || key) && !MENU_OPEN.replace(true) {
-                // The open menu runs its own message loop; the timer keeps the sky moving.
-                SetTimer(Some(hwnd), MENU_TIMER, 33, None);
-                let chosen = tray::menu(hwnd);
-                let _ = KillTimer(Some(hwnd), MENU_TIMER);
-                MENU_OPEN.set(false);
-                match chosen {
-                    Command::Quit => PostQuitMessage(0),
-                    Command::SettingsChanged => RELOAD.set(true),
-                    Command::None => {}
-                }
+            if matches!(event, WM_CONTEXTMENU | WM_LBUTTONUP | NIN_KEYSELECT) {
+                open_menu(hwnd);
             }
+        }
+        OPENED_AGAIN => {
+            log::write("opened again");
+            open_menu(hwnd);
         }
         WM_TIMER => {
             tick();
