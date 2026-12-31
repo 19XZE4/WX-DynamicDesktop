@@ -18,28 +18,44 @@ pub struct Texture {
     pub height: u32,
     pub slices: u32,
     pub mips: u32,
-    /// Slice 0 from its largest mip to its smallest, then slice 1, and so on.
-    pub data: Vec<Vec<u8>>,
+    pub data: Vec<u8>,
+    /// Where each level is in `data`: slice 0 from its largest mip to its smallest, then
+    /// slice 1, and so on.
+    pub levels: Vec<std::ops::Range<usize>>,
 }
 
 /// Made by tools/cloudbake.
 const CLOUDS: &[u8] = include_bytes!("../assets/clouds.bin");
 
-/// Loaded once, when drawing starts.
+/// Takes a moment, so the wallpaper calls this away from its loop.
 pub fn cloud_texture() -> Texture {
-    let bytes = miniz_oxide::inflate::decompress_to_vec(CLOUDS).expect("cloud texture");
-    let (head, mut rest) = bytes.split_at(16);
-    let number = |i: usize| u32::from_le_bytes(head[i * 4..][..4].try_into().unwrap());
+    const HEAD: usize = 16;
+    let data = miniz_oxide::inflate::decompress_to_vec(CLOUDS).expect("cloud texture");
+    let number = |i: usize| u32::from_le_bytes(data[i * 4..][..4].try_into().unwrap());
     let (width, height, slices, mips) = (number(0), number(1), number(2), number(3));
-    let mut data = Vec::with_capacity((slices * mips) as usize);
+    let mut levels = Vec::with_capacity((slices * mips) as usize);
+    let mut from = HEAD;
     for level in 0..slices * mips {
         let mip = level % mips;
         let blocks = (width >> mip).div_ceil(4) * (height >> mip).div_ceil(4);
-        let (this, after) = rest.split_at(blocks as usize * 16);
-        data.push(this.to_vec());
-        rest = after;
+        let to = from + blocks as usize * 16;
+        levels.push(from..to);
+        from = to;
     }
-    Texture { format: Format::Bc7, width, height, slices, mips, data }
+    Texture { format: Format::Bc7, width, height, slices, mips, data, levels }
+}
+
+/// Whether clouds() in shaders/weather.hlsl would draw anything at all. When not, the
+/// wallpaper skips it. Keep these limits at or below the ones in the shader.
+pub fn clouds_showing(w: &Conditions) -> bool {
+    [w.cloud_low, w.cloud_mid, w.cloud_high, w.fog].iter().any(|&amount| amount > 0.004)
+        || w.rain.max(0.7 * w.snow) > 0.02
+        || flashing(w)
+}
+
+/// Whether lightning may light the clouds up, which has to be drawn on every frame.
+pub fn flashing(w: &Conditions) -> bool {
+    w.thunder >= 0.01
 }
 
 /// The weather picker in the preview: a name, and what it looks like. The numbers are what
@@ -83,9 +99,16 @@ mod tests {
     #[test]
     fn the_cloud_texture_unpacks() {
         let t = cloud_texture();
-        assert_eq!((t.width, t.height, t.slices), (2048, 1024, 4));
-        assert_eq!(t.data.len(), (t.slices * t.mips) as usize);
-        assert_eq!(t.data[0].len(), 2048 * 1024);
+        assert_eq!(t.levels.len(), (t.slices * t.mips) as usize);
+        assert_eq!(t.levels[0].len() as u32, t.width * t.height);
+        assert_eq!(t.levels.last().unwrap().end, t.data.len());
+    }
+
+    #[test]
+    fn only_a_clear_sky_skips_the_clouds() {
+        for (name, weather) in presets() {
+            assert_eq!(clouds_showing(&weather), name != "Clear", "{name}");
+        }
     }
 
     #[test]
