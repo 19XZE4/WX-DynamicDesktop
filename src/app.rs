@@ -31,6 +31,13 @@ const IDLE: Duration = Duration::from_secs(1);
 /// Longer than the wait between two frames of a moving sky.
 const TOGETHER: Duration = Duration::from_millis(100);
 const CHECK: Duration = Duration::from_secs(2);
+/// Docking and undocking change the displays several times in a row. Wait until this long after
+/// the last change, but never longer than the second.
+const SETTLE: Duration = Duration::from_millis(400);
+const SETTLE_MOST: Duration = Duration::from_secs(2);
+/// How long the old windows stay under new ones, which take a moment to appear.
+const OVERLAP: Duration = Duration::from_millis(250);
+const MISSING: Duration = Duration::from_secs(15);
 /// Frames further apart than this are a held picture, not movement.
 const HELD: Duration = Duration::from_secs(2);
 /// Drawing that fails this often in a row goes on without the graphics card.
@@ -48,7 +55,8 @@ thread_local! {
     static WALLPAPER: RefCell<Wallpaper> = RefCell::new(Wallpaper::new());
     static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
     // Plain cells, because the window procedure can run in the middle of a tick.
-    static REBUILD: Cell<bool> = const { Cell::new(false) };
+    /// When the displays began to change, and when they last did.
+    static CHANGING: Cell<Option<(Instant, Instant)>> = const { Cell::new(None) };
     static CHECK_NOW: Cell<bool> = const { Cell::new(false) };
     static RELOAD: Cell<bool> = const { Cell::new(false) };
     static MENU_OPEN: Cell<bool> = const { Cell::new(false) };
@@ -57,11 +65,25 @@ thread_local! {
 
 struct Attached {
     layer: Layer,
+    /// All there were, also any that could not be drawn on.
+    monitors: Vec<RECT>,
     windows: Vec<HWND>,
     screens: Vec<Screen>,
 }
 
+impl Drop for Attached {
+    fn drop(&mut self) {
+        self.screens.clear();
+        for hwnd in self.windows.drain(..) {
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+        }
+    }
+}
+
 struct Screen {
+    window: HWND,
     monitor: RECT,
     view: View,
     /// `Scene::ground` on this monitor.
@@ -79,6 +101,11 @@ struct Wallpaper {
     shown: Conditions,
     renderer: Option<Renderer>,
     attached: Option<Attached>,
+    /// The windows before these, until the new ones have appeared.
+    leaving: Option<(Attached, Instant)>,
+    /// When to try again to draw on a monitor that failed while others worked.
+    try_missing: Instant,
+    was_away: bool,
     /// Animation seconds. Only runs while something is drawn, so nothing jumps after a pause.
     time: f32,
     last_scene: Instant,
@@ -114,6 +141,9 @@ impl Wallpaper {
             shown: Conditions::default(),
             renderer: None,
             attached: None,
+            leaving: None,
+            try_missing: now,
+            was_away: false,
             time: 0.0,
             last_scene: now,
             frames: 0,
@@ -144,11 +174,22 @@ impl Wallpaper {
             // Shown at once, by the frame that a change of settings asks for.
             self.arrange();
         }
-        let rebuild = REBUILD.take();
-        if rebuild {
-            self.detach();
+        if self.leaving.as_ref().is_some_and(|(_, until)| now >= *until) {
+            self.leaving = None;
         }
-        if CHECK_NOW.take() || rebuild {
+        // Back from the lock screen, sleep or Remote Desktop: do not wait for the next check.
+        let away = pace::away();
+        let back = std::mem::replace(&mut self.was_away, away) && !away;
+        let mut rebuild = false;
+        if let Some((first, last)) = CHANGING.get() {
+            rebuild = now >= last + SETTLE || now >= first + SETTLE_MOST;
+            if rebuild {
+                CHANGING.set(None);
+            }
+        }
+        if CHECK_NOW.take() || rebuild || back {
+            self.next_try = now;
+            self.try_missing = now;
             self.next_check = now;
         }
         let checking = now >= self.next_check;
@@ -156,11 +197,12 @@ impl Wallpaper {
             self.next_check = now + CHECK;
             // The taskbar can move or start hiding itself without a word.
             self.arrange();
-            if !self.healthy() {
-                self.detach();
+            if rebuild || !self.healthy() {
                 if now < self.next_try {
                     // The person's own wallpaper shows meanwhile.
+                    self.detach();
                 } else if let Err(error) = self.attach() {
+                    self.detach();
                     if error != self.last_error {
                         log::write(&format!("not attached, will keep trying: {error}"));
                         self.last_error = error;
@@ -192,7 +234,10 @@ impl Wallpaper {
             ));
         }
         match self.draw() {
-            Ok(wait) => wait,
+            Ok(wait) => match CHANGING.get() {
+                Some(_) => wait.min(SETTLE / 4),
+                None => wait,
+            },
             Err(error) => {
                 log::write(&format!("drawing failed, starting over: {error}"));
                 self.detach();
@@ -248,16 +293,20 @@ impl Wallpaper {
             log::write("graphics changed");
             return false;
         }
-        if !attached.screens.iter().map(|s| s.monitor).eq(desktop::monitors()) {
+        if attached.monitors != desktop::monitors() {
             log::write("windows no longer fit the monitors");
+            return false;
+        }
+        if attached.screens.len() < attached.monitors.len() && Instant::now() >= self.try_missing {
+            log::write("trying the missing monitor again");
             return false;
         }
         // Explorer can move its own window, and ours with it, after the displays change.
         let mut misplaced = false;
-        for (&window, screen) in attached.windows.iter().zip(&attached.screens) {
-            if desktop::place_of(window) != Some(screen.monitor) {
+        for screen in &attached.screens {
+            if desktop::place_of(screen.window) != Some(screen.monitor) {
                 misplaced = true;
-                attached.layer.move_back(window, screen.monitor);
+                attached.layer.move_back(screen.window, screen.monitor);
             }
         }
         if misplaced && !self.misplaced {
@@ -322,6 +371,8 @@ impl Wallpaper {
         }
     }
 
+    /// Makes windows for the monitors there are now. Any old ones are left under them for a
+    /// moment, so that the plain wallpaper never shows in between.
     fn attach(&mut self) -> std::result::Result<(), String> {
         let layer = Layer::find()?;
         // After a driver update this may be the software stand-in, or a device that is gone.
@@ -349,38 +400,50 @@ impl Wallpaper {
         let scene = self.scene(0.0);
         let renderer = self.renderer.as_ref().unwrap();
 
-        // Stored first, so that a failure halfway still cleans up what was made.
-        let attached =
-            self.attached.insert(Attached { layer, windows: Vec::new(), screens: Vec::new() });
-        let result = (|| -> Result<()> {
-            let monitors = desktop::monitors();
-            let places = layout(&monitors, self.settings.monitors);
-            for (rect, (view, ground)) in monitors.into_iter().zip(places) {
-                let hwnd = layer.create_window(rect)?;
-                attached.windows.push(hwnd);
-                let size = ((rect.right - rect.left) as u32, (rect.bottom - rect.top) as u32);
-                let surface = renderer.surface(hwnd, size)?;
+        let monitors = desktop::monitors();
+        let mut attached =
+            Attached { layer, monitors: monitors.clone(), windows: Vec::new(), screens: Vec::new() };
+        let places = layout(&monitors, self.settings.monitors);
+        let mut failure = None;
+        for (rect, (view, ground)) in monitors.into_iter().zip(places) {
+            let size = ((rect.right - rect.left) as u32, (rect.bottom - rect.top) as u32);
+            let what = format!("monitor {}x{} at {},{}", size.0, size.1, rect.left, rect.top);
+            let mut open = || -> Result<Screen> {
+                let window = layer.create_window(rect)?;
+                attached.windows.push(window);
+                let surface = renderer.surface(window, size)?;
                 // Draw before showing, so there is never an empty flash.
                 renderer.draw(&surface, &Scene { ground, view, ..scene })?;
-                attached.screens.push(Screen { monitor: rect, view, ground, surface, next_frame: Instant::now() });
                 unsafe {
-                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                    let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
                 }
-                log::write(&format!(
-                    "monitor {}x{} at {},{}",
-                    size.0, size.1, rect.left, rect.top
-                ));
+                Ok(Screen { window, monitor: rect, view, ground, surface, next_frame: Instant::now() })
+            };
+            match open() {
+                Ok(screen) => {
+                    log::write(&what);
+                    attached.screens.push(screen);
+                }
+                // The others can do without it.
+                Err(error) => {
+                    log::write(&format!("no window or surface on {what}: {error}"));
+                    failure = Some(error);
+                }
             }
-            Ok(())
-        })();
-        if let Err(error) = result {
-            self.detach();
-            // Explorer may just have gone. Otherwise the device itself may be lost, so the next
-            // try starts with a new one.
-            if layer.is_there() {
-                self.graphics_failed();
+        }
+        if let Some(error) = failure {
+            if attached.screens.is_empty() {
+                // Explorer may just have gone. Otherwise the device itself may be lost, so the
+                // next try starts with a new one.
+                if layer.is_there() {
+                    self.graphics_failed();
+                }
+                return Err(format!("window or surface: {error}"));
             }
-            return Err(format!("window or surface: {error}"));
+            self.try_missing = Instant::now() + MISSING;
+        }
+        if let Some(old) = self.attached.replace(attached) {
+            self.leaving = Some((old, Instant::now() + OVERLAP));
         }
         log::write(&format!("attached: {layer:?}"));
         self.last_error.clear();
@@ -405,7 +468,7 @@ impl Wallpaper {
             }
         }
         let due = |s: &Screen| s.next_frame <= now;
-        let Some(attached) = &self.attached else { return Ok(IDLE) };
+        let (Some(attached), Some(_)) = (&self.attached, &self.renderer) else { return Ok(IDLE) };
         if attached.screens.iter().any(due) {
             // In one sky the monitors move together, or things would jump between them.
             let soon = if self.settings.monitors == Monitors::Span { now + TOGETHER } else { now };
@@ -441,14 +504,11 @@ impl Wallpaper {
     }
 
     fn detach(&mut self) {
+        self.leaving = None;
         if let Some(attached) = self.attached.take() {
-            drop(attached.screens);
-            for hwnd in attached.windows {
-                unsafe {
-                    let _ = DestroyWindow(hwnd);
-                }
-            }
-            attached.layer.repaint();
+            let layer = attached.layer;
+            drop(attached);
+            layer.repaint();
         }
     }
 }
@@ -622,8 +682,12 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             tick();
         }
         WM_DISPLAYCHANGE => {
-            log::write("displays changed");
-            REBUILD.set(true);
+            let now = Instant::now();
+            let began = CHANGING.get().map(|(first, _)| first);
+            if began.is_none() {
+                log::write("displays changed");
+            }
+            CHANGING.set(Some((began.unwrap_or(now), now)));
         }
         WM_CLOSE => {
             // An open menu would hold on until it is dismissed.

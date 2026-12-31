@@ -25,6 +25,9 @@ pub struct Part {
     pub units: [f32; 2],
 }
 
+/// Direct3D draws no picture larger than this many pixels either way, not even a part of it.
+const LARGEST: i32 = 32767;
+
 const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
 impl View {
@@ -67,12 +70,16 @@ fn around(monitors: &[Edges]) -> Edges {
     })
 }
 
-/// One sky over all monitors: the view of each, in the order given.
+/// One sky over all monitors: the view of each, in the order given. Whole skies if they are
+/// too far apart for one picture.
 pub fn across(monitors: &[Edges]) -> Vec<View> {
     if monitors.len() < 2 {
         return vec![View::default(); monitors.len()];
     }
     let all = around(monitors);
+    if size(&all).iter().any(|&n| n > LARGEST) {
+        return each(monitors);
+    }
     let [w, h] = size(&all).map(|n| n as f32);
     let place = |m: &Edges| {
         let [mw, mh] = size(m).map(|n| n as f32);
@@ -159,6 +166,13 @@ mod tests {
             // Far less than a pixel.
             assert!((a[0] + a[2] - b[0]).abs() < 1e-6, "{place:?}");
         }
+    }
+
+    #[test]
+    fn a_row_too_wide_for_direct3d_gets_whole_skies() {
+        let row: Vec<Edges> = (0..5).map(|i| [i * 7680, 0, (i + 1) * 7680, 4320]).collect();
+        assert_eq!(across(&row), each(&row));
+        assert!(across(&row[..4]).iter().all(|v| v.part.is_some()));
     }
 
     #[test]
