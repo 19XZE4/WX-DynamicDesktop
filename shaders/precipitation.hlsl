@@ -210,6 +210,11 @@ float3 wx_wet_tint() {
     return lerp(sky_gradient(0.6), float3(0.90, 0.94, 1.0), 0.60 + 0.22 * day);
 }
 
+// How clearly drops show by day. The dark of a heavy shower takes the light off them.
+float wx_day_rain() {
+    return lerp(0.80, 0.20, smoothstep(0.55, 0.92, rain));
+}
+
 struct Flake {
     float radius, blur, light, speed;
 };
@@ -312,7 +317,7 @@ Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) 
         float thin = min(d.half_width / (0.7 * pixel), 1.0);
         d.half_width /= thin;
         at = float2(d.column + slant * (foot - above), foot - above) + float2(corner.x * d.half_width, 0);
-        p.tint = float4(wx_wet_tint(), thin * d.light * lerp(0.52, 1.0, day));
+        p.tint = float4(wx_wet_tint(), thin * d.light * lerp(0.52, wx_day_rain(), day));
         p.kind = float4(0, 0, 0, 0);
     } else if (instance < bolt + drops + far) {
         uint id = instance - bolt - drops + 100000;
@@ -326,8 +331,8 @@ Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) 
         at = float2(column + slant * (foot - above) + corner.x * wide, foot - above);
         // In a drizzle they are all there is, and clearer.
         float random = wx_random(id, 0, 8);
-        float light = lerp(0.08, 0.20, random * random) * lerp(2.5, 1.0, smoothstep(0.10, 0.45, raining));
-        p.tint = float4(wx_wet_tint(), light * half_width / wide * lerp(0.36, 1.0, day));
+        float light = lerp(0.08, 0.20, random * random) * lerp(2.1, 1.0, smoothstep(0.10, 0.45, raining));
+        p.tint = float4(wx_wet_tint(), light * half_width / wide * lerp(0.36, wx_day_rain(), day));
         p.kind = float4(0, 1, 0, 0);
     } else if (instance < bolt + drops + far + dots) {
         // A drop that has landed throws up a few dots, which hop and are gone.
@@ -341,7 +346,7 @@ Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) 
         at += float2((wx_random(which, d.trips.y, 38) - 0.5) * 0.13 + slant * 0.1, -up + 0.62 * age) * age;
         at.y = min(at.y, land - 0.6 * radius);
         at += corner * radius;
-        p.tint = float4(wx_wet_tint(), (1.0 - age / life) * d.light * lerp(0.8, 1.3, day));
+        p.tint = float4(wx_wet_tint(), (1.0 - age / life) * d.light * lerp(0.8, 1.3 * wx_day_rain(), day));
         p.kind = float4(1, 1, 1, 0.5);
     } else if (instance < bolt + drops + far + dots + pellets) {
         // Sleet: thin white streaks, most of them barely there.
