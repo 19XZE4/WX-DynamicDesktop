@@ -26,8 +26,6 @@ mod pace;
 mod preview;
 #[cfg(windows)]
 mod render;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod sky;
 #[cfg(windows)]
 mod shot;
 #[cfg(windows)]
