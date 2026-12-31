@@ -11,6 +11,7 @@ that `desktop.rs` placed behind the icons.
 | Clouds, rain, snow, fog, storms | `weather.rs` `shaders/weather.hlsl` `assets/` | Stage 3 |
 | Forecast and location | `live/` | Stage 4 |
 | Tray, settings, pause rules | `tray.rs` `city.rs` `theme.rs` `settings.rs` `startup.rs` `pace.rs` `rules.rs` | Stage 5 |
+| Installer, app icon | `installer/` `build.rs` | Stage 6 |
 
 Keep to your own files. If you need a new field in `state.rs`, a new shader input or another
 drawing pass, ask stage 1. A part may become a folder (`live/mod.rs`) if it needs more files.
@@ -30,6 +31,12 @@ Rules every part relies on:
 To draw one frame to a file: `wx-dynamicdesktop.exe --render out.bmp sun=-3 cloud_low=0.6`.
 `src/shot.rs` lists the keys.
 To draw every line of `ci/samples.txt` to pictures with Wine: `ci/wine-samples.sh [folder]`.
+
+`installer/build.sh [folder]` builds the app and its installer, and zips the installer.
+`installer/wine-test.sh` then installs, upgrades and uninstalls it with Wine. The installer
+closes the app through its window classes (`WXDynamicDesktop`, `WXPreview`), knows the startup
+entry of `startup.rs`, and the uninstaller deletes `%LOCALAPPDATA%\WX-DynamicDesktop`: tell
+stage 6 if any of those change.
 
 There are no automatic GitHub test runs: Nick does not want to pay for them, so do not add a
 workflow. Before pushing, run `cargo test` and the Windows build above. `ci/` holds the
