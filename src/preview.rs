@@ -90,6 +90,7 @@ impl Preview {
         let value = unsafe { SendMessageW(slider, TBM_GETPOS, None, None) }.0;
         if slider == self.time {
             self.minutes = value as f64;
+            self.set_playing(false);
         } else if slider == self.date {
             self.day = value as i32;
         }
