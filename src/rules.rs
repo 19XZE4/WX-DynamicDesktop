@@ -20,7 +20,7 @@ pub fn wanted(scene: &Scene) -> Duration {
     let windy = w.wind_speed > 10.0 && w.cloud_low < 0.95 && any(&[w.cloud_low, w.cloud_mid, w.cloud_high]);
     // Falling drops need every frame down to the very last one. Banks of fog pass faster than
     // clouds, and cost little in their small texture.
-    let weather = if w.rain > 0.0 || w.snow > 0.0 || w.thunder > 0.0 || windy || foggy {
+    let weather = if w.rain > 0.0 || w.snow > 0.0 || w.hail > 0.0 || w.thunder > 0.0 || windy || foggy {
         Duration::from_micros(33_333)
     // A closed sky has soft shapes only, and the sun and stars are behind it.
     } else if w.cloud_low > 0.95 && w.wind_speed < 5.0 {
