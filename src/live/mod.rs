@@ -22,7 +22,7 @@ use serde_json::Value;
 use crate::settings::Settings;
 use crate::state::{Conditions, Place};
 use forecast::Forecast;
-use known::{Job, Known, NoPlace, Outcome};
+use known::{Fresh, Job, Known, NoPlace, Outcome, Trouble};
 use location::Found;
 #[cfg_attr(not(windows), allow(unused_imports))]
 pub use search::{search, City};
@@ -45,6 +45,9 @@ pub enum Problem {
 /// The service the app is using now: what `status` and `refresh` talk about, and the only
 /// one allowed to save.
 static CURRENT: Mutex<Option<Live>> = Mutex::new(None);
+/// Held while writing to the disk, which can be slow. Only fetches ever wait for it, never
+/// the drawing or the menu.
+static SAVING: Mutex<()> = Mutex::new(());
 
 /// How the live weather is doing, for the tray menu.
 pub fn status() -> Status {
@@ -79,14 +82,10 @@ impl Live {
 
     fn start_in(folder: &Path, city: Option<Place>) -> Live {
         let file = folder.join("weather.json");
-        // Held while reading, so an earlier service can't be halfway through saving.
-        let mut current = lock(&CURRENT);
-        let saved = std::fs::read_to_string(&file)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok());
+        let saved = read(&file);
         let known = Known::new(city, location::guess(), saved.as_ref());
         let live = Live { known: Arc::new(Mutex::new(known)), file };
-        *current = Some(live.clone());
+        *lock(&CURRENT) = Some(live.clone());
         live
     }
 
@@ -97,37 +96,56 @@ impl Live {
 
     /// The forecast for this moment, already interpolated between hours.
     pub fn conditions(&self, unix: f64) -> Conditions {
-        let (conditions, job) = {
+        let (conditions, job, id) = {
             let mut known = lock(&self.known);
-            (known.conditions(unix), known.due(clock()))
+            (known.conditions(unix), known.due(clock()), known.fetch())
         };
         if let Some(job) = job {
             let live = self.clone();
             let thread = std::thread::Builder::new().name("weather".into());
-            if let Err(error) = thread.spawn(move || live.finish(fetch(&job, &live.file))) {
+            if let Err(error) = thread.spawn(move || live.finish(id, fetch(&job, &live.file))) {
                 note(&format!("could not start a fetch: {error}"));
-                let place = Err(NoPlace::Unknown);
-                self.finish(Outcome { place, located: false, forecast: None });
+                let forecast = Err(Trouble::NoAnswer);
+                let nothing = Outcome { place: Err(NoPlace::Unknown), located: false, forecast };
+                lock(&self.known).finish(nothing, clock());
             }
         }
         conditions
     }
 
-    fn finish(&self, outcome: Outcome) {
-        let current = lock(&CURRENT);
-        if !current.as_ref().is_some_and(|live| Arc::ptr_eq(&live.known, &self.known)) {
+    /// Whether this is still the service in use, and not one from before a change of city.
+    fn is_current(&self) -> bool {
+        lock(&CURRENT).as_ref().is_some_and(|live| Arc::ptr_eq(&live.known, &self.known))
+    }
+
+    /// Runs on the fetch's own thread, because it writes to the disk.
+    fn finish(&self, id: u64, outcome: Outcome) {
+        let saving = lock(&SAVING);
+        if !self.is_current() {
             return;
         }
-        if matches!(outcome.place, Err(NoPlace::Denied)) {
+        let denied = matches!(outcome.place, Err(NoPlace::Denied));
+        let guess = outcome.place.is_err().then(location::guess);
+        let saved = {
+            let mut known = lock(&self.known);
+            if !known.expects(id) {
+                return;
+            }
+            if let Some(guess) = guess {
+                known.guess_again(guess);
+            }
+            known.finish(outcome, clock())
+        };
+        if denied {
             // It holds where the PC was, and the next start would go by it.
             let _ = std::fs::remove_file(&self.file);
         }
-        let saved = lock(&self.known).finish(outcome, clock());
         if let Some(saved) = saved {
             if let Err(error) = save(&self.file, &saved.to_string()) {
                 note(&format!("forecast not saved: {error}"));
             }
         }
+        drop(saving);
     }
 }
 
@@ -152,16 +170,29 @@ fn air_quality(answer: Receiver<Result<Value, String>>, wait: Duration, file: &P
         Err(_) => "no answer in time".into(),
     };
     note(&format!("no air quality: {why}"));
-    let mut saved: Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
+    let mut saved: Value = read(file)?;
     let there = Place { latitude: saved["latitude"].as_f64()?, longitude: saved["longitude"].as_f64()? };
     let air = saved["forecast"]["air"].take();
     (known::nearby(there, *place) && air.is_object()).then_some(air)
 }
 
+/// The saved forecast, unless it is missing or damaged. A few tens of kilobytes normally.
+fn read(file: &Path) -> Option<serde_json::Value> {
+    if std::fs::metadata(file).ok()?.len() > 4 << 20 {
+        return None;
+    }
+    serde_json::from_slice(&std::fs::read(file).ok()?).ok()
+}
+
+/// Whether there is such a place on Earth.
+fn real(place: Place) -> bool {
+    place.latitude.abs() <= 90.0 && place.longitude.abs() <= 180.0
+}
+
 fn fetch(job: &Job, file: &Path) -> Outcome {
     let mut located = false;
     let place = if job.locate {
-        match location::find() {
+        match location::find(refresh) {
             Found::At(place) => {
                 located = true;
                 // About 1 km: plenty for weather, and all that ever leaves the PC.
@@ -183,29 +214,41 @@ fn fetch(job: &Job, file: &Path) -> Outcome {
     } else {
         job.place.ok_or(NoPlace::Unknown)
     };
-    let forecast = place.as_ref().ok().and_then(|place| {
-        let there = *place;
-        let air = beside(move || {
-            let body = http::get(air::HOST, &air::path(&there))?;
-            serde_json::from_str(&body).map_err(|e| e.to_string())
-        });
-        let reply = http::get(forecast::HOST, &forecast::path(place)).and_then(|body| {
-            let mut json: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-            // Without it there is only no smoke or dust, so the weather still counts.
-            if json.is_object() {
-                if let Some(air) = air_quality(air, AIR_WAIT, file, place) {
-                    json["air"] = air;
-                }
+    let forecast = match &place {
+        Ok(place) => forecast_for(place, file).map_err(|error| {
+            note(&format!("no forecast: {error}"));
+            match error {
+                http::Error::NoAnswer(_) => Trouble::NoAnswer,
+                http::Error::Refused(_) => Trouble::Refused,
             }
-            let forecast = Forecast::parse(&json)?;
-            Ok((json, forecast))
-        });
-        reply
-            .inspect(|_| note("forecast updated"))
-            .inspect_err(|error| note(&format!("no forecast: {error}")))
-            .ok()
-    });
+        }),
+        Err(_) => Err(Trouble::NoAnswer),
+    };
+    if forecast.is_ok() {
+        note("forecast updated");
+    }
     Outcome { place, located, forecast }
+}
+
+fn forecast_for(place: &Place, file: &Path) -> Result<Fresh, http::Error> {
+    // A hotel's sign-in page fails here: it is not JSON, or not a forecast.
+    let broken = |why: String| http::Error::NoAnswer(format!("not a forecast: {why}"));
+    let there = *place;
+    let air = beside(move || {
+        let answer = http::get(air::HOST, &air::path(&there)).map_err(|e| e.to_string())?;
+        serde_json::from_str(&answer.body).map_err(|e| e.to_string())
+    });
+    let answer = http::get(forecast::HOST, &forecast::path(place))?;
+    let ahead = answer.date.map_or(0.0, |date| date - clock());
+    let mut reply: serde_json::Value =
+        serde_json::from_str(&answer.body).map_err(|e| broken(e.to_string()))?;
+    Forecast::parse(&reply).map_err(broken)?;
+    // Without it there is only no smoke or dust, so the weather still counts.
+    if let Some(air) = air_quality(air, AIR_WAIT, file, place) {
+        reply["air"] = air;
+    }
+    let forecast = Forecast::parse(&reply).map_err(broken)?;
+    Ok(Fresh { reply, forecast, ahead })
 }
 
 /// Written beside the old copy and swapped in, so a crash can't leave half a file.
@@ -237,6 +280,9 @@ fn note(line: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// For the tests that start a service: only one can be the current one.
+    static ALONE: Mutex<()> = Mutex::new(());
 
     fn folder(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("wx-{name}-{}", std::process::id()))
@@ -285,6 +331,7 @@ mod tests {
 
     #[test]
     fn a_refusal_and_a_change_of_city_leave_nothing_behind() {
+        let _alone = lock(&ALONE);
         let folder = folder("refused");
         let file = folder.join("weather.json");
         let leeds = Place { latitude: 53.8, longitude: -1.55 };
@@ -292,23 +339,48 @@ mod tests {
             let hour = (clock() / 3600.0).floor() * 3600.0;
             let json = serde_json::json!({ "hourly": { "time": [hour, hour + 3600.0], "weather_code": [3, 3] } });
             let forecast = Forecast::parse(&json).unwrap();
-            Outcome { place: Ok(leeds), located: true, forecast: Some((json, forecast)) }
+            Outcome { place: Ok(leeds), located: true, forecast: Ok(Fresh { reply: json, forecast, ahead: 0.0 }) }
+        };
+        // Only a service that has asked for a fetch takes one in.
+        let begin = |live: &Live| {
+            let mut known = lock(&live.known);
+            known.refresh();
+            assert!(known.due(clock()).is_some());
+            known.fetch()
         };
         let live = Live::start_in(&folder, None);
-        live.finish(fetched());
+        live.finish(begin(&live), fetched());
         assert_eq!(Live::start_in(&folder, None).place(), leeds, "remembered after a restart");
 
         let live = Live::start_in(&folder, None);
-        live.finish(Outcome { place: Err(NoPlace::Denied), located: false, forecast: None });
+        live.finish(begin(&live), Outcome { place: Err(NoPlace::Denied), located: false, forecast: Err(Trouble::NoAnswer) });
         assert!(!file.exists(), "the refused location is still on disk");
         assert_eq!(Live::start_in(&folder, None).place(), location::guess());
 
         // A fetch that was under way when a city was picked must not bring the old place back.
         let old = Live::start_in(&folder, None);
+        let old_fetch = begin(&old);
         let oslo = Place { latitude: 59.9, longitude: 10.7 };
         let live = Live::start_in(&folder, Some(oslo));
-        old.finish(fetched());
+        old.finish(old_fetch, fetched());
         assert_eq!((live.place(), status(), file.exists()), (oslo, Status::default(), false));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_saved_forecast_is_no_trouble() {
+        let folder = folder("damaged");
+        let file = folder.join("weather.json");
+        std::fs::create_dir_all(&folder).unwrap();
+        for bad in [&b""[..], b"{", b"\0\0\0\0", b"\xff\xfe", b"[]", b"{\"latitude\":1}"] {
+            std::fs::write(&file, bad).unwrap();
+            assert!(read(&file).is_none_or(|v| Known::new(None, location::guess(), Some(&v)).place() == location::guess()));
+        }
+        std::fs::write(&file, vec![b' '; 5 << 20]).unwrap();
+        assert!(read(&file).is_none());
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(read(&file).is_none() && save(&file, "new").is_err());
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -317,11 +389,12 @@ mod tests {
     #[test]
     #[ignore]
     fn fetches_for_real_and_starts_from_the_saved_copy() {
+        let _alone = lock(&ALONE);
         let folder = folder("live");
         let leeds = Some(Place { latitude: 53.8, longitude: -1.55 });
         let replaced = Live::start_in(&folder, None);
         let live = Live::start_in(&folder, leeds);
-        replaced.finish(Outcome { place: Ok(replaced.place()), located: true, forecast: None });
+        replaced.finish(1, Outcome { place: Ok(replaced.place()), located: true, forecast: Err(Trouble::NoAnswer) });
         assert_eq!(status(), Status::default(), "a replaced service is ignored");
         for _ in 0..60 {
             println!("{:?}", live.conditions(clock()));
@@ -345,7 +418,7 @@ mod tests {
     #[ignore]
     fn asks_windows_for_the_location() {
         println!("guess: {:?}", location::guess());
-        match location::find() {
+        match location::find(|| ()) {
             Found::At(_) => println!("found"),
             Found::Denied => println!("denied"),
             Found::Failed(error) => println!("failed: {error}"),

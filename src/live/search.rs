@@ -23,11 +23,17 @@ pub fn search(query: &str) -> Result<Vec<City>, String> {
     }
     let path = format!("/v1/search?name={}&count=10&language=en&format=json", encode(query));
     http::get(HOST, &path)
-        .and_then(|body| serde_json::from_str(&body).map_err(|e| e.to_string()))
+        .and_then(|reply| {
+            serde_json::from_str(&reply.body).map_err(|e| http::Error::NoAnswer(e.to_string()))
+        })
         .map(|json| parse(&json))
         .map_err(|error| {
             super::note(&format!("city search failed: {error}"));
-            "Couldn't search for cities. Check your internet connection and try again.".into()
+            match error {
+                http::Error::Refused(_) => "City search is busy. Try again in a few minutes.",
+                _ => "Couldn't search for cities. Check your internet connection and try again.",
+            }
+            .into()
         })
 }
 
