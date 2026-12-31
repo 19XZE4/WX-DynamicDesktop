@@ -43,6 +43,7 @@ struct WxLight {
     float closed;       // how much there is of each layer in clouds()
     float bands, heaps, full, patches;
     float puffy, heavy;
+    float3 flicker;     // see wx_flicker()
 };
 
 WxLight wx_light() {
@@ -94,6 +95,7 @@ WxLight wx_light() {
     light.bands = max(cloud_mid, smoothstep(0.0, 0.35, cloud_low) * (1.0 - 0.45 * light.heaps)) * (1.0 - closed);
     light.patches = smoothstep(0.10, 0.70, cloud_low) * (1.0 - closed) * (1.0 - light.puffy);
     light.heavy = smoothstep(0.15, 0.60, max(rain, thunder));
+    light.flicker = wx_flicker();
     return light;
 }
 
@@ -135,13 +137,12 @@ static const float WX_LOWEST = 0.72;
 float4 wx_layers(float4 sum, float2 uv, WxLight light) {
     float x = sky_row(uv);
     WxPlace place = wx_place(uv, light);
-    float3 flicker = wx_flicker();
     // In the row of sky, so that no monitor's edge cuts it off. Others get one of their own, far
     // enough along that the main one never sees it.
     float main_wide = 2.0 * (middle.x + left);
-    float2 to_flicker = float2(x - flicker.x * main_wide, uv.y - flicker.y);
+    float2 to_flicker = float2(x - light.flicker.x * main_wide, uv.y - light.flicker.y);
     to_flicker.x -= round(to_flicker.x / (main_wide + 1.2)) * (main_wide + 1.2);
-    float inner = flicker.z * exp(-dot(to_flicker, to_flicker) * 14.0);
+    float inner = light.flicker.z * exp(-dot(to_flicker, to_flicker) * 14.0);
     float3 flash = float3(0.62, 0.68, 0.80);
     // The sky behind far cloud, as seen through the air in between. Not used when it is closed.
     float3 behind = 0;
@@ -227,15 +228,14 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
     return sum;
 }
 
-float4 clouds(float2 uv) {
+float4 clouds(float2 uv, WxLight light, WxAir air_colors) {
     float x = sky_row(uv);
     float4 sum = 0;
     // Fog this thick hides everything behind it: see the last lines of wx_fog().
     bool seen = fog + haze + smoke + dust < 0.75;
-    float closed = smoothstep(0.55, 0.95, cloud_low);
 
     // High ice cloud: only ever thin, moves slowest.
-    [branch] if (seen && cloud_high * (1.0 - closed) > 0.004 && uv.y < 0.85) {
+    [branch] if (seen && cloud_high * (1.0 - light.closed) > 0.004 && uv.y < 0.85) {
         // It rises to the right and comes down again, so that it fits onto every monitor.
         float rise = 0.5 + 0.5 * sin((x - 0.89) * 1.2);
         float2 at = float2(x / 3.4 - drift.x * 0.18, uv.y * 0.72 + 0.30 - 0.26 * rise);
@@ -243,17 +243,17 @@ float4 clouds(float2 uv) {
         float2 at2 = float2(x / 2.6 - drift.x * 0.31 + 0.4, uv.y * 0.75 + 0.24 - 0.22 * rise);
         ice += 0.35 * cloud_shapes.SampleLevel(linear_wrap_u, float3(at2, 3), wx_level(1.4)).r;
         float a = saturate(ice * (0.5 + 1.1 * cloud_high)) * smoothstep(0.0, 0.25, cloud_high);
-        a *= 0.80 * (1.0 - closed) * (1.0 - smoothstep(0.45, 0.85, uv.y));
+        a *= 0.80 * (1.0 - light.closed) * (1.0 - smoothstep(0.45, 0.85, uv.y));
         float2 to_sun = (uv - sun_screen()) * float2(aspect, 1);
         float3 color = max(lerp(cloud_shadow(), cloud_light(), 0.85), sky_stops[3].rgb * 0.95);
         color += cloud_light() * 0.25 * exp(-dot(to_sun, to_sun) * 6.0) * sun_glow;
         sum = float4(color * a, a);
     }
 
-    [branch] if (seen && max(cloud_low, cloud_mid) > 0.0 && uv.y < WX_LOWEST) sum = wx_layers(sum, uv, wx_light());
+    [branch] if (seen && max(cloud_low, cloud_mid) > 0.0 && uv.y < WX_LOWEST) sum = wx_layers(sum, uv, light);
 
     sum = wx_curtains(sum, uv);
-    sum = wx_fog(sum, uv);
+    sum = wx_fog(sum, uv, air_colors);
     sum = wx_strike_glow(sum);
     // Half a step of noise: this goes into an 8-bit texture and is then enlarged.
     return sum + (dither_noise(uv * size) - 0.5) / 255.0 * step(0.004, sum.a);
