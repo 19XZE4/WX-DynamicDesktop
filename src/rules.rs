@@ -15,9 +15,11 @@ pub fn wanted(scene: &Scene) -> Duration {
     let w = &scene.weather;
     let any = |amounts: &[f32]| amounts.iter().any(|&a| a > 0.01);
     // Falling drops need every frame down to the very last one.
-    let weather = if w.rain > 0.0 || w.snow > 0.0 || w.thunder > 0.0 {
+    // Banks of fog move much faster than clouds.
+    let fast = any(&[w.fog, w.haze, w.smoke, w.dust]);
+    let weather = if w.rain > 0.0 || w.snow > 0.0 || w.thunder > 0.0 || fast {
         Duration::from_millis(33)
-    } else if any(&[w.cloud_low, w.cloud_mid, w.cloud_high, w.fog, w.haze, w.smoke, w.dust]) {
+    } else if any(&[w.cloud_low, w.cloud_mid, w.cloud_high]) {
         Duration::from_millis(66)
     } else {
         Duration::MAX
@@ -181,6 +183,7 @@ mod tests {
             }),
             weather: Default::default(),
             drift: [0.0; 2],
+            air: 0.0,
             lightning: true,
             view: Default::default(),
             ground: 1.0,

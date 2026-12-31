@@ -98,6 +98,8 @@ pub struct Scene {
     pub celestial: Celestial,
     pub weather: Conditions,
     pub drift: [f32; 2],
+    /// How far the banks in fog, haze, smoke and dust have moved: 0 to `AIR_TURN`.
+    pub air: f32,
     /// Whether storms may flash.
     pub lightning: bool,
     /// Which part of the sky the monitor shows.
@@ -113,15 +115,32 @@ pub fn first_drift() -> [f32; 2] {
     [now.map_or(0.0, |d| (d.as_millis() % 100_000) as f32 / 1000.0), 0.0]
 }
 
+/// Where `Scene::air` starts again. shaders/fog.hlsl moves by tenths of it, so nothing jumps.
+const AIR_TURN: f32 = 10.0;
+
+/// Moves the banks in fog, haze, smoke and dust on by some seconds, each at the pace
+/// measured from Apple's. Like theirs, they do not follow the wind.
+pub fn move_air(air: f32, c: &Conditions, seconds: f32) -> f32 {
+    let total = c.fog + c.haze + c.smoke + c.dust;
+    let pace = if total > 0.0 {
+        (c.fog + 0.65 * c.haze + 0.55 * c.smoke + 1.5 * c.dust) / total
+    } else {
+        0.0
+    };
+    (air + 0.0026 * pace * seconds).rem_euclid(AIR_TURN)
+}
+
 /// Keeps what is shown moving smoothly towards what is reported.
 pub struct Blend {
     shown: Option<Conditions>,
     pub drift: [f32; 2],
+    pub air: f32,
 }
 
 impl Default for Blend {
     fn default() -> Blend {
-        Blend { shown: None, drift: first_drift() }
+        let drift = first_drift();
+        Blend { shown: None, drift, air: drift[0] % AIR_TURN }
     }
 }
 
@@ -147,6 +166,7 @@ impl Blend {
         self.shown = Some(shown);
         let wind = screen_wind(&shown);
         self.drift = drifted(self.drift, wind, moving);
+        self.air = move_air(self.air, &shown, moving);
         shown
     }
 }
@@ -204,6 +224,17 @@ mod tests {
             blend.step(rain, 1.0, 1.0);
         }
         assert!(blend.step(rain, 1.0, 1.0).rain > 0.99);
+    }
+
+    #[test]
+    fn fog_moves_and_starts_again() {
+        let fog = Conditions { fog: 0.5, ..Default::default() };
+        let dust = Conditions { dust: 0.5, ..Default::default() };
+        assert_eq!(move_air(3.0, &Conditions::default(), 60.0), 3.0);
+        assert!(move_air(3.0, &dust, 1.0) > move_air(3.0, &fog, 1.0));
+        // Small steps must not get lost next to a large number.
+        let end = (0..30 * 600).fold(9.0, |air, _| move_air(air, &fog, 1.0 / 30.0));
+        assert!((end - 0.56).abs() < 0.02, "{end}");
     }
 
     #[test]
