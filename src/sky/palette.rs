@@ -8,9 +8,9 @@ pub const HEIGHTS: [f32; 4] = [0.0, 0.37, 0.68, 1.0];
 
 /// The sky behind closed cloud, by night, in low sun and by day, matched to Apple's in the
 /// same weather. `wet` and `snow` say what falls, from 0 to 1; `heavy` is 1 in heavy rain
-/// and storms. In low sun Apple's rain is nearly as dark as at night, but dry cloud is
+/// and storms, `storm` in storms alone: by day those are bluer. In low sun Apple's rain is nearly as dark as at night, but dry cloud is
 /// lighter than by day.
-pub fn overcast(day: f32, wet: f32, heavy: f32, snow: f32) -> [Rgb; 4] {
+pub fn overcast(day: f32, wet: f32, heavy: f32, storm: f32, snow: f32) -> [Rgb; 4] {
     type Times = [[u32; 4]; 3];
     const DRY: Times = [
         [0x161F2F, 0x131A24, 0x101420, 0x151C30],
@@ -24,10 +24,11 @@ pub fn overcast(day: f32, wet: f32, heavy: f32, snow: f32) -> [Rgb; 4] {
     ];
     // The one in low sun is halfway between the others: no recording was found.
     const HEAVY: Times = [
-        [0x232C34, 0x151C22, 0x0D1319, 0x191F29],
+        [0x1E272F, 0x10171D, 0x0A1016, 0x181E28],
         [0x303B45, 0x222B33, 0x181F27, 0x212833],
         [0x3E4A56, 0x303A44, 0x232B34, 0x28313C],
     ];
+    const STORM_BY_DAY: [u32; 4] = [0x4E5D6B, 0x344150, 0x23303F, 0x273645];
     const SNOW: Times = [
         [0x2B3448, 0x2A3347, 0x27344A, 0x26354A],
         [0x6B809F, 0x607692, 0x556C87, 0x556C88],
@@ -37,7 +38,8 @@ pub fn overcast(day: f32, wet: f32, heavy: f32, snow: f32) -> [Rgb; 4] {
     let high = ((day - 0.45) / 0.40).clamp(0.0, 1.0);
     std::array::from_fn(|i| {
         let at = |times: &Times| blend(blend(hex(times[0][i]), hex(times[1][i]), low), hex(times[2][i]), high);
-        let rain = blend(at(&RAIN), at(&HEAVY), heavy);
+        let heavier = blend(at(&HEAVY), hex(STORM_BY_DAY[i]), high * storm);
+        let rain = blend(at(&RAIN), heavier, heavy);
         blend(blend(at(&DRY), at(&SNOW), snow), rain, wet)
     })
 }

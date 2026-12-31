@@ -90,6 +90,8 @@ impl Forecast {
             rain: falling.rain,
             snow: falling.snow,
             thunder: falling.thunder,
+            sleet: falling.sleet,
+            hail: falling.hail,
             ..sky
         })
     }
@@ -163,6 +165,13 @@ fn hour(get: &dyn Fn(&str) -> Option<f32>) -> Hour {
             97 | 99 => 1.0,
             _ => 0.0,
         },
+        // Freezing rain, and any rain with snow in it. Freezing drizzle looks like any other.
+        sleet: if matches!(code, 66 | 67) || rain > 0.0 && snow > 0.0 { 1.0 } else { 0.0 },
+        hail: match code {
+            96 => 0.6,
+            99 => 1.0,
+            _ => 0.0,
+        },
         wind_speed: get("wind_speed_10m").unwrap_or(0.0).clamp(0.0, 80.0),
         wind_from: get("wind_direction_10m").unwrap_or(270.0).rem_euclid(360.0),
     };
@@ -224,6 +233,25 @@ mod tests {
         assert!(start.rain > 0.05);
         let end = forecast.at(3600.0).unwrap();
         assert!(end.rain == 0.0 && end.snow > 0.05);
+    }
+
+    #[test]
+    fn sleet_and_hail() {
+        let now = |code: u32, rain: f32, snowfall: f32| {
+            let hours = made(json!({
+                "time": [0, 3600, 7200], "weather_code": [code, code, code], "cloud_cover": [100, 100, 100],
+                "rain": [rain, rain, rain], "snowfall": [snowfall, snowfall, snowfall],
+            }));
+            let c = hours.at(3600.0).unwrap();
+            (c.sleet, c.hail, c.rain > 0.0)
+        };
+        assert_eq!(now(67, 2.0, 0.0), (1.0, 0.0, true));
+        assert_eq!(now(73, 1.0, 0.5), (1.0, 0.0, true), "rain and snow together");
+        assert_eq!(now(56, 0.1, 0.0), (0.0, 0.0, true));
+        assert_eq!(now(63, 2.0, 0.0), (0.0, 0.0, true));
+        assert_eq!(now(95, 2.0, 0.0), (0.0, 0.0, true));
+        assert_eq!(now(96, 2.0, 0.0), (0.0, 0.6, true));
+        assert_eq!(now(99, 2.0, 0.0), (0.0, 1.0, true));
     }
 
     #[test]
