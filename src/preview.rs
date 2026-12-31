@@ -166,6 +166,7 @@ impl Preview {
             weather: self.weather,
             drift: self.drift,
             lightning: true,
+            ground: 1.0,
         };
         let (_, surface, _) = self.picture.as_ref().unwrap();
         self.renderer.draw(surface, &scene)
