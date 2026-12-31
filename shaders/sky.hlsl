@@ -135,9 +135,17 @@ float3 draw_sun(float3 color, float2 at) {
     float2 flat_d = d * float2(lerp(1.0, 0.55, sun_low), 1);
     float air = exp(-length(flat_d) * lerp(3.4, 2.7, sun_low));
     color = screen(color, sun_color * (sun_glow * air * lerp(0.34, 0.50, sun_low)));
+    float2 u = d / max(r, 1e-5);
+    // Two sets of soft lobes wander round the sun in opposite directions; where they meet
+    // there is a shaft of light, which therefore keeps forming, turning and dissolving.
+    if (sun_beams > 0.004) {
+        float2 u2 = turned(u, u), u3 = turned(u2, u), u4 = turned(u2, u2), u7 = turned(u4, u3);
+        float shafts = (0.5 + 0.5 * dot(u4, beam_phase.xy)) * (0.5 + 0.5 * dot(u7, beam_phase.zw));
+        float reach = smoothstep(0.03, 0.25, r) * exp(-r * 1.5);
+        color = screen(color, sun_color * (sun_beams * 0.48 * shafts * sqrt(shafts) * reach));
+    }
     if (sun_disc <= 0) return color;
 
-    float2 u = d / max(r, 1e-5);
     // The sun itself and its rays. Fades to nothing at the edge of the part worth drawing.
     if (r < 0.32) {
         float2 u2 = turned(u, u), u3 = turned(u2, u), u4 = turned(u2, u2), u7 = turned(u4, u3);
@@ -154,7 +162,7 @@ float3 draw_sun(float3 color, float2 at) {
     }
 
     // What the lens adds, all of it slowly shifting, and gone when the sun is low.
-    float lens = sun_disc * (1 - sun_low);
+    float lens = sun_disc * sun_lens;
     if (lens <= 0) return color;
     float3 flare = 0;
     // First a pale disc of light around the sun that ends in a soft rainbow.
@@ -181,6 +189,14 @@ float3 draw_sun(float3 color, float2 at) {
     return screen(color, flare * lens);
 }
 
+// Light drifting along the horizon, thickest at the bottom.
+float3 horizon_mist(float3 color, float2 uv) {
+    float2 p = float2(uv.x * aspect * 1.1, uv.y * 3.2) + mist_at;
+    float cloud = 0.65 * sky_noise(p) + 0.35 * sky_noise(p * 2.3 + 17 + mist_at);
+    float low = smoothstep(0.35, 1.0, uv.y);
+    return screen(color, sun_color * (sky_mist * 0.42 * low * smoothstep(0.25, 0.85, cloud)));
+}
+
 float3 sky(float2 uv) {
     float px = 1 / (size.y);
     float2 at = float2(uv.x * aspect, uv.y);
@@ -189,6 +205,7 @@ float3 sky(float2 uv) {
     if (stars > 0.004) color = screen(color, star_field(uv, px) * stars);
     if (moon_disc > 0.004) color = draw_moon(color, behind, at, px);
     if (meteor_light > 0) color = screen(color, shooting_star(at));
+    if (sky_mist > 0.004 && uv.y > 0.35) color = horizon_mist(color, uv);
     if (sun_glow > 0.004) color = draw_sun(color, at);
     return color;
 }
