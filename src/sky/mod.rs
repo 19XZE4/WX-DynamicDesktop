@@ -97,14 +97,16 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
 
     let mut stops = look.stops;
     let high_sun = sky.scenes[scenes::MORNING] + sky.scenes[scenes::MIDDAY] + sky.scenes[scenes::AFTERNOON];
+    // An hour or two from sunset, partly cloudy is as pale as mostly cloudy.
+    let late = (1.0 - smooth(9.0, 18.0, sky.sun_altitude)) * (1.0 - sky.scenes[scenes::MORNING]);
     let [partly, mostly] = palette::broken();
     for (i, stop) in stops.iter_mut().enumerate() {
-        let below = mix(partly[i], mostly[i], smooth(0.45, 0.76, covered));
+        let below = mix(partly[i], mostly[i], smooth(0.45, 0.76, covered).max(late));
         *stop = mix(*stop, below, high_sun * smooth(0.10, 0.45, covered));
     }
     let falls = |amount: f32| (4.0 * amount).min(1.0);
     let wet = falls(weather.rain.max(weather.thunder));
-    for (stop, closed) in stops.iter_mut().zip(palette::overcast(day, wet, heavy, falls(weather.snow))) {
+    for (stop, closed) in stops.iter_mut().zip(palette::overcast(day, wet, heavy, falls(weather.thunder), falls(weather.snow))) {
         *stop = mix(*stop, closed, closing);
     }
 
@@ -352,6 +354,16 @@ mod tests {
                 assert!(far(clear(midnight - 0.5, 52.0, longitude), clear(midnight + 0.5, 52.0, longitude)) < 0.002);
             }
         }
+    }
+
+    /// Partly cloudy goes pale before sunset, not after sunrise.
+    #[test]
+    fn only_the_evening_goes_pale_under_cloud() {
+        let partly = Conditions { cloud_low: 0.35, cloud_mid: 0.1, cloud_high: 0.2, ..Default::default() };
+        let place = Place { latitude: 40.0, longitude: 0.0 };
+        // Five hours either side of noon at the spring equinox, the sun is 11 degrees up.
+        let red = |hours: f64| paint(&celestial(1805889600.0 + hours * 3600.0, place), &partly, 0.0).stops[3][0];
+        assert!(red(5.0) > red(-5.0) + 0.1, "{} {}", red(5.0), red(-5.0));
     }
 
     /// Each scene has to hold for most of its time, and every one has to come round.
