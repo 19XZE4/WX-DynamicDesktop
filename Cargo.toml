@@ -6,6 +6,8 @@ publish = false
 description = "A live sky wallpaper for Windows that follows the time and the local weather"
 
 [features]
+# Failures on demand, for tests. See src/fault.rs.
+faults = []
 # Lets ci/guard-test.sh hang and crash the app. Never in a build for people.
 force-failures = []
 

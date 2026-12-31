@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use windows::core::{w, Owned, Result, PCWSTR};
+use windows::core::{w, Error, Owned, Result, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
@@ -19,13 +19,14 @@ use crate::live::Live;
 use crate::lockscreen::LockScreen;
 use crate::{guard, log};
 use crate::quality::{self, Governor};
+use crate::recovery::{self, Recovery};
 use crate::render::{Renderer, Surface};
 use crate::settings::{self, Monitors, Settings};
 use crate::span::{self, Edges, View};
 use crate::state::{Blend, Conditions, Place, Scene};
 use crate::tray::{self, Command, Tray};
-use crate::usage::Meter;
-use crate::{astro, pace, startup, theme};
+use crate::usage::{self, Meter};
+use crate::{astro, fault, pace, startup, theme};
 
 /// Longest wait between turns of the loop, so that paused monitors notice they can go on.
 const IDLE: Duration = Duration::from_secs(1);
@@ -41,13 +42,13 @@ const OVERLAP: Duration = Duration::from_millis(250);
 const MISSING: Duration = Duration::from_secs(15);
 /// Frames further apart than this are a held picture, not movement.
 const HELD: Duration = Duration::from_secs(2);
-/// Drawing that fails this often in a row goes on without the graphics card.
-const FAILURES: u32 = 3;
-/// The longest wait before trying again, and how long it must go well to forget about it.
-const RECOVER: Duration = Duration::from_secs(60);
 /// How often the log says what the app is using: soon after starting, then now and then.
 const FIRST_USAGE: Duration = Duration::from_secs(60);
 const USAGE: Duration = Duration::from_secs(600);
+/// After drawing for this long, the graphics are not going to take the app down.
+const PROVEN: Duration = Duration::from_secs(60);
+/// When a frame was not taken, the next try.
+const BUSY: Duration = Duration::from_millis(8);
 const MENU_TIMER: usize = 1;
 /// To the control window, from a second copy.
 const OPENED_AGAIN: u32 = WM_APP + 2;
@@ -105,6 +106,12 @@ struct Wallpaper {
     /// The weather in the last frame.
     shown: Conditions,
     renderer: Option<Renderer>,
+    /// What to do about failures of it.
+    recovery: Recovery,
+    /// Set while the mark is up that says this start may yet be brought down.
+    unproven: Option<Instant>,
+    /// The sharpest picture there was memory for.
+    sharpest: usize,
     attached: Option<Attached>,
     /// The windows before these, until the new ones have appeared.
     leaving: Option<(Attached, Instant)>,
@@ -123,10 +130,6 @@ struct Wallpaper {
     next_usage: Instant,
     /// Windows were not where they belong when last checked.
     misplaced: bool,
-    /// How often in a row graphics have failed, when they last did, and when to try again.
-    failures: u32,
-    failed: Instant,
-    next_try: Instant,
     /// The renderer has given its working memory back.
     resting: bool,
     testing: bool,
@@ -145,6 +148,9 @@ impl Wallpaper {
             blend: Blend::default(),
             shown: Conditions::default(),
             renderer: None,
+            recovery: Recovery::default(),
+            unproven: None,
+            sharpest: 0,
             attached: None,
             leaving: None,
             try_missing: now,
@@ -157,9 +163,6 @@ impl Wallpaper {
             judged: (now, (Duration::ZERO, 0)),
             next_usage: now + FIRST_USAGE,
             misplaced: false,
-            failures: 0,
-            failed: now,
-            next_try: now,
             resting: false,
             testing: std::env::var_os("WXDD_TEST").is_some(),
             next_check: now,
@@ -192,8 +195,11 @@ impl Wallpaper {
                 CHANGING.set(None);
             }
         }
-        if CHECK_NOW.take() || rebuild || back {
-            self.next_try = now;
+        let hurry = CHECK_NOW.take() || back;
+        if hurry {
+            self.recovery.hurry();
+        }
+        if hurry || rebuild {
             self.try_missing = now;
             self.next_check = now;
         }
@@ -202,8 +208,16 @@ impl Wallpaper {
             self.next_check = now + CHECK;
             // The taskbar can move or start hiding itself without a word.
             self.arrange();
+            if self.unproven.is_some_and(|since| now.duration_since(since) > PROVEN) {
+                self.proven();
+            }
+            if self.recovery.software_over(now) {
+                log::write("trying the graphics card again");
+                self.detach();
+                self.renderer = None;
+            }
             if rebuild || !self.healthy() {
-                if now < self.next_try {
+                if !self.recovery.ready(now) {
                     // The person's own wallpaper shows meanwhile.
                     self.detach();
                 } else if let Err(error) = self.attach() {
@@ -214,9 +228,6 @@ impl Wallpaper {
                     }
                 }
             }
-        }
-        if self.failures > 0 && now.duration_since(self.failed) > 2 * RECOVER && self.attached.is_some() {
-            self.failures = 0;
         }
         if checking {
             settings::catch_up();
@@ -250,12 +261,51 @@ impl Wallpaper {
                 None => wait,
             },
             Err(error) => {
-                log::write(&format!("drawing failed, starting over: {error}"));
-                self.detach();
-                self.graphics_failed();
+                self.graphics_failed("drawing", &error);
                 IDLE
             }
         }
+    }
+
+    /// Lets go of everything that was drawn with, and plans the next try.
+    fn graphics_failed(&mut self, doing: &str, error: &Error) {
+        let reason = self.renderer.as_ref().and_then(|r| r.lost());
+        let reason = reason.map_or(String::new(), |r| format!(" (graphics lost: {r})"));
+        self.detach();
+        let step = self.renderer.take().map_or(0, |r| r.quality_step());
+        if error.code() == E_OUTOFMEMORY && step + 1 < quality::STEPS.len() {
+            self.sharpest = step + 1;
+        }
+        let now = Instant::now();
+        let before = self.recovery.software(now);
+        let wait = self.recovery.failed(now);
+        log::write(&format!("{doing} failed, next try in {} s: {error}{reason}", wait.as_secs()));
+        if self.recovery.software(now) && !before {
+            log::write("too many failures, drawing without the graphics card for an hour");
+        }
+    }
+
+    /// The graphics work, or the app is closing in good order. Either way the next start has
+    /// nothing to fear.
+    fn proven(&mut self) {
+        if self.unproven.take().is_some() {
+            let _ = std::fs::remove_file(starting_file());
+        }
+    }
+
+    /// The first time in this run, asks whether the graphics brought down the last ones.
+    fn mark_start(&mut self) {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let (avoid, left) = recovery::starting(std::fs::read_to_string(starting_file()).ok().as_deref());
+            if avoid || guard::avoid_graphics_card() {
+                log::write("the last starts did not survive, so this one does without the graphics card");
+                self.recovery.distrust(Instant::now());
+            }
+            if std::fs::write(starting_file(), left).is_ok() {
+                self.unproven = Some(Instant::now());
+            }
+        });
     }
 
     /// Draws the main monitor's sky once more, for the lock screen.
@@ -277,20 +327,12 @@ impl Wallpaper {
         self.resting = false;
     }
 
-    /// Starts over with new graphics, after a wait that doubles each time: a driver that is
-    /// being replaced needs a moment, and one that never works must not keep the PC busy.
-    fn graphics_failed(&mut self) {
-        self.renderer = None;
-        self.failed = Instant::now();
-        self.next_try = self.failed + Duration::from_secs(1 << self.failures.min(6)).min(RECOVER);
-        self.failures += 1;
-    }
-
     /// The graphics may be gone. While the PC is locked nothing else would notice that.
-    fn lock_screen_failed(&mut self, error: &windows::core::Error) {
+    fn lock_screen_failed(&mut self, error: &Error) {
         self.lock_screen.postpone(&error.to_string());
-        self.detach();
-        self.graphics_failed();
+        if self.renderer.as_ref().is_some_and(|r| r.lost().is_some()) {
+            self.graphics_failed("drawing the lock screen", error);
+        }
     }
 
     /// Whether the windows are still there, in order and in the right places, and drawn by
@@ -302,6 +344,7 @@ impl Wallpaper {
         }
         if !self.renderer.as_ref().is_some_and(Renderer::is_current) {
             log::write("graphics changed");
+            self.recovery.changed(Instant::now());
             return false;
         }
         if attached.monitors != desktop::monitors() {
@@ -329,19 +372,32 @@ impl Wallpaper {
 
     /// Makes the picture softer when drawing it takes too much of the graphics card's time.
     fn keep_to_budget(&mut self, now: Instant) {
+        let total = self.time_drawing();
         let (Some(renderer), Some(governor)) = (&self.renderer, &mut self.governor) else { return };
         let (since, (busy, frames)) = self.judged;
         let passed = now.duration_since(since);
         if passed < Governor::EVERY {
             return;
         }
-        let total = renderer.time_drawing();
         self.judged = (now, total);
-        if let Some(step) = governor.judge(total.0.saturating_sub(busy), total.1.saturating_sub(frames), passed) {
+        if governor.judge(total.0.saturating_sub(busy), total.1.saturating_sub(frames), passed) {
+            let step = governor.step();
             renderer.set_quality(step);
-            log::write(&format!("quality step {step}: {:?}", renderer.quality()));
+            log::write(&format!("quality step {step}: {:?}, frames {} times as long", renderer.quality(), governor.slower()));
             if let Err(error) = std::fs::write(quality_file(), quality::to_remember(step, &renderer.adapter)) {
                 log::write(&format!("quality not saved: {error}"));
+            }
+        }
+    }
+
+    /// How long drawing has taken so far, and for how many frames. Without a graphics card to
+    /// ask, drawing is as good as all that the processor does here.
+    fn time_drawing(&self) -> (Duration, u32) {
+        match &self.renderer {
+            Some(renderer) if renderer.is_timed() => renderer.time_drawing(),
+            _ => {
+                let cores = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
+                (usage::processor_time() / cores, self.frames as u32)
             }
         }
     }
@@ -391,22 +447,34 @@ impl Wallpaper {
             self.renderer = None;
         }
         if self.renderer.is_none() {
-            let software = guard::avoid_graphics_card() || self.failures >= FAILURES;
-            let renderer = match Renderer::on(software) {
+            self.mark_start();
+            let software = self.recovery.software(Instant::now());
+            if !software {
+                let _ = fault::check("crash").and(fault::check("trap"));
+            }
+            let renderer = match if software { Renderer::software() } else { Renderer::new() } {
                 Ok(renderer) => renderer,
                 Err(error) => {
-                    self.graphics_failed();
+                    self.graphics_failed("Direct3D", &error);
                     return Err(format!("Direct3D: {error}"));
                 }
             };
             let start = std::fs::read_to_string(quality_file()).unwrap_or_default();
             let step = quality::remembered(&start, &renderer.adapter);
+            // Software drawing starts light and works its way up.
+            let step = if renderer.in_software { quality::STEPS.len() - 1 } else { step };
+            let governor = Governor::new(quality::budget(renderer.integrated), step, self.sharpest);
+            let step = governor.step();
             renderer.set_quality(step);
-            self.governor = Some(Governor::new(quality::budget(renderer.integrated), step));
-            self.judged = (Instant::now(), renderer.time_drawing());
-            let kind = if renderer.integrated { "integrated" } else { "own memory" };
+            self.governor = Some(governor);
+            let kind = match (renderer.in_software, renderer.integrated) {
+                (true, _) => "software",
+                (_, true) => "integrated",
+                _ => "own memory",
+            };
             log::write(&format!("graphics: {} ({kind}), quality step {step}", renderer.adapter));
             self.renderer = Some(renderer);
+            self.judged = (Instant::now(), self.time_drawing());
         }
         let scene = self.scene(0.0);
         let renderer = self.renderer.as_ref().unwrap();
@@ -443,11 +511,13 @@ impl Wallpaper {
             }
         }
         if let Some(error) = failure {
-            if attached.screens.is_empty() {
+            // A softer picture on every monitor is better than none on some.
+            let softer = error.code() == E_OUTOFMEMORY && renderer.quality_step() + 1 < quality::STEPS.len();
+            if attached.screens.is_empty() || softer {
                 // Explorer may just have gone. Otherwise the device itself may be lost, so the
                 // next try starts with a new one.
                 if layer.is_there() {
-                    self.graphics_failed();
+                    self.graphics_failed("window or surface", &error);
                 }
                 return Err(format!("window or surface: {error}"));
             }
@@ -486,13 +556,20 @@ impl Wallpaper {
             let scene = self.scene(now.duration_since(self.last_scene).as_secs_f32());
             self.last_scene = now;
             let drawn = self.frames;
+            let slower = self.governor.as_ref().map_or(1, |g| g.slower());
             if let (Some(renderer), Some(attached)) = (&self.renderer, &mut self.attached) {
                 for screen in attached.screens.iter_mut().filter(|s| s.next_frame <= soon) {
                     match pace::interval(screen.monitor, &scene, &self.settings) {
                         Some(wait) => {
                             // A flash of lightning must not stay up in a held picture.
                             let lightning = scene.lightning && wait <= HELD;
-                            renderer.draw(&screen.surface, &Scene { lightning, ground: screen.ground, view: screen.view, ..scene })?;
+                            // Never fewer than one a second: that would look stuck.
+                            let wait = (wait * slower).min(IDLE).max(wait);
+                            let shown = renderer.draw(&screen.surface, &Scene { lightning, ground: screen.ground, view: screen.view, ..scene })?;
+                            if !shown {
+                                screen.next_frame = now + BUSY;
+                                continue;
+                            }
                             // Counted from when it was due, so small delays do not add up.
                             screen.next_frame = (screen.next_frame + wait).max(now);
                             self.frames += 1;
@@ -538,6 +615,10 @@ fn layout(monitors: &[RECT], how: Monitors) -> Vec<(View, f32)> {
 
 pub fn quality_file() -> std::path::PathBuf {
     log::path().with_file_name("quality.txt")
+}
+
+fn starting_file() -> std::path::PathBuf {
+    log::path().with_file_name("starting.txt")
 }
 
 fn tick() -> Duration {
@@ -603,6 +684,7 @@ pub fn run(args: &[String]) {
         w.detach();
         // Not left to thread exit, where Direct3D can hang waiting for its own threads.
         w.renderer = None;
+        w.proven();
         w.lock_screen.finish();
         log::write(&format!("closed after {} frames", w.frames));
     });
