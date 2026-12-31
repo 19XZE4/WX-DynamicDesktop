@@ -1,10 +1,10 @@
 //! Renders the cloud textures that shaders/weather.hlsl lights and moves.
 //!
-//!     cargo run --release -- draw <folder> [width]     about 15 minutes at 2048
+//!     cargo run --release -- draw <folder> [width]     at 1536, about 2 minutes and 5 GB for each
 //!     cargo run --release -- pack <folder> ../../assets/clouds.bin
 //!
-//! Each cloud is a pile of spheres, roughened with noise into a block of density, lit by
-//! marching light through that block, and photographed from slightly below. A texture is
+//! Each picture is noise, bent by slow swirls into a block of cloud, lit by marching light
+//! through that block, and photographed from slightly below. A texture is
 //! 2 wide by 1 high and tiles sideways. Channels, for the bodies of cloud:
 //!   R  sunlight arriving from the upper left     G  the same from the upper right
 //!   B  light from the open sky                   A  coverage
@@ -52,137 +52,87 @@ impl Block {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Ball {
-    c: [f32; 3],
-    r: f32,
-}
-
-/// A heap with a flat base: big balls in a mound, smaller ones budding from their upper sides.
-fn heap(rng: &mut Rng, at: [f32; 3], w: f32, h: f32, balls: &mut Vec<Ball>) {
-    let mut level = Vec::new();
-    let count = (12.0 + 10.0 * w / h.max(0.01) * 0.5) as usize;
-    for i in 0..count {
-        let t = rng.range(-1.0, 1.0);
-        let mound = (1.0 - t * t).max(0.05).sqrt();
-        let r = h * rng.range(0.26, 0.42) * (0.45 + 0.55 * mound);
-        let y = r * 0.55 + (h * mound - 1.5 * r).max(0.0) * if i % 2 == 0 { 0.0 } else { rng.next() };
-        let z = rng.range(-0.5, 0.5) * w * 0.7 * mound;
-        level.push(Ball { c: [at[0] + t * w * 0.5, at[1] + y, at[2] + z], r });
-    }
-    for step in 0..2 {
-        balls.extend(&level);
-        let mut next = Vec::new();
-        for b in &level {
-            for _ in 0..[8, 7][step] {
-                let a = rng.range(0.0, std::f32::consts::TAU);
-                let up = rng.range(-0.35, 1.0);
-                let s = (1.0 - up * up).sqrt();
-                let r = b.r * rng.range(0.36, 0.58);
-                let c = [
-                    b.c[0] + b.r * 0.86 * s * a.cos(),
-                    b.c[1] + b.r * 0.86 * up,
-                    b.c[2] + b.r * 0.86 * s * a.sin(),
-                ];
-                if c[1] - r * 0.4 > at[1] {
-                    next.push(Ball { c, r });
-                }
-            }
-        }
-        level = next;
-    }
-    balls.extend(&level);
-}
-
 struct Look {
-    seed: u32,
-    /// How ragged the surface is, and how soft its edge.
-    rough: f32,
-    lumpy: f32,
-    soft: f32,
     /// Opacity per unit of length.
     thick: f32,
     /// Camera looks up by this slope.
     tilt: f32,
 }
 
-/// Torn, streaky cloud in a thin sheet, for middling heights.
-fn streaks(width: usize, seed: u32) -> Block {
+/// How one kind of cloud is shaped.
+struct Mass {
+    seed: u32,
+    /// Clumps across the texture, and how flat they are.
+    clumps: i32,
+    flat: f32,
+    /// More of it covers more sky.
+    cover: f32,
+    /// Weight of the clump, of round lumps on it, and of torn detail.
+    clump: f32,
+    lumps: f32,
+    lump_size: i32,
+    torn: f32,
+    /// How far wind has pulled the detail sideways.
+    comb: f32,
+    soft: f32,
+    /// Where in the picture it hangs, from and to.
+    low: [f32; 2],
+    high: [f32; 2],
+}
+
+/// Broad cloud with torn edges, the way a layer looks from below.
+fn mass(width: usize, m: &Mass) -> Block {
     let mut b = Block::new(width);
     let (n, cell, layer) = (b.n, b.cell, b.layer());
     b.d.par_chunks_mut(layer).enumerate().for_each(|(yi, plane)| {
         let y = (yi as f32 + 0.5) * cell;
+        let edge = smooth(m.low[0], m.low[1], y) * (1.0 - smooth(m.high[0], m.high[1], y));
         for z in 0..n[2] {
+            let pz = (z as f32 + 0.5) * cell;
+            let t = (pz - 0.17) / 0.15;
+            let slab = 1.0 - t * t;
+            if slab <= 0.0 {
+                continue;
+            }
             for x in 0..n[0] {
-                let p = [(x as f32 + 0.5) * cell, y, (z as f32 + 0.5) * cell];
-                let lean = 0.05 * perlin(p.map(|v| v * 5.0), 5, seed + 3);
-                let q = [p[0], (p[1] + lean) * 3.0, p[2] * 1.6];
-                let big = fbm(q, 4, 3, seed);
-                // Each band has a firm top and trails off below.
-                let band = ((p[1] + lean) * 9.0 + 0.6 * big).fract();
-                let band = smooth(0.0, 0.55, band) * (1.0 - smooth(0.82, 1.0, band));
-                let torn = fbm([q[0], q[1] * 0.75, q[2]], 14, 6, seed + 20);
-                let edge = smooth(0.03, 0.16, y) * (1.0 - smooth(0.40, 0.49, y));
-                let near = smooth(0.0, 0.08, p[2]) * (1.0 - smooth(0.26, 0.35, p[2]));
-                let v = 0.9 * big + 0.55 * band + 0.75 * torn - 0.30 - 0.7 * (1.0 - edge * near);
-                let d = smooth(0.0, 0.5, v);
-                plane[z * n[0] + x] = d;
+                let p = [(x as f32 + 0.5) * cell, y, pz];
+                // Bend everything by a slow swirl first, then a finer one: that is what
+                // turns round noise into cloud that looks blown about.
+                let w = p.map(|v| v * 5.0);
+                let slow = [perlin(w, 5, m.seed + 1), perlin(w, 5, m.seed + 2)];
+                let w = p.map(|v| v * 17.0);
+                let fast = [perlin(w, 17, m.seed + 3), perlin(w, 17, m.seed + 4)];
+                let q = [
+                    p[0] + 0.040 * slow[0] + 0.010 * fast[0],
+                    p[1] + 0.022 * slow[1] + 0.007 * fast[1],
+                    p[2] + 0.020 * slow[1],
+                ];
+                let big = fbm([q[0], q[1] * m.flat, q[2] * 0.8], m.clumps, 3, m.seed);
+                let v = m.cover + m.clump * big - 0.75 * (1.0 - slab) - 1.1 * (1.0 - edge);
+                if v < -0.55 {
+                    continue;
+                }
+                let lump = billows([q[0], q[1] * m.flat.sqrt(), q[2]], m.lump_size, 3, m.seed + 30) - 0.5;
+                let torn = fbm([q[0], q[1] * m.comb, q[2]], 16, 5, m.seed + 40);
+                let v = v + m.lumps * lump + m.torn * torn;
+                let d = smooth(0.0, m.soft, v);
+                plane[z * n[0] + x] = d * (0.25 + 0.75 * d);
             }
         }
     });
     b
 }
 
-fn density(width: usize, balls: &[Ball], look: &Look) -> Block {
-    let mut b = Block::new(width);
-    let (n, cell, layer) = (b.n, b.cell, b.layer());
-    b.d.par_chunks_mut(layer).enumerate().for_each(|(yi, plane)| {
-        let y = (yi as f32 + 0.5) * cell;
-        // How deep inside the nearest ball, relative to its size.
-        let mut depth = vec![-1.0f32; layer];
-        for ball in balls {
-            let reach = ball.r * 1.35;
-            let dy = y - ball.c[1];
-            if dy.abs() >= reach {
-                continue;
-            }
-            let half = (reach * reach - dy * dy).sqrt();
-            let z0 = (((ball.c[2] - half) / cell) as i32).max(0);
-            let z1 = (((ball.c[2] + half) / cell) as i32).min(n[2] as i32 - 1);
-            let x0 = ((ball.c[0] - half) / cell).floor() as i32;
-            let x1 = ((ball.c[0] + half) / cell).ceil() as i32;
-            for z in z0..=z1 {
-                let dz = (z as f32 + 0.5) * cell - ball.c[2];
-                for x in x0..=x1 {
-                    let dx = (x as f32 + 0.5) * cell - ball.c[0];
-                    let v = 1.0 - ((dx * dx + dy * dy + dz * dz).sqrt() / ball.r);
-                    // Small balls count a little less, so they read as texture.
-                    let v = v * (0.35 + 0.65 * (ball.r / 0.06).min(1.0));
-                    let slot = &mut depth[z as usize * n[0] + x.rem_euclid(n[0] as i32) as usize];
-                    *slot = slot.max(v);
-                }
-            }
-        }
-        for z in 0..n[2] {
-            for x in 0..n[0] {
-                let v = depth[z * n[0] + x];
-                if v <= -0.35 {
-                    continue;
-                }
-                let p = [(x as f32 + 0.5) * cell, y, (z as f32 + 0.5) * cell];
-                let warp = 0.012 * perlin(p.map(|v| v * 24.0), 24, look.seed + 9);
-                let q = [p[0] + warp, p[1] - warp, p[2] + warp];
-                let lump = billows(q, 22, 3, look.seed) - 0.55;
-                let wisp = fbm(q, 18, 6, look.seed + 40);
-                // Bases are ragged and thin, tops are firm.
-                let fine = billows(q, 90, 2, look.seed + 60) - 0.55;
-                let v = v + look.rough * (lump * look.lumpy + wisp * 0.95 + fine * 0.22);
-                let d = smooth(0.0, look.soft, v);
-                plane[z * n[0] + x] = d * (0.35 + 0.65 * d);
-            }
-        }
-    });
-    b
+/// Name, shape, opacity per unit of length, and how far up the camera looks.
+fn masses() -> [(&'static str, Mass, f32, f32); 3] {
+    [
+        ("patches", Mass { seed: 561, clumps: 4, flat: 1.7, cover: 0.05, clump: 2.1, lumps: 0.95, lump_size: 9,
+            torn: 0.90, comb: 1.4, soft: 0.70, low: [0.02, 0.12], high: [0.38, 0.49] }, 70.0, 0.30),
+        ("bands", Mass { seed: 640, clumps: 3, flat: 4.2, cover: 0.08, clump: 1.8, lumps: 0.6, lump_size: 13,
+            torn: 1.05, comb: 2.8, soft: 0.85, low: [0.03, 0.10], high: [0.40, 0.48] }, 50.0, 0.22),
+        ("storm", Mass { seed: 820, clumps: 3, flat: 1.4, cover: 0.55, clump: 1.7, lumps: 1.7, lump_size: 5,
+            torn: 0.55, comb: 1.2, soft: 0.50, low: [0.02, 0.14], high: [0.60, 0.70] }, 90.0, 0.30),
+    ]
 }
 
 fn smooth(a: f32, b: f32, x: f32) -> f32 {
@@ -328,43 +278,6 @@ fn spread(img: &mut [[f32; 4]], w: usize, h: usize) {
     }
 }
 
-/// Separate heaps with sky between them.
-fn cumulus(seed: u32) -> Vec<Ball> {
-    let mut rng = Rng(seed);
-    let mut balls = Vec::new();
-    let n = 7;
-    for i in 0..n {
-        let x = (i as f32 + rng.range(0.25, 0.75)) / n as f32;
-        let w = rng.range(0.13, 0.29);
-        let h = w * rng.range(0.36, 0.54);
-        let y = [0.10, 0.27, 0.15, 0.31, 0.08, 0.23, 0.18][i % 7] + rng.range(-0.02, 0.02);
-        heap(&mut rng, [x, y, rng_depth(i)], w, h, &mut balls);
-    }
-    balls
-}
-
-fn rng_depth(i: usize) -> f32 {
-    [0.13, 0.23, 0.18, 0.25, 0.15][i % 5]
-}
-
-/// A closed bank, billowing along its lower edge.
-fn bank(seed: u32) -> Vec<Ball> {
-    let mut rng = Rng(seed);
-    let mut balls = Vec::new();
-    for row in 0..5 {
-        let n = [6, 7, 8, 9, 9][row];
-        for i in 0..n {
-            let x = (i as f32 + rng.range(0.0, 1.0)) / n as f32;
-            let w = rng.range(0.18, 0.32);
-            let h = w * rng.range(0.40, 0.62);
-            let y = 0.05 + 0.085 * row as f32 + rng.range(-0.03, 0.03);
-            let z = 0.13 + 0.03 * row as f32 + rng.range(-0.02, 0.02);
-            heap(&mut rng, [x, y, z], w, h, &mut balls);
-        }
-    }
-    balls
-}
-
 fn save(path: &Path, w: usize, h: usize, px: &[[f32; 4]]) {
     let bytes: Vec<u8> =
         px.iter().flatten().map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect();
@@ -384,22 +297,14 @@ fn main() {
     if job == "pack" {
         return pack(out, Path::new(&args.next().expect("file to write")));
     }
-    let width: usize = args.next().map_or(2048, |v| v.parse().unwrap());
+    let width: usize = args.next().map_or(1536, |v| v.parse().unwrap());
     let only = args.next();
     let want = |n: &str| only.as_deref().map_or(true, |o| o == n);
-    if want("cumulus") {
-        let look = Look { seed: 11, rough: 0.8, lumpy: 0.55, soft: 0.36, thick: 170.0, tilt: 0.18 };
-        let block = density(width, &cumulus(5), &look);
-        save(&out.join("cumulus.png"), width, width / 2, &photograph(block, &look));
-    }
-    if want("bank") {
-        let look = Look { seed: 77, rough: 0.9, lumpy: 0.45, soft: 0.42, thick: 110.0, tilt: 0.22 };
-        let block = density(width, &bank(21), &look);
-        save(&out.join("bank.png"), width, width / 2, &photograph(block, &look));
-    }
-    if want("streaks") {
-        let look = Look { seed: 0, rough: 0.0, lumpy: 0.0, soft: 0.0, thick: 55.0, tilt: 0.35 };
-        save(&out.join("streaks.png"), width, width / 2, &photograph(streaks(width, 400), &look));
+    for (name, m, thick, tilt) in masses() {
+        if want(name) {
+            let look = Look { thick, tilt };
+            save(&out.join(format!("{name}.png")), width, width / 2, &photograph(mass(width, &m), &look));
+        }
     }
     if want("sheets") {
         save(&out.join("sheets.png"), width, width / 2, &sheets(width));
@@ -455,7 +360,7 @@ fn smaller(w: usize, h: usize, px: &[u8]) -> Vec<u8> {
 /// All the drawings as one compressed BC7 texture array, the way src/weather.rs reads it:
 /// width, height, slices and mips as u32, then every level of every slice.
 fn pack(from: &Path, to: &Path) {
-    let names = ["cumulus", "bank", "streaks", "sheets"];
+    let names = ["patches", "storm", "bands", "sheets"];
     let mut out = Vec::new();
     for (i, name) in names.iter().enumerate() {
         let file = File::open(from.join(format!("{name}.png"))).unwrap();
@@ -463,8 +368,8 @@ fn pack(from: &Path, to: &Path) {
         let mut px = vec![0; reader.output_buffer_size()];
         let info = reader.next_frame(&mut px).unwrap();
         let (mut w, mut h) = (info.width as usize, info.height as usize);
-        // Down to 4 pixels high, the smallest whole block.
-        let mips = h.ilog2() - 1;
+        // As long as both sides are whole blocks of 4 pixels.
+        let mips = w.trailing_zeros().min(h.trailing_zeros()) - 1;
         if i == 0 {
             for v in [w as u32, h as u32, names.len() as u32, mips] {
                 out.extend(v.to_le_bytes());
