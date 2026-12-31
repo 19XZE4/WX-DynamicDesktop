@@ -708,7 +708,7 @@ impl Renderer {
             star_angle: sky.star_angle,
             drift: scene.drift,
             wind: crate::state::screen_wind(weather, sky.morning_on_left),
-            lightning: scene.lightning as u32 as f32,
+            lightning: scene.lightning,
             ground: scene.ground,
             tall,
             left: scene.view.left,

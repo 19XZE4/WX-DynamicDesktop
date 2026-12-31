@@ -42,6 +42,8 @@ pub struct Settings {
     pub location: Location,
     pub battery: Battery,
     pub lightning: bool,
+    /// Stand still on a monitor that is hidden behind windows.
+    pub pause_covered: bool,
     pub monitors: Monitors,
     pub lock_screen: bool,
 }
@@ -52,6 +54,7 @@ impl Default for Settings {
             location: Location::Automatic,
             battery: Battery::Still,
             lightning: true,
+            pause_covered: true,
             monitors: Monitors::Span,
             lock_screen: false,
         }
@@ -121,6 +124,7 @@ impl Settings {
             location: pick(self.location, default.location, saved.location),
             battery: pick(self.battery, default.battery, saved.battery),
             lightning: pick(self.lightning, default.lightning, saved.lightning),
+            pause_covered: pick(self.pause_covered, default.pause_covered, saved.pause_covered),
             lock_screen: pick(self.lock_screen, default.lock_screen, saved.lock_screen),
             monitors: pick(self.monitors, default.monitors, saved.monitors),
         }
@@ -201,6 +205,7 @@ fn format(settings: &Settings) -> String {
         Battery::Still => "unplugged = still\n",
     };
     text += if settings.lightning { "lightning = on\n" } else { "lightning = off\n" };
+    text += if settings.pause_covered { "covered = pause\n" } else { "covered = run\n" };
     text += match settings.monitors {
         Monitors::Span => "monitors = span\n",
         Monitors::Each => "monitors = each\n",
@@ -222,6 +227,8 @@ fn parse(text: &str) -> Settings {
             ("unplugged", "still") => settings.battery = Battery::Still,
             ("lightning", "on") => settings.lightning = true,
             ("lightning", "off") => settings.lightning = false,
+            ("covered", "pause") => settings.pause_covered = true,
+            ("covered", "run") => settings.pause_covered = false,
             ("monitors", "span") => settings.monitors = Monitors::Span,
             ("monitors", "each") => settings.monitors = Monitors::Each,
             ("lock_screen", "on") => settings.lock_screen = true,
@@ -255,6 +262,7 @@ mod tests {
             },
             battery: Battery::Full,
             lightning: false,
+            pause_covered: false,
             monitors: Monitors::Each,
             lock_screen: true,
         };

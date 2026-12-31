@@ -91,7 +91,7 @@ fn report(step: usize) -> Result<String> {
                 weather: conditions,
                 drift: [wind[0] * time, wind[1] * time],
                 air: crate::state::move_air([0.0; 2], &conditions, time),
-                lightning: true,
+                lightning: 1.0,
                 view: Default::default(),
                 ground: 1.0,
             };
