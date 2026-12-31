@@ -1,4 +1,4 @@
-//! One HTTPS request at a time through WinHTTP, which is part of Windows: it brings its own
+//! One web request at a time through WinHTTP, which is part of Windows: it brings its own
 //! encryption, certificates and proxy settings, so the app doesn't have to.
 
 /// Replies are a few kilobytes; anything near this size is not one.
@@ -16,17 +16,42 @@ pub struct Reply {
     pub date: Option<f64>,
 }
 
+/// Where a request goes, in the pieces that WinHTTP wants.
+pub struct Url {
+    /// Encrypted. Always, except inside one's own network.
+    pub secure: bool,
+    pub host: String,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub port: u16,
+    /// With the query. May hold a key, so it stays out of the log.
+    pub path: String,
+    /// Say which program is asking. Only for services that turn others away.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub named: bool,
+}
+
+impl Url {
+    pub fn new(host: &str, path: String) -> Url {
+        Url { secure: true, host: host.into(), port: 443, path, named: false }
+    }
+}
+
 #[derive(Debug)]
 pub enum Error {
-    /// Nothing sensible came back: no connection, a sign-in page, a broken reply.
+    /// Nothing came back.
     NoAnswer(String),
+    /// Something came back, but no weather: a sign-in page, a broken reply.
+    Unreadable(String),
     /// The service answered that it won't, for now.
     Refused(String),
+    /// It says that the request is wrong or not allowed.
+    Denied(String),
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let (Error::NoAnswer(why) | Error::Refused(why)) = self;
+        let (Error::NoAnswer(why) | Error::Unreadable(why) | Error::Refused(why) | Error::Denied(why)) =
+            self;
         f.write_str(why)
     }
 }
@@ -42,14 +67,17 @@ fn date(text: &str) -> Option<f64> {
     let year: i64 = parts.next()?.parse().ok().filter(|y| (1970..=9999).contains(y))?;
     let mut time = parts.next()?.split(':').map(|n| n.parse::<u32>().ok());
     let (hour, minute, second) = (time.next()??, time.next()??, time.next()??);
-    // Days since 1970, counting years from March so that leap days come last.
+    Some(days(year, month, day) as f64 * 86_400.0 + f64::from(hour) * 3600.0 + f64::from(minute) * 60.0 + f64::from(second))
+}
+
+/// Days since 1970, counting years from March so that leap days come last.
+pub fn days(year: i64, month: i64, day: i64) -> i64 {
     let (y, m) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
-    let days = y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + day - 1 - 719_468;
-    Some(days as f64 * 86_400.0 + f64::from(hour) * 3600.0 + f64::from(minute) * 60.0 + f64::from(second))
+    y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + day - 1 - 719_468
 }
 
 #[cfg(windows)]
-pub fn get(host: &str, path: &str) -> Result<Reply, Error> {
+pub fn get(url: &Url) -> Result<Reply, Error> {
     use std::ffi::c_void;
     use windows::core::{w, Error as Failure, HSTRING, PCWSTR};
     use windows::Win32::Networking::WinHttp::*;
@@ -68,30 +96,32 @@ pub fn get(host: &str, path: &str) -> Result<Reply, Error> {
         }
     }
 
+    let host = &url.host[..];
     let started = std::time::Instant::now();
     let mut step = "connecting";
     let mut run = || -> Result<(u32, Option<f64>, Vec<u8>), Failure> {
         unsafe {
             let none = PCWSTR::null();
+            let agent = if url.named { w!("live-sky-wallpaper/0.1") } else { none };
             let access = WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
-            let session = Handle::new(WinHttpOpen(none, access, none, none, 0))?;
+            let session = Handle::new(WinHttpOpen(agent, access, none, none, 0))?;
             WinHttpSetTimeouts(session.0, 10_000, 10_000, 10_000, 15_000)?;
             // No compression: a forecast is only 10 KB, and WinHTTP looks unable to unpack
             // the kind of "deflate" the forecast server prefers.
             let connection = Handle::new(WinHttpConnect(
                 session.0,
                 &HSTRING::from(host),
-                INTERNET_DEFAULT_HTTPS_PORT,
+                url.port,
                 0,
             ))?;
             let request = Handle::new(WinHttpOpenRequest(
                 connection.0,
                 w!("GET"),
-                &HSTRING::from(path),
+                &HSTRING::from(&url.path),
                 none,
                 none,
                 std::ptr::null(),
-                WINHTTP_FLAG_SECURE,
+                if url.secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) },
             ))?;
             step = "sending";
             WinHttpSendRequest(request.0, None, None, 0, 0, 0)?;
@@ -149,15 +179,16 @@ pub fn get(host: &str, path: &str) -> Result<Reply, Error> {
         let why = format!("{host} answered {status}: {why}");
         // 429 is its limit on requests; from 500 up it has trouble of its own.
         let refused = status == 429 || status >= 500;
-        return Err(if refused { Error::Refused(why) } else { Error::NoAnswer(why) });
+        return Err(if refused { Error::Refused(why) } else { Error::Denied(why) });
     }
     let body = String::from_utf8(body)
-        .map_err(|_| Error::NoAnswer(format!("{host} sent something that isn't text")))?;
+        .map_err(|_| Error::Unreadable(format!("{host} sent something that isn't text")))?;
     Ok(Reply { body, date })
 }
 
 #[cfg(not(windows))]
-pub fn get(host: &str, _path: &str) -> Result<Reply, Error> {
+pub fn get(url: &Url) -> Result<Reply, Error> {
+    let Url { secure: _, host, path: _, .. } = url;
     Err(Error::NoAnswer(format!("{host}: no network code for this system yet")))
 }
 

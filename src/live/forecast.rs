@@ -8,9 +8,10 @@ use crate::state::{Conditions, Place};
 pub const HOST: &str = "api.open-meteo.com";
 const HOUR: f64 = 3600.0;
 
-pub fn path(place: &Place) -> String {
+/// Goes behind "/v1/forecast".
+pub fn query(place: &Place) -> String {
     format!(
-        "/v1/forecast?latitude={:.2}&longitude={:.2}&timeformat=unixtime&forecast_days=7\
+        "?latitude={:.2}&longitude={:.2}&timeformat=unixtime&forecast_days=7\
          &wind_speed_unit=ms&hourly=weather_code,cloud_cover,cloud_cover_low,cloud_cover_mid,\
          cloud_cover_high,rain,showers,snowfall,visibility,relative_humidity_2m,wind_speed_10m,wind_direction_10m",
         place.latitude, place.longitude
@@ -467,10 +468,10 @@ mod tests {
 
     #[test]
     fn asks_for_a_place_to_within_a_kilometre() {
-        let asked = path(&Place { latitude: 45.52345, longitude: -122.67621 });
-        assert!(asked.starts_with("/v1/forecast?latitude=45.52&longitude=-122.68&"), "{asked}");
+        let asked = query(&Place { latitude: 45.52345, longitude: -122.67621 });
+        assert!(asked.starts_with("?latitude=45.52&longitude=-122.68&"), "{asked}");
         assert!(!asked.contains(' ') && asked.contains("&timeformat=unixtime&"));
-        let asked = air::path(&Place { latitude: 45.52345, longitude: -122.67621 });
+        let asked = air::query(&Place { latitude: 45.52345, longitude: -122.67621 });
         assert!(asked.contains("latitude=45.52&longitude=-122.68&"), "{asked}");
     }
 }

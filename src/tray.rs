@@ -12,9 +12,9 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::compat::GetSystemMetricsForDpi;
-use crate::live::{self, City, Problem};
+use crate::live::{self, City, Problem, Source};
 use crate::settings::{self, Battery, Location, Monitors, Settings};
-use crate::{city, lockscreen, pace, startup};
+use crate::{city, lockscreen, pace, source, startup};
 
 pub const MESSAGE: u32 = WM_APP + 1;
 
@@ -117,8 +117,10 @@ impl Drop for Tray {
 /// Shows the menu at the pointer and carries out what was picked.
 pub fn menu(window: HWND) -> Command {
     let settings = Settings::load();
+    let problem = live::status().problem;
     let state = State {
-        location_off: live::status().problem == Some(Problem::LocationOff),
+        location_off: problem == Some(Problem::LocationOff),
+        source_silent: matches!(problem, Some(Problem::Offline | Problem::Source)),
         settings: settings.clone(),
         paused: pace::paused(),
         start_with_windows: startup::enabled(),
@@ -150,6 +152,15 @@ pub fn menu(window: HWND) -> Command {
                 settings::update(|s| s.location = Location::City { name, latitude, longitude });
             }
         }
+        Item::SourceStandard => settings::update(|s| s.source = Source::Standard),
+        Item::SourceBackup => settings::update(|s| s.source = Source::Backup),
+        // Already chosen.
+        Item::CurrentSource => {}
+        Item::ChooseSource => {
+            if let Some(source) = source::pick(window, &settings.source) {
+                settings::update(|s| s.source = source);
+            }
+        }
         Item::BatteryFull => settings::update(|s| s.battery = Battery::Full),
         Item::BatterySlower => settings::update(|s| s.battery = Battery::Slower),
         Item::BatteryStill => settings::update(|s| s.battery = Battery::Still),
@@ -177,7 +188,7 @@ fn open(what: &HSTRING) {
 
 /// Shows the window or question that the menu is still waiting for, if there is one.
 pub fn bring_back(window: HWND) {
-    if city::bring_back() {
+    if city::bring_back() || source::bring_back() {
         return;
     }
     unsafe {
@@ -192,6 +203,8 @@ pub fn bring_back(window: HWND) {
 struct State {
     /// Windows refuses to say where the PC is.
     location_off: bool,
+    /// The chosen weather source did not answer the last time.
+    source_silent: bool,
     settings: Settings,
     paused: bool,
     start_with_windows: bool,
@@ -204,6 +217,10 @@ enum Item {
     CurrentCity,
     ChooseCity,
     LocationSettings,
+    SourceStandard,
+    SourceBackup,
+    CurrentSource,
+    ChooseSource,
     BatteryFull,
     BatterySlower,
     BatteryStill,
@@ -218,13 +235,17 @@ enum Item {
     Quit,
 }
 
-const ITEMS: [Item; 16] = {
+const ITEMS: [Item; 20] = {
     use Item::*;
     [
         Automatic,
         CurrentCity,
         ChooseCity,
         LocationSettings,
+        SourceStandard,
+        SourceBackup,
+        CurrentSource,
+        ChooseSource,
         BatteryFull,
         BatterySlower,
         BatteryStill,
@@ -280,6 +301,22 @@ unsafe fn fill(menu: HMENU, state: &State) -> Result<()> {
         separator(location)?;
         add(location, Item::LocationSettings, "&Turn on location in Windows…", Mark::None)?;
     }
+
+    let weather = submenu(menu, "&Weather source")?;
+    let mut sources = vec![
+        (Item::SourceStandard, "&Standard".to_string(), settings.source == Source::Standard),
+        (Item::SourceBackup, "&Backup (MET Norway)".to_string(), settings.source == Source::Backup),
+    ];
+    if let Source::Other(_) = settings.source {
+        sources.push((Item::CurrentSource, settings.source.name(), true));
+    }
+    for (item, mut text, chosen) in sources {
+        if chosen && state.source_silent {
+            text += " (no answer)";
+        }
+        add(weather, item, &text, Mark::radio(chosen))?;
+    }
+    add(weather, Item::ChooseSource, "&Other address…", Mark::None)?;
 
     let battery = submenu(menu, "&On battery")?;
     for (item, value, text) in [
@@ -431,9 +468,10 @@ mod tests {
 
     #[test]
     fn no_two_items_in_a_menu_share_a_key() {
-        for location_off in [false, true] {
+        for trouble in [false, true] {
             let state = State {
-                location_off,
+                location_off: trouble,
+                source_silent: trouble,
                 settings: Settings::default(),
                 paused: false,
                 start_with_windows: false,

@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::http;
+use super::http::{self, Url};
 
 /// A city to choose from. The name is ready to show: "Portland, Oregon, United States".
 #[derive(Clone, Debug, PartialEq)]
@@ -21,20 +21,31 @@ pub fn search(query: &str) -> Result<Vec<City>, String> {
     if query.is_empty() {
         return Ok(Vec::new());
     }
+    if let Some(spot) = coordinates(query) {
+        return Ok(vec![spot]);
+    }
     let path = format!("/v1/search?name={}&count=10&language=en&format=json", encode(query));
-    http::get(HOST, &path)
+    http::get(&Url::new(HOST, path))
         .and_then(|reply| {
-            serde_json::from_str(&reply.body).map_err(|e| http::Error::NoAnswer(e.to_string()))
+            serde_json::from_str(&reply.body).map_err(|e| http::Error::Unreadable(e.to_string()))
         })
         .map(|json| parse(&json))
         .map_err(|error| {
             super::note(&format!("city search failed: {error}"));
             match error {
                 http::Error::Refused(_) => "City search is busy. Try again in a few minutes.",
-                _ => "Couldn't search for cities. Check your internet connection and try again.",
+                _ => "No answer from the city search. You can also type numbers, like 45.5, -122.7",
             }
             .into()
         })
+}
+
+/// "45.5, -122.7" is a place too, and one that needs nobody to look it up.
+fn coordinates(text: &str) -> Option<City> {
+    let (north, east) = text.split_once(',')?;
+    let read = |text: &str, most: f64| text.trim().parse().ok().filter(|v: &f64| v.abs() <= most);
+    let (latitude, longitude) = (read(north, 90.0)?, read(east, 180.0)?);
+    Some(City { name: format!("{latitude}, {longitude}"), latitude, longitude })
 }
 
 fn parse(json: &Value) -> Vec<City> {
@@ -88,6 +99,15 @@ mod tests {
         let names: Vec<&str> = found.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["Portland, Oregon, United States", "Berlin, Germany"]);
         assert!(parse(&json!({ "generationtime_ms": 0.5 })).is_empty());
+    }
+
+    #[test]
+    fn takes_coordinates_without_asking() {
+        let found = search(" 45.5, -122.7 ").unwrap();
+        assert_eq!((found[0].latitude, found[0].longitude, &found[0].name[..]), (45.5, -122.7, "45.5, -122.7"));
+        for city in ["Portland, Oregon", "91, 0", "0, 181", "nan, 0", "45.5", "1, 2, 3", ","] {
+            assert!(coordinates(city).is_none(), "{city}");
+        }
     }
 
     #[test]
