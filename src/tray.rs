@@ -7,10 +7,11 @@ use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, DeleteObject, MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY,
 };
-use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::compat::GetSystemMetricsForDpi;
 use crate::live::{self, City, Problem};
 use crate::settings::{self, Battery, Location, Settings};
 use crate::{city, lockscreen, pace, startup};
