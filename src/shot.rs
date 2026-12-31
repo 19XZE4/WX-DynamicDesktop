@@ -91,6 +91,7 @@ fn draw(renderer: &Renderer, path: &str, options: &[String]) -> Result<(), Strin
     }
     if let Some(only) = scene_only {
         celestial.scenes = std::array::from_fn(|i| (i == only) as u8 as f32);
+        crate::sky::scenes::raise_sun(&mut celestial, only);
     }
     if let Some(&[l, t, r, b]) = monitors.get(monitor) {
         let views = if each { span::each(&monitors) } else { span::across(&monitors) };

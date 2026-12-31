@@ -127,11 +127,11 @@ float4 wx_fog(float4 sum, float2 uv) {
     float3 color = curve.rgb + bank * curve.a;
 
     // The sun, seen through haze and smoke: pale in the middle, and redder the farther out.
-    float shows = (parts.y + parts.z) * smoothstep(0.35, 0.85, day);
+    float shows = parts.y * haze_sun + parts.z * smoke_sun;
     [branch] if (shows > 0.0) {
         float2 to_sun = (uv - sun_screen()) * float2(aspect, 1);
         float d = dot(to_sun, to_sun);
-        float smoky = parts.z / (parts.y + parts.z);
+        float smoky = parts.z * smoke_sun / shows;
         float3 glare = lerp(float3(0.220, 0.200, 0.165), float3(0.286, 0.220, 0.098), smoky);
         color += shows * glare * exp(-d * lerp(float3(111, 193, 308), float3(83, 149, 400), smoky));
     }

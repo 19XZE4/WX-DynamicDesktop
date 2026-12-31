@@ -39,8 +39,9 @@ cbuffer SkyLight : register(b1) {
     float glare_shaft;
     float2 middle;         // of the main monitor's picture, in units of the shorter side
     float sun_beams;       // broad shafts of light round a low sun
-    float sky_mist;        // light drifting along the horizon
-    float2 mist_at;
+    float haze_sun;        // the sun as it shows through haze
+    float smoke_sun;       // and through smoke
+    float spare;
     float4 beam_phase;
 };
 
