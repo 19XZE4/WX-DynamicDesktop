@@ -2,60 +2,99 @@
 // over the finished clouds. Owner: see PARTS.md.
 //
 // All four are one picture in different colours, as in Apple's: a gradient, with soft banks
-// over the upper two thirds that slide to the left, the lower ones faster. The colours and
-// speeds are measured from recordings (project memory, weather-effects). Behind haze and
-// smoke the sun still shows.
-// `air` starts again after 10, so a texture may only move by whole tenths of it.
+// over the upper two thirds that slide to the left, and a thinner sheet that crosses the lower
+// ones about three times as fast. Everything here is fitted to Apple's: docs/APPLE-FOG.md.
+// `air` and `wisps` start again after 10, so a texture may only move by whole tenths of them.
 
-// Colours at four heights, from the top of the screen to the bottom.
-static const float4 WX_AIR_AT = float4(0.0, 0.37, 0.68, 1.0);
-static const float3 WX_AIR_DAY[4][4] = {
-    { float3(0.500, 0.540, 0.608), float3(0.498, 0.532, 0.590), float3(0.380, 0.414, 0.476), float3(0.345, 0.378, 0.435) },
-    { float3(0.785, 0.735, 0.685), float3(0.782, 0.770, 0.752), float3(0.604, 0.630, 0.632), float3(0.478, 0.516, 0.522) },
-    { float3(0.690, 0.692, 0.750), float3(0.686, 0.668, 0.694), float3(0.478, 0.444, 0.462), float3(0.376, 0.312, 0.300) },
-    { float3(0.722, 0.648, 0.582), float3(0.666, 0.592, 0.532), float3(0.566, 0.482, 0.424), float3(0.545, 0.440, 0.376) },
+// Rows: fog, haze, smoke, dust. Each has 11 control points of a curve from the top of the
+// screen to the bottom. By day: colour, and how much the banks stand out from it. By night:
+// colour, and how much of the banks is the fast sheet, the same by day.
+static const float4 WX_AIR_DAY[4][11] = {
+    {
+        float4(0.413, 0.445, 0.510, 0.0026), float4(0.514, 0.565, 0.623, 0.0107), float4(0.489, 0.535, 0.598, 0.0063),
+        float4(0.464, 0.502, 0.555, 0.0286), float4(0.552, 0.593, 0.645, 0.0202), float4(0.400, 0.439, 0.493, 0.0294),
+        float4(0.388, 0.429, 0.481, 0.0176), float4(0.358, 0.397, 0.452, -0.0060), float4(0.352, 0.390, 0.444, 0.0042),
+        float4(0.347, 0.387, 0.433, -0.0053), float4(0.345, 0.381, 0.450, 0.0176),
+    },
+    {
+        float4(0.806, 0.744, 0.680, -0.0890), float4(0.775, 0.735, 0.683, 0.0358), float4(0.782, 0.740, 0.682, -0.0141),
+        float4(0.782, 0.749, 0.705, 0.0525), float4(0.813, 0.813, 0.788, 0.0126), float4(0.720, 0.732, 0.726, 0.0049),
+        float4(0.640, 0.664, 0.659, 0.0164), float4(0.574, 0.602, 0.598, -0.0052), float4(0.521, 0.558, 0.561, 0.0035),
+        float4(0.464, 0.499, 0.496, -0.0043), float4(0.427, 0.460, 0.469, 0.0143),
+    },
+    {
+        float4(0.711, 0.738, 0.734, 0.0105), float4(0.683, 0.690, 0.739, 0.0100), float4(0.685, 0.684, 0.702, 0.0162),
+        float4(0.687, 0.681, 0.694, 0.0526), float4(0.734, 0.727, 0.741, 0.0133), float4(0.576, 0.568, 0.585, 0.0339),
+        float4(0.502, 0.484, 0.500, 0.0231), float4(0.446, 0.409, 0.418, -0.0097), float4(0.408, 0.357, 0.345, 0.0067),
+        float4(0.365, 0.298, 0.281, -0.0084), float4(0.347, 0.266, 0.229, 0.0277),
+    },
+    {
+        float4(0.604, 0.548, 0.469, -0.0212), float4(0.729, 0.664, 0.589, 0.0182), float4(0.712, 0.649, 0.580, 0.0172),
+        float4(0.652, 0.585, 0.519, 0.0172), float4(0.690, 0.626, 0.563, 0.0153), float4(0.593, 0.524, 0.460, 0.0121),
+        float4(0.569, 0.496, 0.433, 0.0095), float4(0.563, 0.481, 0.412, -0.0028), float4(0.544, 0.460, 0.388, 0.0021),
+        float4(0.543, 0.445, 0.380, -0.0027), float4(0.531, 0.444, 0.349, 0.0091),
+    },
 };
-static const float3 WX_AIR_NIGHT[4][4] = {
-    { float3(0.176, 0.208, 0.271), float3(0.235, 0.267, 0.325), float3(0.160, 0.186, 0.243), float3(0.145, 0.176, 0.239) },
-    { float3(0.133, 0.130, 0.126), float3(0.231, 0.224, 0.218), float3(0.190, 0.186, 0.180), float3(0.153, 0.145, 0.137) },
-    { float3(0.150, 0.146, 0.150), float3(0.216, 0.204, 0.206), float3(0.170, 0.158, 0.158), float3(0.138, 0.116, 0.112) },
-    { float3(0.169, 0.157, 0.149), float3(0.216, 0.192, 0.174), float3(0.163, 0.147, 0.131), float3(0.157, 0.137, 0.125) },
+// Smoke at night is a guess, for want of a recording.
+static const float4 WX_AIR_NIGHT[4][11] = {
+    {
+        float4(0.199, 0.216, 0.276, 0.0147), float4(0.175, 0.200, 0.265, 0.0028), float4(0.197, 0.227, 0.287, -0.0206),
+        float4(0.219, 0.244, 0.308, 0.2163), float4(0.262, 0.293, 0.352, 0.2303), float4(0.209, 0.232, 0.286, 0.3897),
+        float4(0.158, 0.176, 0.234, -0.0101), float4(0.159, 0.182, 0.236, 0.0047), float4(0.150, 0.167, 0.225, -0.0035),
+        float4(0.156, 0.178, 0.229, 0.0045), float4(0.145, 0.154, 0.226, -0.0151),
+    },
+    {
+        float4(0.137, 0.131, 0.121, -0.0134), float4(0.112, 0.105, 0.097, 0.0114), float4(0.164, 0.155, 0.148, -0.0274),
+        float4(0.222, 0.215, 0.207, 0.2112), float4(0.252, 0.243, 0.235, 0.2143), float4(0.236, 0.238, 0.229, 0.7487),
+        float4(0.201, 0.202, 0.192, -0.1774), float4(0.173, 0.173, 0.165, 0.0822), float4(0.137, 0.139, 0.129, -0.0579),
+        float4(0.123, 0.121, 0.116, 0.0727), float4(0.104, 0.111, 0.091, -0.2414),
+    },
+    {
+        float4(0.131, 0.137, 0.136, 0.0310), float4(0.105, 0.102, 0.106, -0.0058), float4(0.151, 0.149, 0.155, -0.0044),
+        float4(0.201, 0.200, 0.204, 0.0918), float4(0.245, 0.235, 0.235, 0.0856), float4(0.203, 0.200, 0.197, 0.1284),
+        float4(0.177, 0.169, 0.165, -0.0224), float4(0.155, 0.144, 0.138, 0.0092), float4(0.122, 0.110, 0.099, -0.0063),
+        float4(0.110, 0.094, 0.088, 0.0078), float4(0.100, 0.091, 0.068, -0.0259),
+    },
+    {
+        float4(0.210, 0.167, 0.141, -0.2449), float4(0.139, 0.124, 0.128, 0.0855), float4(0.210, 0.193, 0.179, -0.0977),
+        float4(0.223, 0.197, 0.185, 0.4380), float4(0.229, 0.201, 0.183, 0.4774), float4(0.201, 0.175, 0.151, 0.7671),
+        float4(0.173, 0.150, 0.129, 0.1235), float4(0.159, 0.143, 0.132, -0.0574), float4(0.139, 0.122, 0.110, 0.0397),
+        float4(0.140, 0.126, 0.115, -0.0496), float4(0.153, 0.130, 0.118, 0.1642),
+    },
 };
 
-// A bank of fog: `wide` is one turn of the texture in units of the shorter side, `speed` how many of
-// them pass while `air` grows by one. Pressed flat, as Apple's are.
-float wx_bank(float2 at, float wide, float speed, float2 from) {
-    float2 p = float2(at.x / wide + air * speed, at.y * 1.25 / wide) + from;
+// The curves at one height: `down` is 0 at the top, 1 at the bottom. Alpha is how much the banks
+// stand out, half as much by night.
+float4 wx_air_at(float4 parts, float down, float bright, out float quick) {
+    float at = saturate(down) * 8.0;
+    int from = min((int)at, 7);
+    float f = at - from;
+    float g = 1.0 - f;
+    float4 weights = float4(g * g * g, (3.0 * f - 6.0) * f * f + 4.0, (3.0 * g - 6.0) * g * g + 4.0, f * f * f) / 6.0;
+    float4 day_side = 0;
+    float4 night_side = 0;
+    for (int i = 0; i < 4; i++) {
+        for (int k = 0; k < 4; k++) {
+            float share = weights[i] * parts[k];
+            day_side += share * WX_AIR_DAY[k][from + i];
+            night_side += share * WX_AIR_NIGHT[k][from + i];
+        }
+    }
+    quick = saturate(night_side.a);
+    return float4(lerp(night_side.rgb, day_side.rgb, bright), max(0.0, day_side.a) * lerp(0.47, 1.0, bright));
+}
+
+// Banks of fog, 0 on average: `wide` is one turn of the texture in units of the shorter side,
+// `turns` how many of them have passed.
+float wx_bank(float2 at, float wide, float turns, float2 from) {
+    float2 p = float2(at.x / wide + turns, at.y / wide) + from;
     p.y = 1.0 - abs(1.0 - 2.0 * frac(p.y * 0.5));   // back and forth: the texture ends there
     // The level whose texels are the size of the pixels drawn here.
     float level = max(0.0, log2(1536.0 / (wide * size.y / tall)));
-    return cloud_shapes.SampleLevel(linear_wrap_u, float3(p, 3), level).g;
+    return cloud_shapes.SampleLevel(linear_wrap_u, float3(p, 3), level).g - 0.495;
 }
 
-// The even colour of the air at the four heights, the same for every pixel.
-struct WxAir {
-    float3 top, upper, lower, bottom;
-};
-
-WxAir wx_air() {
-    float4 parts = float4(fog, haze, smoke, dust);
-    parts /= max(dot(parts, 1.0), 0.004);
-    // It stays bright until the sun is well down.
-    float bright = pow(saturate(day), 0.6);
-    float3 stops[4];
-    for (int s = 0; s < 4; s++) {
-        stops[s] = 0;
-        for (int k = 0; k < 4; k++) stops[s] += parts[k] * lerp(WX_AIR_NIGHT[k][s], WX_AIR_DAY[k][s], bright);
-    }
-    WxAir air_colors;
-    air_colors.top = stops[0];
-    air_colors.upper = stops[1];
-    air_colors.lower = stops[2];
-    air_colors.bottom = stops[3];
-    return air_colors;
-}
-
-float4 wx_fog(float4 sum, float2 uv, WxAir air_colors) {
+float4 wx_fog(float4 sum, float2 uv) {
     float4 parts = float4(fog, haze, smoke, dust);
     float total = dot(parts, 1.0);
     if (total <= 0.004) return sum;
@@ -65,41 +104,35 @@ float4 wx_fog(float4 sum, float2 uv, WxAir air_colors) {
     // Each condition starts elsewhere, so that they do not share the same shapes.
     at.x += dot(parts, float4(0.0, 1.1, 2.3, 3.4));
 
+    // It stays bright until the sun is well down.
     float bright = pow(saturate(day), 0.6);
-    float3 color = lerp(air_colors.top, air_colors.upper, smoothstep(-0.05, WX_AIR_AT.y, down));
-    color = lerp(color, air_colors.lower, smoothstep(WX_AIR_AT.y - 0.02, WX_AIR_AT.z + 0.05, down));
-    color = lerp(color, air_colors.bottom, smoothstep(WX_AIR_AT.z - 0.12, WX_AIR_AT.w + 0.1, down));
+    float quick;
+    float4 curve = wx_air_at(parts, down, bright, quick);
 
-    // Banks: a far one high up, and a near one that hangs lower and passes faster. The small
-    // tufts on both ride along with them.
-    float2 bend = cloud_shapes.SampleLevel(linear_wrap_u, float3(at.x / 1.7 + air * 1.3, at.y / 1.7 + 0.1, 3), 2).ba - 0.5;
-    bend *= float2(0.05, 0.04);
-    float far = 0.62 * wx_bank(at, 1.5, 4.1, float2(0.0, 0.05) + bend)
-        + 0.38 * wx_bank(at, 0.75, 8.2, float2(0.21, 0.02) + bend) - 0.5;
-    float near = 0.62 * wx_bank(at, 1.3, 9.2, float2(0.43, 0.10) - bend)
-        + 0.38 * wx_bank(at, 0.65, 18.4, float2(0.67, -0.20) - bend) - 0.5;
-    // Brighter tufts stand out more than darker gaps.
-    far *= far > 0.0 ? 1.35 : 0.85;
-    near *= near > 0.0 ? 1.35 : 0.85;
-    // No edge below: the near bank thins out over a third of the screen, unevenly.
-    float hang = 0.62 + 0.22 * far;
-    float high = 1.0 - smoothstep(0.25, 0.65, down);
-    float low = smoothstep(0.02, 0.34, down) * (1.0 - smoothstep(hang - 0.28, hang + 0.16, down));
-    float bank = far * high * 0.8 + near * low;
-    color *= 1.0 + bank * dot(parts, float4(0.50, 0.28, 0.40, 0.34)) * lerp(1.25, 1.0, bright);
+    // At fog's pace these pass at 0.018, 0.022 and 0.061 of the shorter side a second.
+    float bank = 0;
+    [branch] if (curve.a > 0.0005) {
+        float high = 0.70 * wx_bank(at, 0.80, air * 8.5, float2(0.11, 0.14)) + 0.50 * wx_bank(at, 0.40, air * 17.0, float2(0.11, 1.5));
+        float low = 0.85 * wx_bank(at, 1.10, air * 7.7, float2(0.43, 0.18)) + 0.45 * wx_bank(at, 0.55, air * 15.4, float2(0.43, -0.273));
+        float thin = 0.75 * wx_bank(at, 0.90, wisps * 26.0, float2(0.67, 0.14)) + 0.80 * wx_bank(at, 0.45, wisps * 52.0, float2(0.67, -0.333));
+        float slow = lerp(high, low, smoothstep(0.12, 0.32, down));
+        bank = (slow * sqrt(1.0 - quick) + thin * sqrt(quick)) / 0.12;
+        // Pale tufts stand out more than the gaps between them.
+        bank *= bank > 0.0 ? 1.15 : 0.9;
+    }
+    // Pale cloud over the gradient: the same amount more of every colour.
+    float3 color = curve.rgb + bank * curve.a;
 
-    // The sun, seen through haze and smoke.
+    // The sun, seen through haze and smoke: pale in the middle, and redder the farther out.
     float shows = (parts.y + parts.z) * smoothstep(0.35, 0.85, day);
-    if (shows > 0.0) {
+    [branch] if (shows > 0.0) {
         float2 to_sun = (uv - sun_screen()) * float2(aspect, 1);
-        float d = dot(to_sun, to_sun) * (1.0 - 0.5 * bank);
-        // The lens gives the glare a few blunt points.
-        float points = 1.0 + 0.09 * cos(7.0 * atan2(to_sun.y, to_sun.x + 1e-5) + 0.6);
-        color = lerp(color, float3(0.86, 0.75, 0.66), shows * 0.45 * exp(-d * 18.0));
-        color = lerp(color, float3(0.95, 0.80, 0.65), shows * 0.70 * exp(-d * 80.0));
-        color = lerp(color, float3(1.00, 0.93, 0.84), shows * saturate(1.6 * exp(-d * 340.0 * points)));
+        float d = dot(to_sun, to_sun);
+        float smoky = parts.z / (parts.y + parts.z);
+        float3 glare = lerp(float3(0.220, 0.200, 0.165), float3(0.286, 0.220, 0.098), smoky);
+        color += shows * glare * exp(-d * lerp(float3(111, 193, 308), float3(83, 149, 400), smoky));
     }
 
     float a = smoothstep(0.0, 0.75, total);
-    return wx_over(sum, float4(color * a, a));
+    return wx_over(sum, float4(saturate(color) * a, a));
 }

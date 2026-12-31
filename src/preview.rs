@@ -68,7 +68,7 @@ struct Preview {
 
     seconds: f64,
     drift: [f32; 2],
-    air: f32,
+    air: [f32; 2],
     last: Instant,
 }
 
@@ -410,7 +410,7 @@ fn start() -> Result<()> {
             last_error: String::new(),
             seconds: 0.0,
             drift: crate::state::first_drift(),
-            air: 0.0,
+            air: [0.0; 2],
             last: Instant::now(),
         };
         log::write(&format!("preview: {} at {place:?}", preview.renderer.adapter));

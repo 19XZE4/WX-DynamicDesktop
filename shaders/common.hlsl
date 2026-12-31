@@ -39,7 +39,8 @@ cbuffer Scene : register(b0) {
 
     float sleet;        // how much of the rain is sleet, 0 to 1
     float hail;         // an amount; takes the place of rain
-    float2 unused;
+    float wisps;        // like `air`, for the thin fast sheet that crosses the banks
+    float unused;
 };
 
 Texture2D clouds_texture : register(t0);        // the finished half-resolution clouds
