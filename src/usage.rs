@@ -195,7 +195,7 @@ impl Meter {
 
 const MB: f64 = 1024.0 * 1024.0;
 
-fn processor_time() -> Duration {
+pub fn processor_time() -> Duration {
     let mut t = [FILETIME::default(); 4];
     let [made, ended, kernel, user] = &mut t;
     unsafe {

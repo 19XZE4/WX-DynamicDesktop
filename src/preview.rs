@@ -16,6 +16,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::live::Live;
+use crate::recovery::Recovery;
 use crate::render::{Renderer, Surface};
 use crate::settings::Settings;
 use crate::sky::{self, scenes};
@@ -44,6 +45,7 @@ struct Preview {
     focus: HWND,
     font: HFONT,
     renderer: Renderer,
+    recovery: Recovery,
     /// The picture has its own child window, replaced whenever the size changes.
     picture: Option<(HWND, Surface, (i32, i32))>,
 
@@ -119,10 +121,15 @@ impl Preview {
         self.drift = state::drifted(self.drift, wind, passed as f32);
         self.air = state::move_air(self.air, &self.weather, passed as f32);
 
+        if !self.recovery.ready(now) {
+            return;
+        }
         if let Err(error) = self.draw() {
             log::write(&format!("preview: {error}"));
             self.drop_picture();
-            if let Ok(renderer) = Renderer::new() {
+            self.recovery.failed(now);
+            let software = self.recovery.software(now);
+            if let Ok(renderer) = if software { Renderer::software() } else { Renderer::new() } {
                 self.renderer = renderer;
             }
         }
@@ -178,7 +185,7 @@ impl Preview {
             ground: 1.0,
         };
         let (_, surface, _) = self.picture.as_ref().unwrap();
-        self.renderer.draw(surface, &scene)
+        self.renderer.draw(surface, &scene).map(|_| ())
     }
 
     fn drop_picture(&mut self) {
@@ -368,6 +375,7 @@ fn start() -> Result<()> {
             text: control(w!("STATIC"), PCWSTR::null(), 0x200, 0)?, // SS_CENTERIMAGE
             font: HFONT::default(),
             renderer: Renderer::new()?,
+            recovery: Recovery::default(),
             picture: None,
             place,
             picked: None,

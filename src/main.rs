@@ -23,6 +23,8 @@ mod precipitation;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod quality;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod recovery;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod weather;
 
 #[cfg(windows)]
@@ -31,6 +33,8 @@ mod app;
 mod city;
 #[cfg(windows)]
 mod desktop;
+#[cfg(windows)]
+mod fault;
 #[cfg(windows)]
 mod measure;
 #[cfg(windows)]

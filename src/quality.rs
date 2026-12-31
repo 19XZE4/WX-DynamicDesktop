@@ -1,6 +1,7 @@
 //! Keeps slow graphics within their share: when drawing takes too much of the graphics
 //! card's time, the picture gets softer one step at a time, and sharper again when there is
-//! room. Never touches colours, movement or frame rate. Only the decision, without any
+//! room. Never touches colours or movement, and frame rate only when the softest picture is
+//! still far too much, as on a PC without a graphics card. Only the decision, without any
 //! Windows; the steps are carried out by render.rs. Owner: the skeleton.
 
 use std::time::Duration;
@@ -65,6 +66,10 @@ pub fn budget(integrated: bool) -> f32 {
 pub struct Governor {
     budget: f32,
     step: usize,
+    /// No sharper than this, because there was no memory for it.
+    sharpest: usize,
+    /// How many times longer than usual each frame stays up.
+    slower: u32,
     over: u32,
     under: u32,
 }
@@ -78,40 +83,58 @@ impl Governor {
     const SOFTER: u32 = 2;
     const SHARPER: u32 = 6;
 
-    pub fn new(budget: f32, step: usize) -> Governor {
-        Governor { budget, step: step.min(STEPS.len() - 1), over: 0, under: 0 }
+    /// The most that frames are stretched: 15 a second become about two.
+    const SLOWEST: u32 = 8;
+
+    pub fn new(budget: f32, step: usize, sharpest: usize) -> Governor {
+        let last = STEPS.len() - 1;
+        let sharpest = sharpest.min(last);
+        Governor { budget, step: step.clamp(sharpest, last), sharpest, slower: 1, over: 0, under: 0 }
     }
 
-    #[cfg(test)]
+    pub fn slower(&self) -> u32 {
+        self.slower
+    }
+
     pub fn step(&self) -> usize {
         self.step
     }
 
     /// `busy` is how long the graphics card drew for over the last `passed`, in `frames`
-    /// frames. Returns the new step when it changes.
-    pub fn judge(&mut self, busy: Duration, frames: u32, passed: Duration) -> Option<usize> {
+    /// frames. True when `step` or `slower` changed.
+    pub fn judge(&mut self, busy: Duration, frames: u32, passed: Duration) -> bool {
         if frames < Self::FRAMES || passed.is_zero() {
             // Paused, covered or barely drawing. No reason to change anything.
             (self.over, self.under) = (0, 0);
-            return None;
+            return false;
         }
         let share = busy.as_secs_f32() / passed.as_secs_f32();
-        let before = self.step;
-        let room = self.step > 0 && share * dearer(self.step, self.step - 1) < self.budget;
+        let before = (self.step, self.slower);
+        let room = if self.slower > 1 {
+            share * 2.0 < self.budget
+        } else {
+            self.step > self.sharpest && share * dearer(self.step, self.step - 1) < self.budget
+        };
         self.over = if share > self.budget { self.over + 1 } else { 0 };
         self.under = if room { self.under + 1 } else { 0 };
         if self.over >= Self::SOFTER && self.step + 1 < STEPS.len() {
             // Far over: one step would not do.
             let steps = if share > 2.0 * self.budget { 2 } else { 1 };
             self.step = (self.step + steps).min(STEPS.len() - 1);
+        } else if self.over >= Self::SOFTER && share > 1.5 * self.budget && self.slower < Self::SLOWEST {
+            self.slower *= 2;
         } else if self.under >= Self::SHARPER {
-            self.step -= 1;
+            if self.slower > 1 {
+                self.slower /= 2;
+            } else {
+                self.step -= 1;
+            }
         }
-        if self.step == before {
-            return None;
+        if (self.step, self.slower) == before {
+            return false;
         }
         (self.over, self.under) = (0, 0);
-        Some(self.step)
+        true
     }
 }
 
@@ -142,7 +165,9 @@ mod tests {
             .filter_map(|_| {
                 let (p, c) = STEPS[governor.step()].work();
                 let ms = picture * p + clouds * c * 4.0;
-                governor.judge(Duration::from_secs_f32(ms * 150.0 / 1000.0), 150, TEN)
+                let frames = 150 / governor.slower();
+                let busy = Duration::from_secs_f32(ms * frames as f32 / 1000.0);
+                governor.judge(busy, frames, TEN).then(|| governor.step())
             })
             .collect()
     }
@@ -164,7 +189,7 @@ mod tests {
     #[test]
     fn capable_graphics_keep_the_full_look() {
         // The dearest figures from Nick's RTX 2070 at 4K, and three times that.
-        let mut governor = Governor::new(budget(false), 0);
+        let mut governor = Governor::new(budget(false), 0, 0);
         assert!(run(&mut governor, 0.6, 1.4).is_empty());
         assert!(run(&mut governor, 1.8, 4.2).is_empty());
     }
@@ -172,7 +197,7 @@ mod tests {
     #[test]
     fn slow_graphics_settle_within_the_target_and_stay_there() {
         for slower in [2.0, 4.0, 6.0, 8.0, 12.0] {
-            let mut governor = Governor::new(budget(true), 0);
+            let mut governor = Governor::new(budget(true), 0, 0);
             let steps = run(&mut governor, 0.6 / 2.25 * slower, 1.0 / 2.25 * slower);
             assert!(steps.len() <= 3, "{slower}: {steps:?}");
             assert!(steps.is_sorted(), "{slower} went back and forth: {steps:?}");
@@ -184,7 +209,7 @@ mod tests {
 
     #[test]
     fn sharpens_again_when_the_weather_clears() {
-        let mut governor = Governor::new(budget(true), 0);
+        let mut governor = Governor::new(budget(true), 0, 0);
         run(&mut governor, 1.0, 6.0);
         assert!(governor.step() > 0);
         run(&mut governor, 0.5, 0.0);
@@ -192,10 +217,26 @@ mod tests {
     }
 
     #[test]
+    fn without_a_graphics_card_frames_slow_down_and_recover() {
+        let mut governor = Governor::new(budget(true), 4, 0);
+        run(&mut governor, 60.0, 60.0);
+        assert_eq!((governor.step(), governor.slower()), (4, 8));
+        run(&mut governor, 0.1, 0.1);
+        assert_eq!((governor.step(), governor.slower()), (0, 1));
+    }
+
+    #[test]
+    fn never_sharper_than_memory_allows() {
+        let mut governor = Governor::new(budget(false), 0, 2);
+        assert_eq!(governor.step(), 2);
+        assert!(run(&mut governor, 0.1, 0.1).is_empty());
+    }
+
+    #[test]
     fn a_pause_changes_nothing() {
-        let mut governor = Governor::new(budget(true), 3);
+        let mut governor = Governor::new(budget(true), 3, 0);
         for _ in 0..100 {
-            assert_eq!(governor.judge(Duration::ZERO, 0, TEN), None);
+            assert!(!governor.judge(Duration::ZERO, 0, TEN));
         }
     }
 
