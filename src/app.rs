@@ -416,7 +416,7 @@ impl Wallpaper {
                 celestial: astro::celestial(1_782_043_200.0, place),
                 weather: Conditions::default(),
                 drift: [0.0; 2],
-                air: 0.0,
+                air: [0.0; 2],
                 lightning: false,
                 view: View::default(),
                 ground: 1.0,
