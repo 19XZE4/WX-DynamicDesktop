@@ -15,11 +15,15 @@ const STILL: Duration = Duration::from_secs(60);
 pub fn wanted(scene: &Scene) -> Duration {
     let w = &scene.weather;
     let any = |amounts: &[f32]| amounts.iter().any(|&a| a > 0.01);
+    let foggy = any(&[w.fog, w.haze, w.smoke, w.dust]);
     // Falling drops need every frame down to the very last one.
     let weather = if w.rain > 0.0 || w.snow > 0.0 || w.thunder > 0.0 {
         Duration::from_micros(33_333)
+    // A closed sky has soft shapes only, and the sun and stars are behind it.
+    } else if w.cloud_low > 0.95 && w.wind_speed < 5.0 && !foggy {
+        Duration::from_millis(100)
     // Banks of fog pass faster than clouds, but are too soft for the steps to show.
-    } else if any(&[w.cloud_low, w.cloud_mid, w.cloud_high, w.fog, w.haze, w.smoke, w.dust]) {
+    } else if foggy || any(&[w.cloud_low, w.cloud_mid, w.cloud_high]) {
         Duration::from_micros(66_667)
     } else {
         Duration::MAX
@@ -193,6 +197,10 @@ mod tests {
         scene.weather.cloud_high = 0.4;
         let cloudy = wanted(&scene);
         scene.weather.fog = 0.8;
+        assert_eq!(cloudy, wanted(&scene));
+        scene.weather = crate::state::Conditions { cloud_low: 1.0, wind_speed: 3.0, ..Default::default() };
+        assert!(wanted(&scene) > cloudy, "a closed sky in light wind");
+        scene.weather.wind_speed = 8.0;
         assert_eq!(cloudy, wanted(&scene));
         scene.weather.snow = 0.2;
         assert!(clear > cloudy && cloudy > wanted(&scene));
