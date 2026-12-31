@@ -46,7 +46,8 @@ under Wine there is no graphics card, and the cloud pass looks many times dearer
   so. If you change when `clouds()` draws something, change that function too.
 - In rain and snow the clouds are redrawn about 15 times a second, not on every frame. In
   thunder, and when they move fast, on every frame.
-- Compiled shaders are kept in `shaders.bin` next to the log. It renews itself when they change.
+- `installer/build.sh` puts compiled shaders into the app. Other builds compile them on their first
+  start and keep them in `shaders.bin` next to the log, which renews itself when they change.
 
 - Slow graphics: `quality.rs` watches the graphics time and makes the picture softer in steps,
   aiming for 5% on integrated graphics. A card with its own memory keeps the full look unless
