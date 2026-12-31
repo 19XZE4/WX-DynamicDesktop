@@ -8,7 +8,7 @@ use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use windows::core::{Interface, Result};
-use windows::Win32::Foundation::{E_FAIL, HMODULE, HWND};
+use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -33,6 +33,8 @@ const FOG_SIZE: u32 = 270;
 /// How long everything to do with clouds is kept once the sky is clear. Long enough that
 /// changeable weather does not load it over and over.
 const KEEP_CLOUDS: Duration = Duration::from_secs(300);
+/// How long to go on without the cloud texture before trying again, when graphics memory is full.
+const RETRY_CLOUDS: Duration = Duration::from_secs(600);
 
 /// The same layout as `Scene` in shaders/common.hlsl.
 #[repr(C)]
@@ -88,7 +90,9 @@ pub struct Renderer {
 enum Shapes {
     Absent,
     /// Being unpacked on another thread, because that would hold up a frame.
-    Coming(Receiver<Texture>),
+    Coming(Receiver<Option<Texture>>),
+    /// It could not be made. The rest of the sky is drawn without it until it is time to try again.
+    Failed(Instant),
     Ready { view: ID3D11ShaderResourceView, used: Instant },
 }
 
@@ -355,8 +359,13 @@ impl Renderer {
     }
 
     /// The cloud texture, or None while it is still being unpacked. With `wait`, never None.
-    fn shapes(&self, wait: bool) -> Result<Option<ID3D11ShaderResourceView>> {
+    /// The one inside is None if there cannot be any: shaders then read zeros, which draws the
+    /// grey of a closed sky, and fog, without shapes in them.
+    fn shapes(&self, wait: bool) -> Result<Option<Option<ID3D11ShaderResourceView>>> {
         let mut shapes = self.shapes.borrow_mut();
+        if matches!(&*shapes, Shapes::Failed(at) if at.elapsed() > RETRY_CLOUDS) {
+            *shapes = Shapes::Absent;
+        }
         if let Shapes::Absent = *shapes {
             let (send, receive) = sync_channel(1);
             let unpack = move || {
@@ -366,8 +375,7 @@ impl Renderer {
                 Ok(_) => *shapes = Shapes::Coming(receive),
                 Err(error) => {
                     crate::log::write(&format!("no thread for the clouds: {error}"));
-                    let view = cloud_shapes(&self.device, &weather::cloud_texture())?;
-                    *shapes = Shapes::Ready { view, used: Instant::now() };
+                    *shapes = self.upload(weather::cloud_texture())?;
                 }
             }
         }
@@ -378,17 +386,29 @@ impl Renderer {
                 receive.try_recv()
             };
             match texture {
-                Ok(texture) => {
-                    let view = cloud_shapes(&self.device, &texture)?;
-                    *shapes = Shapes::Ready { view, used: Instant::now() };
-                }
+                Ok(texture) => *shapes = self.upload(texture)?,
                 Err(TryRecvError::Empty) => return Ok(None),
-                Err(TryRecvError::Disconnected) => return Err(E_FAIL.into()),
+                Err(TryRecvError::Disconnected) => *shapes = self.upload(None)?,
             }
         }
-        let Shapes::Ready { view, used } = &mut *shapes else { return Ok(None) };
+        let Shapes::Ready { view, used } = &mut *shapes else { return Ok(Some(None)) };
         *used = Instant::now();
-        Ok(Some(view.clone()))
+        Ok(Some(Some(view.clone())))
+    }
+
+    /// Hands the cloud texture to the graphics card. An error only if the card itself is gone,
+    /// which needs a new renderer.
+    fn upload(&self, texture: Option<Texture>) -> Result<Shapes> {
+        let why = match texture.map(|t| cloud_shapes(&self.device, &t)) {
+            Some(Ok(view)) => return Ok(Shapes::Ready { view, used: Instant::now() }),
+            Some(Err(error)) => {
+                unsafe { self.device.GetDeviceRemovedReason()? };
+                error.to_string()
+            }
+            None => "it is damaged".into(),
+        };
+        crate::log::write(&format!("no cloud texture: {why}"));
+        Ok(Shapes::Failed(Instant::now()))
     }
 
     /// Brings the canvas's clouds and fog up to date. None for what there is none of.
@@ -444,7 +464,7 @@ impl Renderer {
         format: DXGI_FORMAT,
         program: &ID3D11PixelShader,
         slow: bool,
-        shapes: &ID3D11ShaderResourceView,
+        shapes: &Option<ID3D11ShaderResourceView>,
         canvas: &Canvas,
         scene: &Scene,
     ) -> Result<ID3D11ShaderResourceView> {
@@ -461,7 +481,7 @@ impl Renderer {
         if !fresh || !slow {
             unsafe {
                 // Neither can be read while it is being drawn.
-                self.context.PSSetShaderResources(0, Some(&[None, Some(shapes.clone()), None]));
+                self.context.PSSetShaderResources(0, Some(&[None, shapes.clone(), None]));
                 self.pass(&clouds.target, size, program, scene);
                 // Direct3D silently refuses a texture that is still the target, so let go.
                 self.context.OMSetRenderTargets(None, None);
