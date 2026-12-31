@@ -4,6 +4,7 @@
 //! Nothing here runs on its own. Asking for the weather is what starts a fetch when one is
 //! due, so while the wallpaper is paused the network is left alone too.
 
+mod air;
 mod forecast;
 mod http;
 mod known;
@@ -149,7 +150,16 @@ fn fetch(job: &Job) -> Outcome {
     };
     let forecast = place.as_ref().ok().and_then(|place| {
         let reply = http::get(forecast::HOST, &forecast::path(place)).and_then(|body| {
-            let json = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+            let mut json: serde_json::Value =
+                serde_json::from_str(&body).map_err(|e| e.to_string())?;
+            // Without it there is only no smoke or dust, so the weather still counts.
+            let air = http::get(air::HOST, &air::path(place))
+                .and_then(|body| serde_json::from_str(&body).map_err(|e| e.to_string()));
+            match air {
+                Ok(air) if json.is_object() => json["air"] = air,
+                Ok(_) => {}
+                Err(error) => note(&format!("no air quality: {error}")),
+            }
             let forecast = Forecast::parse(&json)?;
             Ok((json, forecast))
         });

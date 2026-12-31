@@ -30,7 +30,7 @@ cbuffer Scene : register(b0) {
     float haze;         // with smoke and dust, laid over the clouds by fog.hlsl
     float smoke;
     float dust;
-    float spare;
+    float air;          // how far its banks have moved: 0 to 10, then from 0 again
 };
 
 Texture2D clouds_texture : register(t0);        // the finished half-resolution clouds
