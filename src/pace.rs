@@ -9,14 +9,16 @@ use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
-use windows::core::BOOL;
+use windows::core::{BOOL, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Power::*;
 use windows::Win32::System::RemoteDesktop::*;
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::SystemServices::*;
 use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -27,12 +29,20 @@ use crate::state::Scene;
 
 /// Window changes that matter usually announce themselves; this catches the rest.
 const LOOK: Duration = Duration::from_secs(1);
+/// How long to trust a message that nobody is looking. Then Windows is asked now and again,
+/// in case the message that ends it never comes.
+const DOUBT: Duration = Duration::from_secs(5);
 
 thread_local! {
     static LOCKED: Cell<bool> = const { Cell::new(false) };
     static SWITCHED_AWAY: Cell<bool> = const { Cell::new(false) };
     static DISPLAY_OFF: Cell<bool> = const { Cell::new(false) };
     static ON_BATTERY: Cell<bool> = const { Cell::new(false) };
+    /// When the display went off, in GetTickCount milliseconds.
+    static OFF_SINCE: Cell<u32> = const { Cell::new(0) };
+    static NEXT_DOUBT: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// The control window, until Windows has agreed to tell it about locking.
+    static UNTOLD: Cell<Option<HWND>> = const { Cell::new(None) };
     static PAUSED: Cell<bool> = const { Cell::new(false) };
     static LOOK_NOW: Cell<bool> = const { Cell::new(true) };
     static NEXT_LOOK: Cell<Option<Instant>> = const { Cell::new(None) };
@@ -42,7 +52,7 @@ thread_local! {
     // Only touched in changed() and interval(), which the window procedure never calls
     // while they run.
     static SEEN: RefCell<Seen> = const {
-        RefCell::new(Seen { full_screen: false, monitors: Vec::new() })
+        RefCell::new(Seen { full_screen: false, remote: false, monitors: Vec::new() })
     };
 }
 
@@ -50,6 +60,8 @@ thread_local! {
 #[derive(Clone, PartialEq, Default)]
 struct Seen {
     full_screen: bool,
+    /// Shown over Remote Desktop.
+    remote: bool,
     /// Each monitor, and whether windows hide it.
     monitors: Vec<(Area, bool)>,
 }
@@ -75,12 +87,19 @@ pub fn interval(monitor: RECT, scene: &Scene, settings: &Settings) -> Option<Dur
 pub fn changed() -> bool {
     let mut changed = ASK_AGAIN.take();
     let now = Instant::now();
-    // Nothing to look at while away: a message ends that.
+    if NEXT_DOUBT.get().is_some_and(|next| now >= next) {
+        NEXT_DOUBT.set((away() || UNTOLD.get().is_some()).then_some(now + DOUBT));
+        listen();
+        doubt(session(), input_since_off());
+        changed |= ASK_AGAIN.take();
+    }
+    // Nothing to look at while away.
     if !away() && (LOOK_NOW.take() || NEXT_LOOK.get().is_none_or(|next| now >= next)) {
         NEXT_LOOK.set(Some(now + LOOK));
         let windows = opaque_windows();
         let seen = Seen {
-            full_screen: full_screen_app(),
+            full_screen: screen_saver() || full_screen_app(),
+            remote: unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0,
             monitors: desktop::monitors()
                 .into_iter()
                 .map(|m| (area(m), rules::covered(work_area(m), &windows)))
@@ -91,13 +110,20 @@ pub fn changed() -> bool {
             changed = true;
             let hidden = seen.monitors.iter().filter(|m| m.1).count();
             crate::log::write(&format!(
-                "covered: {hidden} of {}, full screen: {}",
+                "covered: {hidden} of {}, full screen: {}, remote: {}",
                 seen.monitors.len(),
-                seen.full_screen
+                seen.full_screen,
+                seen.remote
             ));
         }
     }
     changed
+}
+
+/// Not the time for work nobody would miss: a game or film is on, or the screen is off.
+pub fn do_not_disturb() -> bool {
+    // Nothing is looked at while the PC is locked, so what was in front then does not count.
+    DISPLAY_OFF.get() || SWITCHED_AWAY.get() || !away() && SEEN.with_borrow(|seen| seen.full_screen)
 }
 
 /// For changes made in the menu.
@@ -120,6 +146,7 @@ fn conditions() -> Conditions {
         away: away(),
         full_screen: SEEN.with_borrow(|seen| seen.full_screen),
         paused: paused(),
+        remote: SEEN.with_borrow(|seen| seen.remote),
         on_battery: ON_BATTERY.get(),
     }
 }
@@ -127,8 +154,16 @@ fn conditions() -> Conditions {
 /// Registrations last as long as the control window, which is as long as the app.
 fn start(control: HWND) {
     unsafe {
-        if let Err(error) = WTSRegisterSessionNotification(control, NOTIFY_FOR_THIS_SESSION) {
-            crate::log::write(&format!("cannot tell when the PC is locked: {error}"));
+        UNTOLD.set(Some(control));
+        listen();
+        if UNTOLD.get().is_some() {
+            crate::log::write("Windows won't say yet when the PC is locked, will keep asking");
+            NEXT_DOUBT.set(Some(Instant::now() + DOUBT));
+        }
+        // Started behind the lock screen, for example by an update.
+        if let Some(session) = session() {
+            note(&LOCKED, session.locked, "locked");
+            note(&SWITCHED_AWAY, !session.on_screen, "switched away");
         }
         // Windows answers each of these at once with the current state. The display is this
         // session's own: the PC's screen can be off while someone looks on over Remote Desktop.
@@ -152,7 +187,67 @@ fn start(control: HWND) {
     }
 }
 
-fn away() -> bool {
+/// Asks to be told about locking and switching users. Just after signing in, Windows may not
+/// be ready to.
+fn listen() {
+    if let Some(control) = UNTOLD.get() {
+        if unsafe { WTSRegisterSessionNotification(control, NOTIFY_FOR_THIS_SESSION) }.is_ok() {
+            UNTOLD.set(None);
+        }
+    }
+}
+
+struct Session {
+    locked: bool,
+    on_screen: bool,
+}
+
+/// What Windows says about this session when asked, or None if it won't say.
+fn session() -> Option<Session> {
+    unsafe {
+        let (mut data, mut bytes) = (PWSTR::null(), 0);
+        let current = WTS_CURRENT_SESSION;
+        WTSQuerySessionInformationW(None, current, WTSSessionInfoEx, &mut data, &mut bytes).ok()?;
+        let info = data.0 as *const WTSINFOEXW;
+        let known = !info.is_null() && bytes as usize >= size_of::<WTSINFOEXW>() && (*info).Level == 1;
+        let session = known.then(|| {
+            let info = (*info).Data.WTSInfoExLevel1;
+            Session {
+                locked: info.SessionFlags as u32 == WTS_SESSIONSTATE_LOCK,
+                on_screen: info.SessionState == WTSActive,
+            }
+        });
+        WTSFreeMemory(data.0 as *mut c_void);
+        session
+    }
+}
+
+/// Someone has used the mouse or keyboard since the display went off, which turns it on.
+fn input_since_off() -> bool {
+    let mut last = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, ..Default::default() };
+    // The press that turned it off can count too, so not right away. The clock wraps around.
+    unsafe { GetLastInputInfo(&mut last) }.as_bool()
+        && last.dwTime.wrapping_sub(OFF_SINCE.get()) as i32 > 2000
+}
+
+/// Only ever ends being away. The other mistake costs a little power, while a sky that
+/// stays stopped looks broken.
+fn doubt(session: Option<Session>, input_since_off: bool) {
+    if let Some(session) = session {
+        if !session.locked {
+            note(&LOCKED, false, "locked");
+        }
+        if session.on_screen {
+            note(&SWITCHED_AWAY, false, "switched away");
+        }
+    }
+    if input_since_off && !LOCKED.get() && !SWITCHED_AWAY.get() {
+        note(&DISPLAY_OFF, false, "display off");
+    }
+}
+
+/// Nobody can see the desktop: locked, another person's turn, or the display is off.
+pub fn away() -> bool {
     LOCKED.get() || SWITCHED_AWAY.get() || DISPLAY_OFF.get()
 }
 
@@ -180,6 +275,9 @@ pub unsafe fn on_message(control: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
                 let value = (&raw const setting.Data).cast::<u32>().read_unaligned();
                 if setting.PowerSetting == GUID_SESSION_DISPLAY_STATUS {
                     // 0 is off, 1 on, 2 dimmed.
+                    if value == 0 {
+                        OFF_SINCE.set(GetTickCount());
+                    }
                     note(&DISPLAY_OFF, value == 0, "display off");
                 } else if setting.PowerSetting == GUID_ACDC_POWER_SOURCE {
                     // 0 is mains, 1 battery, 2 a short-lived source such as a UPS.
@@ -191,6 +289,8 @@ pub unsafe fn on_message(control: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
         WM_POWERBROADCAST
             if matches!(wp.0 as u32, PBT_APMPOWERSTATUSCHANGE | PBT_APMRESUMEAUTOMATIC) =>
         {
+            LOOK_NOW.set(true);
+            ask_again();
             let mut power = SYSTEM_POWER_STATUS::default();
             // 0 is unplugged, 1 plugged in, 255 unknown.
             if GetSystemPowerStatus(&mut power).is_ok() && power.ACLineStatus <= 1 {
@@ -205,6 +305,9 @@ fn note(cell: &'static std::thread::LocalKey<Cell<bool>>, now: bool, what: &str)
     if cell.replace(now) != now {
         LOOK_NOW.set(true);
         ask_again();
+        if away() {
+            NEXT_DOUBT.set(Some(Instant::now() + DOUBT));
+        }
         crate::log::write(&format!("{what}: {}", if now { "yes" } else { "no" }));
     }
 }
@@ -219,6 +322,14 @@ unsafe extern "system" fn windows_changed(
     _: u32,
 ) {
     LOOK_NOW.set(true);
+}
+
+fn screen_saver() -> bool {
+    let mut running = BOOL::default();
+    let out = Some(&mut running as *mut _ as *mut c_void);
+    let flags = SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0);
+    let known = unsafe { SystemParametersInfoW(SPI_GETSCREENSAVERRUNNING, 0, out, flags) };
+    known.is_ok() && running.as_bool()
 }
 
 /// A game in exclusive full screen, or any app in front that fills its whole monitor.
@@ -292,13 +403,14 @@ unsafe fn hides_what_is_behind(hwnd: HWND) -> bool {
         &mut cloaked as *mut _ as *mut c_void,
         size_of::<u32>() as u32,
     );
-    // The desktop itself (#32769 is the root window, in front when nothing else is), and see-through parts of Windows that can fill the screen: Start,
-    // search and notifications, then Alt+Tab and Task View. A Store app's own top-level
-    // window has another class.
+    // The desktop itself (#32769 is the root window, in front when nothing else is), and
+    // see-through parts of Windows that can fill the screen: Start, search and notifications,
+    // then Alt+Tab and Task View. A Store app's own top-level window has another class.
     cloaked == 0
         && !matches!(
             class_name(hwnd).as_str(),
-            "Progman" | "WorkerW" | "#32769" | "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow"
+            "Progman" | "WorkerW" | "#32769" | "Windows.UI.Core.CoreWindow"
+                | "XamlExplorerHostIslandWindow"
         )
 }
 
@@ -370,5 +482,27 @@ mod tests {
         plug(0);
         assert!(changed());
         assert_eq!(pace(), Pace::Full);
+    }
+
+    #[test]
+    fn a_missed_message_does_not_stop_the_sky_for_good() {
+        let open = || Some(Session { locked: false, on_screen: true });
+        let session = |event: u32| unsafe {
+            on_message(HWND::default(), WM_WTSSESSION_CHANGE, WPARAM(event as usize), LPARAM(0))
+        };
+        session(WTS_SESSION_LOCK);
+        session(WTS_CONSOLE_DISCONNECT);
+        assert!(away() && NEXT_DOUBT.get().is_some());
+        doubt(None, true);
+        doubt(Some(Session { locked: true, on_screen: false }), true);
+        assert!(away(), "still away when Windows says so, or nothing");
+        doubt(open(), false);
+        assert!(!away());
+
+        note(&DISPLAY_OFF, true, "display off");
+        doubt(open(), false);
+        assert!(away());
+        doubt(open(), true);
+        assert!(!away());
     }
 }

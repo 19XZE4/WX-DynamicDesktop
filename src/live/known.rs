@@ -13,6 +13,14 @@ const RELOCATE: f64 = 3.0 * 3600.0;
 /// Within this many degrees of latitude, about 20 km, the forecast at hand still holds.
 const NEARBY: f64 = 0.2;
 
+/// A fetch still out after this long is given up on, whatever it is stuck in.
+const STUCK: f64 = 10.0 * 60.0;
+/// While there is no connection, trying costs nothing and somebody may have just signed in
+/// to the hotel's Wi-Fi. A service that refuses gets longer.
+const PATIENCE: f64 = 5.0 * 60.0;
+/// Servers' clocks are right. A PC's that differs by less is not worth correcting.
+const SKEW: f64 = 5.0 * 60.0;
+
 /// What a fetch needs to know before it starts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Job {
@@ -27,8 +35,21 @@ pub struct Outcome {
     pub place: Result<Place, NoPlace>,
     /// Windows was asked and answered.
     pub located: bool,
+    pub forecast: Result<Fresh, Trouble>,
+}
+
+pub struct Fresh {
     /// The reply as received, and what it says.
-    pub forecast: Option<(Value, Forecast)>,
+    pub reply: Value,
+    pub forecast: Forecast,
+    /// How far the server's clock is ahead of the PC's, in seconds.
+    pub ahead: f64,
+}
+
+pub enum Trouble {
+    NoAnswer,
+    /// Too many requests, or the service is down.
+    Refused,
 }
 
 pub enum NoPlace {
@@ -46,7 +67,11 @@ pub struct Known {
     fetched: Option<f64>,
     next: f64,
     failures: u32,
-    running: bool,
+    /// When the fetch that is out now started.
+    running: Option<f64>,
+    /// Counts the fetches, to tell one that was given up on from the one that replaced it.
+    fetch: u64,
+    ahead: f64,
     problem: Option<Problem>,
 }
 
@@ -61,7 +86,9 @@ impl Known {
             fetched: None,
             next: 0.0,
             failures: 0,
-            running: false,
+            running: None,
+            fetch: 0,
+            ahead: 0.0,
             problem: None,
         };
         if let Some(saved) = saved {
@@ -76,6 +103,9 @@ impl Known {
             latitude: saved["latitude"].as_f64()?,
             longitude: saved["longitude"].as_f64()?,
         };
+        if !super::real(place) {
+            return None;
+        }
         let automatic = saved["automatic"].as_bool()?;
         let fetched = saved["fetched"].as_f64()?;
         let located_at = saved["located"].as_f64()?;
@@ -90,6 +120,7 @@ impl Known {
             self.forecast = Some(forecast);
             self.fetched = Some(fetched);
             self.next = fetched + REFRESH;
+            self.ahead = saved["ahead"].as_f64().unwrap_or(0.0);
         }
         Some(())
     }
@@ -100,7 +131,7 @@ impl Known {
 
     /// Clear once the forecast has run out, or before there is one.
     pub fn conditions(&self, unix: f64) -> Conditions {
-        self.forecast.as_ref().and_then(|f| f.at(unix)).unwrap_or_default()
+        self.forecast.as_ref().and_then(|f| f.at(unix + self.ahead)).unwrap_or_default()
     }
 
     pub fn status(&self) -> Status {
@@ -116,22 +147,49 @@ impl Known {
     pub fn due(&mut self, unix: f64) -> Option<Job> {
         // A long wait means the clock was set back since it was planned.
         let waiting = unix < self.next && self.next - unix <= REFRESH;
-        if self.running || waiting {
+        if let Some(since) = self.running {
+            if (0.0..STUCK).contains(&(unix - since)) {
+                return None;
+            }
+            self.running = None;
+            self.problem = Some(self.lost());
+            self.retry(unix, Trouble::NoAnswer);
             return None;
         }
-        if unix - self.next > REFRESH {
-            // The PC slept or was paused. Its Wi-Fi may need a minute, not another half hour.
-            self.failures = 0;
+        if waiting {
+            return None;
         }
-        self.running = true;
+        if self.next > 0.0 && unix - self.next > REFRESH {
+            // The PC slept or was paused. Its Wi-Fi may need a minute, not another half hour,
+            // and it may have woken up in another city.
+            self.failures = 0;
+            self.located_at = 0.0;
+        }
+        self.running = Some(unix);
+        self.fetch += 1;
         let fresh = (0.0..RELOCATE).contains(&(unix - self.located_at));
         let locate = self.city.is_none() && (self.place.is_none() || !fresh);
         Some(Job { locate, place: self.place })
     }
 
+    /// The number of the fetch that `due` last asked for.
+    pub fn fetch(&self) -> u64 {
+        self.fetch
+    }
+
+    /// Whether that fetch is still wanted.
+    pub fn expects(&self, fetch: u64) -> bool {
+        self.running.is_some() && self.fetch == fetch
+    }
+
+    /// The time zone may have changed since the last guess.
+    pub fn guess_again(&mut self, guess: Place) {
+        self.guess = guess;
+    }
+
     /// Takes in a finished fetch. Returns what to save, if there is something new.
     pub fn finish(&mut self, outcome: Outcome, unix: f64) -> Option<Value> {
-        self.running = false;
+        self.running = None;
         let place = match outcome.place {
             Ok(place) => place,
             Err(reason) => {
@@ -140,7 +198,7 @@ impl Known {
                     // They don't want the app to know, so stop using what it knew.
                     self.forget();
                 }
-                self.retry(unix);
+                self.retry(unix, Trouble::NoAnswer);
                 return None;
             }
         };
@@ -153,11 +211,15 @@ impl Known {
             self.forget();
         }
         self.place = Some(place);
-        let Some((reply, forecast)) = outcome.forecast else {
-            self.problem = Some(Problem::Offline);
-            self.retry(unix);
-            return None;
+        let Fresh { reply, forecast, ahead } = match outcome.forecast {
+            Ok(fresh) => fresh,
+            Err(trouble) => {
+                self.problem = Some(Problem::Offline);
+                self.retry(unix, trouble);
+                return None;
+            }
         };
+        self.ahead = if ahead.abs() < SKEW { 0.0 } else { ahead };
         self.problem = None;
         self.failures = 0;
         self.next = unix + REFRESH;
@@ -169,6 +231,7 @@ impl Known {
             "automatic": self.city.is_none(),
             "located": self.located_at,
             "fetched": unix,
+            "ahead": self.ahead,
             "forecast": reply,
         }))
     }
@@ -179,14 +242,23 @@ impl Known {
         self.fetched = None;
     }
 
-    /// 1, 2, 4, 8 and 16 minutes, then every half hour.
-    fn retry(&mut self, unix: f64) {
-        self.next = unix + (60.0 * f64::from(1u32 << self.failures.min(5))).min(REFRESH);
+    /// What to tell the person when a fetch came to nothing.
+    fn lost(&self) -> Problem {
+        if self.place.is_some() { Problem::Offline } else { Problem::LocationOff }
+    }
+
+    /// After 1, 2 and 4 minutes, then every five; for a refusal up to every half hour.
+    fn retry(&mut self, unix: f64, trouble: Trouble) {
+        let (first, most) = match trouble {
+            Trouble::NoAnswer => (60.0, PATIENCE),
+            Trouble::Refused => (300.0, REFRESH),
+        };
+        self.next = unix + (first * f64::from(1u32 << self.failures.min(5))).min(most);
         self.failures += 1;
     }
 }
 
-fn nearby(a: Place, b: Place) -> bool {
+pub fn nearby(a: Place, b: Place) -> bool {
     // Degrees of longitude shrink towards the poles.
     let east = (a.longitude - b.longitude) * a.latitude.to_radians().cos();
     (a.latitude - b.latitude).hypot(east) < NEARBY
@@ -208,11 +280,11 @@ mod tests {
             "time": time, "weather_code": vec![3; 168], "cloud_cover": vec![percent; 168],
         }});
         let forecast = Forecast::parse(&reply).unwrap();
-        Outcome { place: Ok(place), located: true, forecast: Some((reply, forecast)) }
+        Outcome { place: Ok(place), located: true, forecast: Ok(Fresh { reply, forecast, ahead: 0.0 }) }
     }
 
     fn offline() -> Outcome {
-        Outcome { place: Ok(LEEDS), located: false, forecast: None }
+        Outcome { place: Ok(LEEDS), located: false, forecast: Err(Trouble::NoAnswer) }
     }
 
     #[test]
@@ -270,7 +342,7 @@ mod tests {
         known.finish(fetched(LEEDS, 100), T);
         known.refresh();
         assert_eq!(known.due(T + 60.0), Some(Job { locate: true, place: Some(LEEDS) }));
-        let denied = Outcome { place: Err(NoPlace::Denied), located: false, forecast: None };
+        let denied = Outcome { place: Err(NoPlace::Denied), located: false, forecast: Err(Trouble::NoAnswer) };
         known.finish(denied, T + 60.0);
         let status = Status { updated: None, problem: Some(Problem::LocationOff) };
         assert_eq!(known.status(), status);
@@ -284,7 +356,7 @@ mod tests {
             known.due(T);
             known.finish(fetched(LEEDS, 100), T);
             let place = Place { latitude, longitude: -1.55 };
-            known.finish(Outcome { place: Ok(place), located: true, forecast: None }, T + 11_000.0);
+            known.finish(Outcome { place: Ok(place), located: true, forecast: Err(Trouble::NoAnswer) }, T + 11_000.0);
             assert_eq!((known.place(), known.conditions(T + 11_000.0).cloud_low), (place, cloud));
         }
     }
@@ -317,6 +389,72 @@ mod tests {
             count
         };
         assert_eq!(fetches(true), 48);
-        assert!((48..=53).contains(&fetches(false)), "{}", fetches(false));
+        assert!((285..=292).contains(&fetches(false)), "{}", fetches(false));
+    }
+
+    #[test]
+    fn gives_up_on_a_fetch_that_never_ends() {
+        let mut known = Known::new(None, GUESS, None);
+        assert!(known.due(T).is_some());
+        let stuck = known.fetch();
+        assert!(known.due(T + 599.0).is_none() && known.expects(stuck));
+        assert!(known.due(T + 600.0).is_none() && !known.expects(stuck));
+        assert_eq!(known.status().problem, Some(Problem::LocationOff));
+        assert!(known.due(T + 660.0).is_some());
+        assert!(!known.expects(stuck) && known.expects(known.fetch()));
+    }
+
+    #[test]
+    fn leaves_a_service_that_refuses_alone() {
+        let mut known = Known::new(Some(LEEDS), GUESS, None);
+        let mut count = 0;
+        for second in 0..86_400 {
+            let now = T + second as f64;
+            if known.due(now).is_some() {
+                count += 1;
+                known.finish(Outcome { forecast: Err(Trouble::Refused), ..offline() }, now);
+            }
+        }
+        assert!(count <= 52, "{count}");
+    }
+
+    #[test]
+    fn a_wrong_clock_still_gets_the_right_hour() {
+        // The PC thinks it is ten days later than it is, past the end of the forecast.
+        let wrong = T + 10.0 * 86_400.0;
+        let mut known = Known::new(Some(LEEDS), GUESS, None);
+        known.due(wrong);
+        let mut outcome = fetched(LEEDS, 100);
+        if let Ok(fresh) = &mut outcome.forecast {
+            fresh.ahead = -10.0 * 86_400.0;
+        }
+        let saved = known.finish(outcome, wrong).unwrap();
+        assert_eq!(known.conditions(wrong).cloud_low, 1.0);
+        let mut known = Known::new(Some(LEEDS), GUESS, Some(&saved));
+        assert_eq!(known.conditions(wrong).cloud_low, 1.0, "after a restart too");
+        // Somebody sets the clock right: fetch again at once.
+        assert!(known.due(T).is_some());
+        known.finish(fetched(LEEDS, 100), T);
+        assert_eq!(known.conditions(T).cloud_low, 1.0);
+    }
+
+    #[test]
+    fn asks_where_it_is_after_a_flight() {
+        let mut known = Known::new(None, GUESS, None);
+        known.due(T);
+        known.finish(fetched(LEEDS, 100), T);
+        let landed = T + 2.5 * 3600.0;
+        assert_eq!(known.due(landed), Some(Job { locate: true, place: Some(LEEDS) }));
+        known.finish(fetched(OSLO, 0), landed);
+        assert_eq!((known.place(), known.conditions(landed).cloud_low), (OSLO, 0.0));
+    }
+
+    #[test]
+    fn an_impossible_saved_place_is_ignored() {
+        let mut known = Known::new(None, GUESS, None);
+        known.due(T);
+        let mut saved = known.finish(fetched(LEEDS, 100), T).unwrap();
+        saved["latitude"] = json!(538.0);
+        assert_eq!(Known::new(None, GUESS, Some(&saved)).place(), GUESS);
     }
 }

@@ -49,6 +49,11 @@ impl Recovery {
         wait
     }
 
+    /// The person is waiting for the picture, so do not wait any longer with the next try.
+    pub fn hurry(&mut self) {
+        self.next = None;
+    }
+
     /// Whether it is time for another try.
     pub fn ready(&self, now: Instant) -> bool {
         self.next.is_none_or(|next| now >= next)

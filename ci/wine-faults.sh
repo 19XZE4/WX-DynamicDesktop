@@ -1,6 +1,6 @@
 #!/bin/bash
 # Makes the graphics fail in every way src/fault.rs knows, under Wine, and prints the log of
-# each run. Stands in for Explorer with ci/fake-desktop.c. Takes about 40 seconds.
+# each run. Stands in for Explorer with ci/fake-desktop.c. Takes about a minute and a half.
 # Needs what ci/wine-samples.sh needs, and its first run, which sets up Wine.
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=${TMPDIR:-/tmp}/wxdd-wine
@@ -44,7 +44,7 @@ all=(
     "trap 1 trap=0+1"
 )
 for line in "${all[@]}"; do
-    while [ "$(jobs -rp | wc -l)" -ge 3 ]; do wait -n; done
+    while [ "$(jobs -rp | wc -l)" -ge 5 ]; do wait -n; done
     # shellcheck disable=SC2086
     xvfb-run -a -s "-screen 0 320x180x24" "$0" $line >/dev/null 2>&1 &
     sleep 1
