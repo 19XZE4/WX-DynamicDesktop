@@ -137,11 +137,8 @@ static const float WX_LOWEST = 0.72;
 float4 wx_layers(float4 sum, float2 uv, WxLight light) {
     float x = sky_row(uv);
     WxPlace place = wx_place(uv, light);
-    // In the row of sky, so that no monitor's edge cuts it off. Others get one of their own, far
-    // enough along that the main one never sees it.
-    float main_wide = 2.0 * (middle.x + left);
-    float2 to_flicker = float2(x - light.flicker.x * main_wide, uv.y - light.flicker.y);
-    to_flicker.x -= round(to_flicker.x / (main_wide + 1.2)) * (main_wide + 1.2);
+    // Somewhere in the whole picture, like the bolt, so that no monitor's edge cuts it off.
+    float2 to_flicker = float2((uv.x - light.flicker.x) * aspect, uv.y - light.flicker.y);
     float inner = light.flicker.z * exp(-dot(to_flicker, to_flicker) * 14.0);
     float3 flash = float3(0.62, 0.68, 0.80);
     // The sky behind far cloud, as seen through the air in between. Not used when it is closed.

@@ -33,6 +33,8 @@ const FOG_SIZE: u32 = 270;
 /// How long everything to do with clouds is kept once the sky is clear. Long enough that
 /// changeable weather does not load it over and over.
 const KEEP_CLOUDS: Duration = Duration::from_secs(300);
+/// How long to go on without the cloud texture before trying again, when graphics memory is full.
+const RETRY_CLOUDS: Duration = Duration::from_secs(600);
 
 /// The same layout as `Scene` in shaders/common.hlsl.
 #[repr(C)]
@@ -54,12 +56,14 @@ struct Uniforms {
     wind: [f32; 2],
     lightning: f32,
     ground: f32,
-    unused: f32,
+    tall: f32,
     left: f32,
     haze: f32,
     smoke: f32,
     dust: f32,
     air: f32,
+    corner: [f32; 2],
+    part: [f32; 2],
 }
 
 pub struct Renderer {
@@ -75,6 +79,8 @@ pub struct Renderer {
     both_sides: ID3D11RasterizerState,
     premultiplied: ID3D11BlendState,
     timer: Option<GpuTimer>,
+    /// A picture the graphics card is still busy with, see `start_image`.
+    coming: RefCell<Option<(ID3D11Texture2D, (u32, u32))>>,
     /// Which of the `STEPS` to draw at. Surfaces follow with their next frame.
     step: Cell<usize>,
     pub adapter: String,
@@ -86,7 +92,9 @@ pub struct Renderer {
 enum Shapes {
     Absent,
     /// Being unpacked on another thread, because that would hold up a frame.
-    Coming(Receiver<Texture>),
+    Coming(Receiver<Option<Texture>>),
+    /// It could not be made. The rest of the sky is drawn without it until it is time to try again.
+    Failed(Instant),
     Ready { view: ID3D11ShaderResourceView, used: Instant },
 }
 
@@ -152,10 +160,15 @@ impl Programs {
 
 impl Renderer {
     pub fn new() -> Result<Renderer> {
+        Renderer::on(false)
+    }
+
+    /// With `software`, leaves the graphics card alone.
+    pub fn on(software: bool) -> Result<Renderer> {
         // WARP is Windows' software renderer, for PCs without a usable graphics driver or
         // with one too old for the compressed cloud textures.
-        let (device, context) = create_device(D3D_DRIVER_TYPE_HARDWARE)
-            .or_else(|_| create_device(D3D_DRIVER_TYPE_WARP))?;
+        let card = if software { Err(E_FAIL.into()) } else { create_device(D3D_DRIVER_TYPE_HARDWARE) };
+        let (device, context) = card.or_else(|_| create_device(D3D_DRIVER_TYPE_WARP))?;
         unsafe {
             let dxgi: IDXGIDevice1 = device.cast()?;
             dxgi.SetMaximumFrameLatency(1)?;
@@ -203,6 +216,7 @@ impl Renderer {
                 both_sides: both_sides.unwrap(),
                 premultiplied: premultiplied.unwrap(),
                 timer: GpuTimer::new(&device).ok(),
+                coming: RefCell::new(None),
                 step: Cell::new(0),
                 integrated: integrated(&device, &desc),
                 adapter,
@@ -273,21 +287,64 @@ impl Renderer {
 
     /// One frame as BGRA bytes, top row first.
     pub fn image(&self, width: u32, height: u32, scene: &Scene) -> Result<Vec<u8>> {
-        let size = (width, height);
+        let copy = self.draw_copy((width, height), scene)?;
+        self.read(&copy, (width, height), 0)
+    }
+
+    /// Like `image`, but never holds up the wallpaper: fetch it with `take_image`. False
+    /// means the clouds are still being unpacked, so nothing was started; try again soon.
+    pub fn start_image(&self, size: (u32, u32), scene: &Scene) -> Result<bool> {
+        let w = &scene.weather;
+        let needed = weather::clouds_showing(w) || weather::air(w) > weather::AIR_NONE;
+        if needed && self.shapes(false)?.is_none() {
+            return Ok(false);
+        }
+        let copy = self.draw_copy(size, scene)?;
+        // Without this nothing would get under way while the wallpaper is paused.
+        unsafe { self.context.Flush() };
+        *self.coming.borrow_mut() = Some((copy, size));
+        Ok(true)
+    }
+
+    pub fn image_coming(&self) -> bool {
+        self.coming.borrow().is_some()
+    }
+
+    /// The picture from `start_image` with its size, once it is finished.
+    pub fn take_image(&self) -> Result<Option<((u32, u32), Vec<u8>)>> {
+        let mut coming = self.coming.borrow_mut();
+        let Some((copy, size)) = &*coming else { return Ok(None) };
+        let size = *size;
+        match self.read(copy, size, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32) {
+            Err(error) if error.code() == DXGI_ERROR_WAS_STILL_DRAWING => Ok(None),
+            done => {
+                *coming = None;
+                done.map(|bgra| Some((size, bgra)))
+            }
+        }
+    }
+
+    /// Draws a frame and has it copied to where the processor can read it.
+    fn draw_copy(&self, size: (u32, u32), scene: &Scene) -> Result<ID3D11Texture2D> {
         let texture =
             self.texture(size, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET.0 as u32, 0, DXGI_FORMAT_B8G8R8A8_UNORM)?;
         self.paint(&self.canvas(&texture, size)?, scene)?;
         let copy = self.texture(size, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32, DXGI_FORMAT_B8G8R8A8_UNORM)?;
-        let mut out = Vec::with_capacity((width * height * 4) as usize);
+        unsafe { self.context.CopyResource(&copy, &texture) };
+        Ok(copy)
+    }
+
+    fn read(&self, copy: &ID3D11Texture2D, (width, height): (u32, u32), flags: u32) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
         unsafe {
-            self.context.CopyResource(&copy, &texture);
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-            self.context.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+            self.context.Map(copy, 0, D3D11_MAP_READ, flags, Some(&mut map))?;
+            out.reserve_exact(width as usize * height as usize * 4);
             for y in 0..height as usize {
                 let row = (map.pData as *const u8).add(y * map.RowPitch as usize);
                 out.extend_from_slice(std::slice::from_raw_parts(row, width as usize * 4));
             }
-            self.context.Unmap(&copy, 0);
+            self.context.Unmap(copy, 0);
         }
         Ok(out)
     }
@@ -348,8 +405,13 @@ impl Renderer {
     }
 
     /// The cloud texture, or None while it is still being unpacked. With `wait`, never None.
-    fn shapes(&self, wait: bool) -> Result<Option<ID3D11ShaderResourceView>> {
+    /// The one inside is None if there cannot be any: shaders then read zeros, which draws the
+    /// grey of a closed sky, and fog, without shapes in them.
+    fn shapes(&self, wait: bool) -> Result<Option<Option<ID3D11ShaderResourceView>>> {
         let mut shapes = self.shapes.borrow_mut();
+        if matches!(&*shapes, Shapes::Failed(at) if at.elapsed() > RETRY_CLOUDS) {
+            *shapes = Shapes::Absent;
+        }
         if let Shapes::Absent = *shapes {
             let (send, receive) = sync_channel(1);
             let unpack = move || {
@@ -359,8 +421,7 @@ impl Renderer {
                 Ok(_) => *shapes = Shapes::Coming(receive),
                 Err(error) => {
                     crate::log::write(&format!("no thread for the clouds: {error}"));
-                    let view = cloud_shapes(&self.device, &weather::cloud_texture())?;
-                    *shapes = Shapes::Ready { view, used: Instant::now() };
+                    *shapes = self.upload(weather::cloud_texture())?;
                 }
             }
         }
@@ -371,17 +432,29 @@ impl Renderer {
                 receive.try_recv()
             };
             match texture {
-                Ok(texture) => {
-                    let view = cloud_shapes(&self.device, &texture)?;
-                    *shapes = Shapes::Ready { view, used: Instant::now() };
-                }
+                Ok(texture) => *shapes = self.upload(texture)?,
                 Err(TryRecvError::Empty) => return Ok(None),
-                Err(TryRecvError::Disconnected) => return Err(E_FAIL.into()),
+                Err(TryRecvError::Disconnected) => *shapes = self.upload(None)?,
             }
         }
-        let Shapes::Ready { view, used } = &mut *shapes else { return Ok(None) };
+        let Shapes::Ready { view, used } = &mut *shapes else { return Ok(Some(None)) };
         *used = Instant::now();
-        Ok(Some(view.clone()))
+        Ok(Some(Some(view.clone())))
+    }
+
+    /// Hands the cloud texture to the graphics card. An error only if the card itself is gone,
+    /// which needs a new renderer.
+    fn upload(&self, texture: Option<Texture>) -> Result<Shapes> {
+        let why = match texture.map(|t| cloud_shapes(&self.device, &t)) {
+            Some(Ok(view)) => return Ok(Shapes::Ready { view, used: Instant::now() }),
+            Some(Err(error)) => {
+                unsafe { self.device.GetDeviceRemovedReason()? };
+                error.to_string()
+            }
+            None => "it is damaged".into(),
+        };
+        crate::log::write(&format!("no cloud texture: {why}"));
+        Ok(Shapes::Failed(Instant::now()))
     }
 
     /// Brings the canvas's clouds and fog up to date. None for what there is none of.
@@ -437,7 +510,7 @@ impl Renderer {
         format: DXGI_FORMAT,
         program: &ID3D11PixelShader,
         slow: bool,
-        shapes: &ID3D11ShaderResourceView,
+        shapes: &Option<ID3D11ShaderResourceView>,
         canvas: &Canvas,
         scene: &Scene,
     ) -> Result<ID3D11ShaderResourceView> {
@@ -454,7 +527,7 @@ impl Renderer {
         if !fresh || !slow {
             unsafe {
                 // Neither can be read while it is being drawn.
-                self.context.PSSetShaderResources(0, Some(&[None, Some(shapes.clone()), None]));
+                self.context.PSSetShaderResources(0, Some(&[None, shapes.clone(), None]));
                 self.pass(&clouds.target, size, program, scene);
                 // Direct3D silently refuses a texture that is still the target, so let go.
                 self.context.OMSetRenderTargets(None, None);
@@ -514,9 +587,10 @@ impl Renderer {
     }
 
     fn paint_all(&self, canvas: &Canvas, scene: &Scene) -> Result<()> {
+        let (main, units) = scene.view.picture(canvas.size);
         let light = crate::sky::paint(&scene.celestial, &scene.weather, scene.time)
-            .seen_from(scene.view, crate::span::units(canvas.size));
-        let particles = crate::precipitation::particles(&scene.weather, canvas.size);
+            .seen_from(main, units, scene.time);
+        let particles = crate::precipitation::particles(&scene.weather, units);
         let buffers = [Some(self.uniforms.clone()), Some(self.light.clone())];
         let c = &self.context;
         unsafe {
@@ -549,12 +623,13 @@ impl Renderer {
         shader: &ID3D11PixelShader,
         scene: &Scene,
     ) {
-        let (w, h) = (size.0 as f32, size.1 as f32);
+        let ([w, h], corner) = scene.view.pixels(size);
+        let [aspect, tall] = scene.view.picture(size).1;
         let (sky, weather) = (&scene.celestial, &scene.weather);
         let uniforms = Uniforms {
             size: [w, h],
             time: scene.time,
-            aspect: w / w.min(h),
+            aspect,
             sun_dir: sky.sun,
             sun_alt: sky.sun_altitude,
             moon_dir: sky.moon,
@@ -569,17 +644,22 @@ impl Renderer {
             wind: crate::state::screen_wind(weather, sky.morning_on_left),
             lightning: scene.lightning as u32 as f32,
             ground: scene.ground,
-            unused: 0.0,
+            tall,
             left: scene.view.left,
             haze: weather.haze,
             smoke: weather.smoke,
             dust: weather.dust,
             air: scene.air,
+            corner,
+            part: [size.0 as f32, size.1 as f32],
         };
         let c = &self.context;
         c.UpdateSubresource(&self.uniforms, 0, None, &uniforms as *const _ as *const c_void, 0, 0);
         c.OMSetRenderTargets(Some(&[Some(target.clone())]), None);
+        // The whole picture; what is outside this monitor is cut off.
         c.RSSetViewports(Some(&[D3D11_VIEWPORT {
+            TopLeftX: -corner[0],
+            TopLeftY: -corner[1],
             Width: w,
             Height: h,
             MaxDepth: 1.0,
