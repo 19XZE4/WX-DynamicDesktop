@@ -109,8 +109,7 @@ impl Preview {
         self.since += passed;
         self.weather = self.weather.mix(&self.chosen, 1.0 - (-3.0 * passed as f32).exp());
         let wind = state::screen_wind(&self.weather);
-        self.drift[0] += wind[0] * passed as f32;
-        self.drift[1] += wind[1] * passed as f32;
+        self.drift = state::drifted(self.drift, wind, passed as f32);
 
         if let Err(error) = self.draw() {
             log::write(&format!("preview: {error}"));
@@ -166,6 +165,7 @@ impl Preview {
             weather: self.weather,
             drift: self.drift,
             lightning: true,
+            ground: 1.0,
         };
         let (_, surface, _) = self.picture.as_ref().unwrap();
         self.renderer.draw(surface, &scene)
