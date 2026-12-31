@@ -226,10 +226,12 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
 float4 clouds(float2 uv) {
     float x = sky_row(uv);
     float4 sum = 0;
+    // Fog this thick hides everything behind it: see the last lines of wx_fog().
+    bool seen = fog + haze + smoke + dust < 0.75;
     float closed = smoothstep(0.55, 0.95, cloud_low);
 
     // High ice cloud: only ever thin, moves slowest.
-    [branch] if (cloud_high * (1.0 - closed) > 0.004 && uv.y < 0.85) {
+    [branch] if (seen && cloud_high * (1.0 - closed) > 0.004 && uv.y < 0.85) {
         // It rises to the right and comes down again, so that it fits onto every monitor.
         float rise = 0.5 + 0.5 * sin((x - 0.89) * 1.2);
         float2 at = float2(x / 3.4 - drift.x * 0.18, uv.y * 0.72 + 0.30 - 0.26 * rise);
@@ -244,7 +246,7 @@ float4 clouds(float2 uv) {
         sum = float4(color * a, a);
     }
 
-    [branch] if (max(cloud_low, cloud_mid) > 0.0 && uv.y < WX_LOWEST) sum = wx_layers(sum, uv, wx_light());
+    [branch] if (seen && max(cloud_low, cloud_mid) > 0.0 && uv.y < WX_LOWEST) sum = wx_layers(sum, uv, wx_light());
 
     sum = wx_curtains(sum, uv);
     sum = wx_fog(sum, uv);
