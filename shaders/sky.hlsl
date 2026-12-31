@@ -168,7 +168,7 @@ float3 draw_sun(float3 color, float2 at) {
 
     float2 u = d / max(r, 1e-5);
     float2 u2 = turned(u, u), u3 = turned(u2, u), u6 = turned(u3, u3);
-    [branch] if (r < 0.7) {
+    [branch] if (r < 0.82) {
         // A blown-out core that melts into a warm haze. Six short, blurred rays push it
         // outwards, and a few of them run on further.
         // Never below 0, not even by a rounding error: pow() of that is no number at all.
@@ -177,12 +177,12 @@ float3 draw_sun(float3 color, float2 at) {
         float push = (0.010 * ray * ray + 0.012 * pow(ray, 4) * some * glare_strength.x)
                    * smoothstep(0.02, 0.07, r);
         float out_from = r - push - glare_core;
-        float3 haze = float3(0.72, 0.61, 0.46) * exp(-out_from * float3(9.5, 12.0, 24.0));
+        float3 haze = float3(0.74, 0.68, 0.53) * exp(-out_from * float3(11.8, 14.8, 19.8));
         // The pale air around it, fitted to a full-screen recording of Apple's sunny sky.
-        haze += float3(0.085, 0.120, 0.180) * (1 - smoothstep(0.10, 0.62, r));
+        haze += float3(0.170, 0.165, 0.115) * (1 - smoothstep(0.10, 0.78, r));
         float along_ray = pow(ray, 7) * (0.25 + 0.75 * some) * glare_strength.y;
         haze += float3(0.10, 0.08, 0.05) * along_ray * exp(-max(out_from, 0) * 6);
-        color = screen(color, haze * (sun_disc * (1 - smoothstep(0.45, 0.7, r))));
+        color = screen(color, haze * (sun_disc * (1 - smoothstep(0.60, 0.82, r))));
     }
 
     // Straight, narrow shafts fan out from the sun. They stay where they are, and a mask
@@ -200,16 +200,16 @@ float3 draw_sun(float3 color, float2 at) {
     if (lens <= 0) return color;
     float2 axis = middle - sun + ghost_sway;
     float3 flare = 0;
-    // A wide rainbow, whose middle lies below the sun. The air inside it is a little mauve.
-    float2 q = d - float2(0.08 * axis.x, 0.155);
+    // A wide rainbow, whose middle lies below the sun. The air inside it is a little brighter.
+    float2 q = d - float2(0, 0.24 * axis.y);
     float o = length(q);
     [branch] if (o < ring_radius + 0.12) {
         float side = 0.75 + 0.25 * sin(ring_phase + dot(q, float2(5, 7)));
         float3 band = (o - ring_radius - float3(-0.016, 0.006, 0.026)) / float3(0.022, 0.025, 0.021);
         float3 violet = (o - ring_radius + 0.042) / 0.018;
-        flare = exp(-band * band) * float3(0.100, 0.120, 0.095) * side
+        flare = exp(-band * band) * float3(0.070, 0.080, 0.070) * side
               + exp(-violet * violet) * float3(0.012, 0, 0.006) * side
-              + float3(0.062, 0.042, 0.0) * (1 - smoothstep(ring_radius - 0.05, ring_radius + 0.02, o));
+              + float3(0.050, 0.070, 0.045) * (1 - smoothstep(ring_radius - 0.05, ring_radius + 0.02, o));
     }
     // Ghosts in a line from the sun through the middle of the picture, the first one a
     // violet smudge right below it.

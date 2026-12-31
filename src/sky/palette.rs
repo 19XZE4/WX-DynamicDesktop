@@ -42,6 +42,14 @@ pub fn overcast(day: f32, wet: f32, heavy: f32, snow: f32) -> [Rgb; 4] {
     })
 }
 
+/// The daytime sky below partly cloudy and mostly cloudy weather. More cloud makes Apple's
+/// paler, and in the end warm at the bottom. At night and in low sun cloud changes nothing.
+pub fn broken() -> [[Rgb; 4]; 2] {
+    const PARTLY: [u32; 4] = [0x2D6599, 0x386EA8, 0x4C84C1, 0x6FA4DE];
+    const MOSTLY: [u32; 4] = [0x20579D, 0x3D6FAE, 0x7B9AC1, 0xD7CDC3];
+    [PARTLY.map(hex), MOSTLY.map(hex)]
+}
+
 pub fn hex(c: u32) -> Rgb {
     [(c >> 16) as u8, (c >> 8) as u8, c as u8].map(|v| v as f32 / 255.0)
 }
