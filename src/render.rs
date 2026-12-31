@@ -79,6 +79,8 @@ pub struct Renderer {
     both_sides: ID3D11RasterizerState,
     premultiplied: ID3D11BlendState,
     timer: Option<GpuTimer>,
+    /// A picture the graphics card is still busy with, see `start_image`.
+    coming: RefCell<Option<(ID3D11Texture2D, (u32, u32))>>,
     /// Which of the `STEPS` to draw at. Surfaces follow with their next frame.
     step: Cell<usize>,
     pub adapter: String,
@@ -214,6 +216,7 @@ impl Renderer {
                 both_sides: both_sides.unwrap(),
                 premultiplied: premultiplied.unwrap(),
                 timer: GpuTimer::new(&device).ok(),
+                coming: RefCell::new(None),
                 step: Cell::new(0),
                 integrated: integrated(&device, &desc),
                 adapter,
@@ -284,21 +287,64 @@ impl Renderer {
 
     /// One frame as BGRA bytes, top row first.
     pub fn image(&self, width: u32, height: u32, scene: &Scene) -> Result<Vec<u8>> {
-        let size = (width, height);
+        let copy = self.draw_copy((width, height), scene)?;
+        self.read(&copy, (width, height), 0)
+    }
+
+    /// Like `image`, but never holds up the wallpaper: fetch it with `take_image`. False
+    /// means the clouds are still being unpacked, so nothing was started; try again soon.
+    pub fn start_image(&self, size: (u32, u32), scene: &Scene) -> Result<bool> {
+        let w = &scene.weather;
+        let needed = weather::clouds_showing(w) || weather::air(w) > weather::AIR_NONE;
+        if needed && self.shapes(false)?.is_none() {
+            return Ok(false);
+        }
+        let copy = self.draw_copy(size, scene)?;
+        // Without this nothing would get under way while the wallpaper is paused.
+        unsafe { self.context.Flush() };
+        *self.coming.borrow_mut() = Some((copy, size));
+        Ok(true)
+    }
+
+    pub fn image_coming(&self) -> bool {
+        self.coming.borrow().is_some()
+    }
+
+    /// The picture from `start_image` with its size, once it is finished.
+    pub fn take_image(&self) -> Result<Option<((u32, u32), Vec<u8>)>> {
+        let mut coming = self.coming.borrow_mut();
+        let Some((copy, size)) = &*coming else { return Ok(None) };
+        let size = *size;
+        match self.read(copy, size, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32) {
+            Err(error) if error.code() == DXGI_ERROR_WAS_STILL_DRAWING => Ok(None),
+            done => {
+                *coming = None;
+                done.map(|bgra| Some((size, bgra)))
+            }
+        }
+    }
+
+    /// Draws a frame and has it copied to where the processor can read it.
+    fn draw_copy(&self, size: (u32, u32), scene: &Scene) -> Result<ID3D11Texture2D> {
         let texture =
             self.texture(size, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET.0 as u32, 0, DXGI_FORMAT_B8G8R8A8_UNORM)?;
         self.paint(&self.canvas(&texture, size)?, scene)?;
         let copy = self.texture(size, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32, DXGI_FORMAT_B8G8R8A8_UNORM)?;
-        let mut out = Vec::with_capacity((width * height * 4) as usize);
+        unsafe { self.context.CopyResource(&copy, &texture) };
+        Ok(copy)
+    }
+
+    fn read(&self, copy: &ID3D11Texture2D, (width, height): (u32, u32), flags: u32) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
         unsafe {
-            self.context.CopyResource(&copy, &texture);
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-            self.context.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+            self.context.Map(copy, 0, D3D11_MAP_READ, flags, Some(&mut map))?;
+            out.reserve_exact(width as usize * height as usize * 4);
             for y in 0..height as usize {
                 let row = (map.pData as *const u8).add(y * map.RowPitch as usize);
                 out.extend_from_slice(std::slice::from_raw_parts(row, width as usize * 4));
             }
-            self.context.Unmap(&copy, 0);
+            self.context.Unmap(copy, 0);
         }
         Ok(out)
     }

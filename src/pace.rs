@@ -120,6 +120,12 @@ pub fn changed() -> bool {
     changed
 }
 
+/// Not the time for work nobody would miss: a game or film is on, or the screen is off.
+pub fn do_not_disturb() -> bool {
+    // Nothing is looked at while the PC is locked, so what was in front then does not count.
+    DISPLAY_OFF.get() || SWITCHED_AWAY.get() || !away() && SEEN.with_borrow(|seen| seen.full_screen)
+}
+
 /// For changes made in the menu.
 pub fn ask_again() {
     ASK_AGAIN.set(true);
