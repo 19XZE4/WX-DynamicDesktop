@@ -115,7 +115,7 @@ impl Preview {
         self.seconds += passed;
         self.since += passed;
         self.weather = self.weather.mix(&self.chosen, 1.0 - (-3.0 * passed as f32).exp());
-        let wind = state::screen_wind(&self.weather);
+        let wind = state::screen_wind(&self.weather, self.before.morning_on_left);
         self.drift = state::drifted(self.drift, wind, passed as f32);
         self.air = state::move_air(self.air, &self.weather, passed as f32);
 
