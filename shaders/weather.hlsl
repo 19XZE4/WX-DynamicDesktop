@@ -65,15 +65,15 @@ WxLight wx_light() {
     float some = smoothstep(0.08, 0.34, cloud_low);
     light.puffs = some * (1.0 - joined) * (1.0 - drizzle);
     light.bank = joined * (1.0 - drizzle);
-    light.puffs_low = lerp(0.35, lerp(0.42, 0.30, falls), closed);
-    light.bank_low = 0.33 - 0.02 * saturate(3.0 * snow) + 0.06 * thunder + 0.03 * (1.0 - closed);
+    light.puffs_low = lerp(0.37, lerp(0.42, 0.30, falls), closed);
+    light.bank_low = 0.33 - 0.02 * saturate(3.0 * snow) + 0.06 * thunder + 0.045 * (1.0 - closed);
     // Behind them a second bank.
     light.far_bank = lerp(smoothstep(0.42, 0.62, cloud_low), 1.0, closed) * (1.0 - 0.5 * drizzle);
     light.far_low = lerp(0.24, lerp(0.36, 0.21, falls), closed);
     // Flat torn bands: all there is of a lightly clouded sky, and what drizzle falls from.
     light.bands = max(cloud_mid, smoothstep(0.0, 0.35, cloud_low)) * (1.0 - 0.75 * light.puffs) * (1.0 - closed) * (1.0 - joined);
     light.bands = max(light.bands, drizzle);
-    light.bands_low = lerp(0.34, 0.245, drizzle);
+    light.bands_low = lerp(0.34, 0.23, drizzle);
     light.gaps = 1.0 - closed * (0.15 + 0.85 * falls);
     light.shafts = 0.07 * drizzle * day;
     light.flicker = wx_flicker();
@@ -150,7 +150,10 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
     }
 
     // Closed cloud melts into the grey below it.
-    float melts = 1.0 - 0.80 * light.closed * light.gaps * smoothstep(0.18, 0.42, uv.y / light.large);
+    float melts = 1.0 - 0.80 * light.closed * light.gaps * smoothstep(0.12, 0.36, uv.y / light.large);
+
+    // What the far bank fades to: its shaded side, and the sky where it melts.
+    float3 far = lerp(behind, light.shade * 0.96, saturate(1.6 * melts - 0.6));
 
     // The far bank first, then the heaps, then the near one.
     for (int j = 0; j < 2; j++) {
@@ -160,7 +163,7 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
             float2 at = wx_at(x, uv.y, light, scale, j == 0 ? light.far_low : light.bank_low, 0.93, j == 0 ? 1.05 : 1.78, j == 0 ? 0.43 : 0.18);
             float4 s = wx_boil(at, 1, swirl, 90.0, 0.010, wx_level(scale * light.large));
             float a = s.a * show * wx_end(at) * melts;
-            float3 color = lerp(wx_lit(s, light, place), light.shade * 0.96, j == 0 ? 0.55 : 0.0);
+            float3 color = lerp(wx_lit(s, light, place), far, j == 0 ? 0.55 : 0.0);
             color += flash * (0.25 + s.b);
             sum = wx_over(sum, float4(color * a, a));
         }
@@ -210,7 +213,7 @@ float4 clouds(float2 uv, WxLight light) {
         float2 at2 = float2(x / 2.6 - drift.x * 0.58 + 0.4, uv.y * 0.75 + 0.24 - 0.22 * rise);
         ice += 0.35 * cloud_shapes.SampleLevel(linear_wrap_u, float3(at2, 3), wx_level(1.4)).r;
         float a = saturate(ice * (0.5 + 1.1 * cloud_high)) * smoothstep(0.0, 0.25, cloud_high);
-        a *= 0.80 * (1.0 - light.closed) * (1.0 - light.bank) * (1.0 - smoothstep(0.30, 0.55, uv.y / light.large));
+        a *= 0.80 * (1.0 - light.closed) * (1.0 - light.bank) * (1.0 - smoothstep(0.30, 0.55, uv.y / light.large)) * (0.4 + 0.6 * day);
         float2 to_sun = (uv - sun_screen()) * float2(aspect, 1);
         float3 color = max(lerp(cloud_shadow(), cloud_light(), 0.85), sky_stops[3].rgb * 0.95);
         color += cloud_light() * 0.25 * exp(-dot(to_sun, to_sun) * 6.0) * sun_glow;
