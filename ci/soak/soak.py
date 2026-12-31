@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Runs the Windows build under Wine through many days, sped up: ci/soak/soak.py --seed 1 --days 1
-Build for Windows first. Needs what ci/wine-samples.sh needs, gcc, openssl and x11-apps.
+Build for Windows first. Needs what ci/wine-samples.sh needs, gcc, openssl, x11-apps and x11-xserver-utils.
 
 A stand-in for Explorer (desk.c) starts the app and disturbs it. This script plays the
 forecast service, which changes the weather every few hours and fails now and then, takes
