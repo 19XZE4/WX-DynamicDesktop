@@ -34,3 +34,14 @@ scene_afternoon scene=5
 scene_golden scene=6
 scene_sunset scene=7
 scene_dusk scene=8
+# Fog, haze, smoke and dust, by day and by night.
+air_fog scene=4 fog=0.9
+air_haze scene=4 haze=0.9
+air_smoke scene=4 smoke=0.9
+air_dust scene=4 dust=0.9
+air_fog_night scene=0 fog=0.9
+air_haze_night scene=0 haze=0.9
+air_smoke_night scene=0 smoke=0.9
+air_dust_night scene=0 dust=0.9
+air_smoke_sunset scene=7 smoke=0.9
+air_mist scene=4 fog=0.3 cloud_low=0.4

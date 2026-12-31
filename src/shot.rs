@@ -53,7 +53,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         celestial.scenes = std::array::from_fn(|i| (i == only) as u8 as f32);
     }
     let wind = crate::state::screen_wind(&c);
-    let scene = Scene { time, celestial, weather: c, drift: [wind[0] * time, wind[1] * time], lightning: true };
+    let scene = Scene { time, celestial, weather: c, drift: [wind[0] * time, wind[1] * time],
+        air: crate::state::move_air(0.0, &c, time), lightning: true };
 
     let renderer = Renderer::new().map_err(|e| e.to_string())?;
     let bgra = renderer.image(width, height, &scene).map_err(|e| e.to_string())?;
