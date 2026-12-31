@@ -1,12 +1,24 @@
 // Entry points. Owner: the skeleton.
 
-float4 vs_full(uint id : SV_VertexID) : SV_Position {
+// One triangle over the whole target. Whatever is the same for every pixel of the clouds is
+// worked out here, at its three corners. ps_compose leaves it alone.
+struct Full {
+    float4 pos : SV_Position;
+    nointerpolation WxLight light : LIGHT;
+    nointerpolation WxAir air_colors : AIR;
+};
+
+Full vs_full(uint id : SV_VertexID) {
     float2 uv = float2((id << 1) & 2, id & 2);
-    return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
+    Full full;
+    full.pos = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
+    full.light = wx_light();
+    full.air_colors = wx_air();
+    return full;
 }
 
-float4 ps_clouds(float4 pos : SV_Position) : SV_Target {
-    return clouds(pos.xy / size * float2(1, tall));
+float4 ps_clouds(Full full) : SV_Target {
+    return clouds(full.pos.xy / size * float2(1, tall), full.light, full.air_colors);
 }
 
 float4 ps_compose(float4 pos : SV_Position) : SV_Target {
