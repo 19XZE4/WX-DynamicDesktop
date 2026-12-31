@@ -103,12 +103,14 @@ impl Governor {
     /// `busy` is how long the graphics card drew for over the last `passed`, in `frames`
     /// frames. True when `step` or `slower` changed.
     pub fn judge(&mut self, busy: Duration, frames: u32, passed: Duration) -> bool {
-        if frames < Self::FRAMES || passed.is_zero() {
-            // Paused, covered or barely drawing. No reason to change anything.
+        let share = busy.as_secs_f32() / passed.as_secs_f32().max(0.001);
+        // Few frames mean paused, covered or barely drawing, which is no reason to change
+        // anything. Unless each takes so long that there is no time for more.
+        let too_slow = frames > 0 && share > self.budget;
+        if passed.is_zero() || frames < Self::FRAMES && !too_slow {
             (self.over, self.under) = (0, 0);
             return false;
         }
-        let share = busy.as_secs_f32() / passed.as_secs_f32();
         let before = (self.step, self.slower);
         let room = if self.slower > 1 {
             share * 2.0 < self.budget
@@ -230,6 +232,25 @@ mod tests {
         let mut governor = Governor::new(budget(false), 0, 2);
         assert_eq!(governor.step(), 2);
         assert!(run(&mut governor, 0.1, 0.1).is_empty());
+    }
+
+    #[test]
+    fn frames_that_take_seconds_get_the_softer_picture() {
+        let mut governor = Governor::new(budget(true), 0, 0);
+        for _ in 0..10 {
+            governor.judge(Duration::from_secs_f32(9.9), 3, TEN);
+        }
+        assert_eq!(governor.step(), STEPS.len() - 1);
+        assert!(governor.slower() > 1);
+    }
+
+    #[test]
+    fn a_covered_sky_that_draws_now_and_then_changes_nothing() {
+        let mut governor = Governor::new(budget(true), 0, 0);
+        for i in 0..60 {
+            let frames = (i % 6 == 0) as u32;
+            assert!(!governor.judge(Duration::from_secs(frames as u64), frames, TEN));
+        }
     }
 
     #[test]
