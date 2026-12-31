@@ -29,7 +29,7 @@ float3 wx_strike() {
     return float3(happens * lit, happens > 0.0 ? age : -1.0, turn);
 }
 
-// Light inside the cloud between strikes. xy: where on the main monitor, 0 to 1 across, z: how bright.
+// Light inside the cloud between strikes. xy: where in the picture, 0 to 1 across, z: how bright.
 float3 wx_flicker() {
     float turn = floor(time / 2.5);
     float age = (time - turn * 2.5 - 1.2 * wx_hash(turn + 1.3)) / 0.75;

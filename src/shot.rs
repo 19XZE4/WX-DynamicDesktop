@@ -96,7 +96,7 @@ fn draw(renderer: &Renderer, path: &str, options: &[String]) -> Result<(), Strin
         ground = span::grounds(&monitors, &views, &vec![ground; monitors.len()])[monitor];
         (width, height) = ((r - l) as u32, (b - t) as u32);
     }
-    let wind = crate::state::screen_wind(&c);
+    let wind = crate::state::screen_wind(&c, celestial.morning_on_left);
     let scene = Scene { time, celestial, weather: c, drift: drift.unwrap_or([wind[0] * time, wind[1] * time]),
         air: air.unwrap_or_else(|| crate::state::move_air(0.0, &c, time)), lightning, ground, view };
 
