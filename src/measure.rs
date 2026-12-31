@@ -88,6 +88,7 @@ fn report() -> Result<String> {
                 drift: [wind[0] * time, wind[1] * time],
                 air: crate::state::move_air(0.0, &conditions, time),
                 lightning: true,
+                view: Default::default(),
                 ground: 1.0,
             };
             renderer.draw(&surface, &scene)?;

@@ -6,7 +6,7 @@ float4 vs_full(uint id : SV_VertexID) : SV_Position {
 }
 
 float4 ps_clouds(float4 pos : SV_Position) : SV_Target {
-    return clouds(pos.xy / size);
+    return clouds(pos.xy / size * float2(1, tall));
 }
 
 float4 ps_compose(float4 pos : SV_Position) : SV_Target {
@@ -14,7 +14,7 @@ float4 ps_compose(float4 pos : SV_Position) : SV_Target {
     float3 color = sky(uv);
     float4 c = clouds_texture.SampleLevel(linear_clamp, uv, 0);
     color = color * (1.0 - c.a) + c.rgb;
-    color = precipitation(color, uv);
+    color = precipitation(color, uv * float2(1, tall));
     // Under one 8-bit step of noise, so slow gradients show no bands.
     color += (dither_noise(pos.xy) - 0.5) / 255.0;
     return float4(saturate(color), 1);

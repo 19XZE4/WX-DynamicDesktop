@@ -3,7 +3,8 @@
 // Every time of day is a scene that holds these values still; they move only while one
 // scene fades into the next. The real sun (sun_dir, sun_alt) keeps moving, so use these.
 // Colours are display (sRGB) values. Positions are fractions of the screen, y down, and
-// keep moving smoothly when they are off it.
+// keep moving smoothly when they are off it. The sun and moon are up on the main monitor;
+// on the others these places are outside the picture, in the main one's direction.
 
 cbuffer SkyLight : register(b1) {
     float4 sky_stops[4];   // background gradient, top to bottom: colour, and height in w.
@@ -36,14 +37,15 @@ cbuffer SkyLight : register(b1) {
     float4 ghost_light;
     float ring_phase;
     float glare_shaft;
-    float2 sky_pad;
+    float2 middle;         // of the main monitor's picture, in units of the shorter side
     float sun_beams;       // broad shafts of light round a low sun
     float sky_mist;        // light drifting along the horizon
     float2 mist_at;
     float4 beam_phase;
 };
 
-float2 sun_screen() { return sun_pos; }
-float2 moon_screen() { return moon_pos; }
+// In the units of clouds(uv).
+float2 sun_screen() { return sun_pos * float2(1, tall); }
+float2 moon_screen() { return moon_pos * float2(1, tall); }
 float3 cloud_light() { return light_direct; }
 float3 cloud_shadow() { return light_shadow; }
