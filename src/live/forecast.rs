@@ -42,16 +42,22 @@ impl Forecast {
                 return Err("the forecast hours are not in order".into());
             }
         }
-        if !hourly["weather_code"].is_array() {
-            return Err("no weather in the forecast".into());
-        }
-        let hours = (0..times.len())
+        // Hours without any weather: ones at the end are no forecast at all, and a gap in
+        // the middle keeps the weather of the hour before.
+        let told = |i: &usize| {
+            ["weather_code", "cloud_cover"].iter().any(|&name| hourly[name][*i].is_number())
+        };
+        let first = (0..times.len()).find(told).ok_or("no weather in the forecast")?;
+        let last = (0..times.len()).rfind(told).unwrap_or(first);
+        let hours = (0..=last)
+            .map(|i| (0..=i).rfind(told).unwrap_or(first))
             .map(|i| {
                 // Some models leave gaps, which arrive as null.
                 let get = |name: &str| match name {
                     "pm10" | "pm2_5" | "dust" => air::reading(json, name, start + i as f64 * HOUR),
                     _ => hourly[name][i].as_f64().map(|v| v as f32),
-                };
+                }
+                .filter(|v| v.abs() < 1e6);
                 hour(&get)
             })
             .collect();
@@ -157,7 +163,7 @@ fn hour(get: &dyn Fn(&str) -> Option<f32>) -> Hour {
             97 | 99 => 1.0,
             _ => 0.0,
         },
-        wind_speed: get("wind_speed_10m").unwrap_or(0.0).max(0.0),
+        wind_speed: get("wind_speed_10m").unwrap_or(0.0).clamp(0.0, 80.0),
         wind_from: get("wind_direction_10m").unwrap_or(270.0).rem_euclid(360.0),
     };
     let falls = falls || weather.thunder > 0.0;
@@ -256,8 +262,33 @@ mod tests {
     }
 
     #[test]
+    fn copes_with_gaps_and_wild_numbers() {
+        let gaps = made(json!({
+            "time": [0, 3600, 7200, 10800, 14400], "weather_code": [null, 3, null, 3, null],
+            "cloud_cover": [null, 100, null, 100, null],
+        }));
+        for hour in 0..4 {
+            assert_eq!(gaps.at(hour as f64 * HOUR).unwrap().cloud_low, 1.0, "hour {hour}");
+        }
+        assert!(gaps.at(3.5 * HOUR).is_none(), "nothing is known by then");
+        let wild = made(json!({
+            "time": [0, 3600], "weather_code": [-7, 1e300], "cloud_cover": [1e300, -5],
+            "rain": [1e300, 900000], "snowfall": [-4, 1e30], "visibility": [0, -1e300],
+            "wind_speed_10m": [1e300, 90000], "wind_direction_10m": [1e300, -720],
+        }));
+        for minute in 0..60 {
+            let w = wild.at(minute as f64 * 60.0).unwrap();
+            for v in [w.cloud_low, w.cloud_mid, w.cloud_high, w.fog, w.haze, w.rain, w.snow, w.thunder] {
+                assert!((0.0..=1.0).contains(&v), "{w:?}");
+            }
+            assert!((0.0..=80.0).contains(&w.wind_speed) && (0.0..=360.0).contains(&w.wind_from), "{w:?}");
+        }
+    }
+
+    #[test]
     fn refuses_nonsense() {
         for bad in [json!({}), json!({"error": true}), json!({"hourly": {"time": []}}),
+            json!({"hourly": {"time": [0, 3600], "weather_code": [null, null]}}),
             json!({"hourly": {"time": [0, 5], "weather_code": [0, 0]}})] {
             assert!(Forecast::parse(&bad).is_err());
         }
