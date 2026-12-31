@@ -77,7 +77,7 @@ pub struct Governor {
 impl Governor {
     /// How often to call `judge`.
     pub const EVERY: Duration = Duration::from_secs(10);
-    /// Fewer frames than this say too little.
+    /// Fewer frames than this say too little, unless they were too dear.
     const FRAMES: u32 = 5;
     /// This many verdicts in a row before getting softer, or sharper.
     const SOFTER: u32 = 2;
@@ -103,12 +103,12 @@ impl Governor {
     /// `busy` is how long the graphics card drew for over the last `passed`, in `frames`
     /// frames. True when `step` or `slower` changed.
     pub fn judge(&mut self, busy: Duration, frames: u32, passed: Duration) -> bool {
-        if frames < Self::FRAMES || passed.is_zero() {
+        let share = if passed.is_zero() { 0.0 } else { busy.as_secs_f32() / passed.as_secs_f32() };
+        if frames == 0 || (frames < Self::FRAMES && share <= self.budget) {
             // Paused, covered or barely drawing. No reason to change anything.
             (self.over, self.under) = (0, 0);
             return false;
         }
-        let share = busy.as_secs_f32() / passed.as_secs_f32();
         let before = (self.step, self.slower);
         let room = if self.slower > 1 {
             share * 2.0 < self.budget
@@ -230,6 +230,17 @@ mod tests {
         let mut governor = Governor::new(budget(false), 0, 2);
         assert_eq!(governor.step(), 2);
         assert!(run(&mut governor, 0.1, 0.1).is_empty());
+    }
+
+    #[test]
+    fn seconds_for_each_frame_get_the_softest_picture() {
+        let mut governor = Governor::new(budget(true), 0, 0);
+        for _ in 0..20 {
+            governor.judge(Duration::from_secs(9), 3, TEN);
+        }
+        assert_eq!((governor.step(), governor.slower()), (STEPS.len() - 1, 8));
+        // A few cheap frames, as when a window covers the sky, say nothing.
+        assert!((0..20).all(|_| !governor.judge(Duration::from_millis(1), 3, TEN)));
     }
 
     #[test]
