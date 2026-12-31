@@ -40,6 +40,7 @@ struct WxLight {
     float3 shade;       // the side turned away from it
     float glow;         // of a closed sky where the sun is behind it
     float huge;         // 1 when the separate heaps are the large ones of a dry closed sky
+    float heavy;        // 1 in heavy rain, whose clouds hang lowest
     float gaps;         // between separate heaps: open sky, or darker cloud farther up
     float shafts;       // of light that fall from drizzling cloud
     float large;        // how much larger clouds are drawn on a high picture
@@ -66,11 +67,12 @@ WxLight wx_light() {
     float some = smoothstep(0.08, 0.34, cloud_low);
     light.puffs = some * (1.0 - joined) * (1.0 - drizzle);
     light.bank = joined * (1.0 - drizzle);
-    light.puffs_low = lerp(0.37, lerp(0.42, 0.38, falls), closed);
-    light.bank_low = 0.33 + 0.05 * closed - 0.02 * saturate(3.0 * snow) + 0.06 * thunder + 0.045 * (1.0 - closed);
+    light.puffs_low = lerp(0.39, lerp(0.42, 0.38, falls), closed);
+    light.heavy = closed * smoothstep(0.55, 0.90, rain) * (1.0 - thunder);
+    light.bank_low = 0.33 + 0.05 * closed + 0.07 * light.heavy - 0.02 * saturate(3.0 * snow) + 0.06 * thunder + 0.045 * (1.0 - closed);
     // Behind them a second bank.
     light.far_bank = lerp(smoothstep(0.42, 0.62, cloud_low), 1.0, closed) * (1.0 - 0.5 * drizzle);
-    light.far_low = lerp(0.24, lerp(0.36, 0.26, falls), closed);
+    light.far_low = lerp(0.24, lerp(0.36, 0.26, falls), closed) + 0.08 * light.heavy;
     // Flat torn bands: all there is of a lightly clouded sky, and what drizzle falls from.
     light.bands = max(cloud_mid, smoothstep(0.0, 0.35, cloud_low)) * (1.0 - 0.75 * light.puffs) * (1.0 - closed) * (1.0 - joined);
     light.bands = max(light.bands, drizzle);
@@ -117,6 +119,11 @@ float2 wx_at(float x, float y, WxLight light, float scale, float low, float ends
     return float2(x / (2.0 * scale * light.large) - drift.x * speed + shift, y / (scale * light.large) + ends - low / scale);
 }
 
+// Lets some clouds of a layer hang lower than others. It travels with the layer.
+float wx_uneven(float2 at, float scale, float reach) {
+    return reach * (sin(6.2831853 * (at.x + 0.1)) + 0.6 * sin(6.2831853 * (3.0 * at.x + 0.4))) / scale;
+}
+
 // The texture ends just below its clouds. What is left there must not be drawn out downwards.
 float wx_end(float2 at) { return 1.0 - smoothstep(0.95, 0.985, at.y); }
 
@@ -152,7 +159,7 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
     }
 
     // Closed cloud melts into the grey below it.
-    float melts = 1.0 - light.closed * lerp(0.40, 0.80, light.gaps) * smoothstep(0.12, 0.36, uv.y / light.large);
+    float melts = 1.0 - light.closed * lerp(0.40 - 0.25 * light.heavy, 0.80, light.gaps) * smoothstep(0.12, 0.36, uv.y / light.large);
 
     // What the far bank fades to: its shaded side, and the sky where it melts.
     float3 far = lerp(behind, light.shade * 0.96, saturate(1.6 * melts - 0.6));
@@ -163,6 +170,7 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
         [branch] if (show > 0.004) {
             float scale = j == 0 ? 0.72 : 0.92;
             float2 at = wx_at(x, uv.y, light, scale, j == 0 ? light.far_low : light.bank_low, 0.93, j == 0 ? 1.05 : 1.78, j == 0 ? 0.43 : 0.18);
+            at.y += wx_uneven(at, scale, j == 0 ? 0.0 : 0.035 * (1.0 - light.closed));
             float4 s = wx_boil(at, 1, swirl, 90.0, 0.010, wx_level(scale * light.large));
             float a = s.a * show * wx_end(at) * melts;
             float3 color = lerp(wx_lit(s, light, place), far, j == 0 ? 0.55 : 0.0);
@@ -177,8 +185,9 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
                 float scale = k == 0 ? 0.80 : k == 1 ? 1.05 : 1.60;
                 float2 at = wx_at(x, uv.y, light, scale, k == 0 ? 0.22 : light.puffs_low, 0.93, k == 0 ? 0.95 : k == 1 ? 1.56 : 1.02, 0.37 + 0.25 * k);
                 float patch = cloud_shapes.SampleLevel(linear_wrap_u, float3(x * 0.19 - drift.x * (k == 0 ? 0.29 : 0.62) + 0.11 + 0.4 * k, 0.2 + 0.3 * k, 3), 3).b;
-                float show = smoothstep(0.0, 0.15, light.puffs) * (k == 0 ? 1.0 - light.far_bank : k == 1 ? 1.0 - light.huge : light.huge) * smoothstep(0.0, 0.5, 1.2 * light.puffs - light.gaps * (k == 0 ? 1.35 - 0.85 * day : 0.78 - 0.25 * day * (1.0 - light.closed)) + 2.6 * light.gaps * (patch - 0.5));
+                float show = smoothstep(0.0, 0.15, light.puffs) * (k == 0 ? 1.0 - light.far_bank : k == 1 ? 1.0 - light.huge : light.huge) * smoothstep(0.0, 0.5, 1.2 * light.puffs - light.gaps * (k == 0 ? 1.35 - 0.85 * day : k == 1 ? 0.78 - 0.25 * day * (1.0 - light.closed) : 0.90) + 2.6 * light.gaps * (patch - 0.5));
                 [branch] if (show > 0.004) {
+                    at.y += wx_uneven(at, scale, k == 0 ? 0.0 : 0.035 * (1.0 - 0.5 * light.closed));
                     float4 s = wx_boil(at, 0, swirl, 90.0, 0.010, wx_level(scale * light.large));
                     float a = s.a * show * wx_end(at);
                     a *= melts;
