@@ -165,8 +165,8 @@ float4 clouds(float2 uv) {
     }
 
     sum = wx_curtains(sum, uv);
-    sum = wx_fog(sum, uv);
-    sum = wx_strike_glow(sum);
+    // In fog the flash is drawn with the fog, which lies in front of this.
+    if (fog + haze + smoke + dust <= 0.004) sum = wx_strike_glow(sum);
     // Half a step of noise: this goes into an 8-bit texture and is then enlarged.
     return sum + (dither_noise(uv * size) - 0.5) / 255.0 * step(0.004, sum.a);
 }

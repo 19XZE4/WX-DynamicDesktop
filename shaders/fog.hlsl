@@ -1,4 +1,5 @@
-// Fog, haze, smoke and dust, laid over the finished clouds. Owner: see PARTS.md.
+// Fog, haze, smoke and dust. Drawn into a small texture of its own, being soft, and laid
+// over the finished clouds. Owner: see PARTS.md.
 //
 // All four are one picture in different colours, as in Apple's: a gradient, with soft banks
 // over the upper two thirds that slide to the left, the lower ones faster. The colours and
@@ -26,7 +27,9 @@ static const float3 WX_AIR_NIGHT[4][4] = {
 float wx_bank(float2 at, float wide, float speed, float2 from) {
     float2 p = float2(at.x / wide + air * speed, at.y * 1.25 / wide) + from;
     p.y = 1.0 - abs(1.0 - 2.0 * frac(p.y * 0.5));   // back and forth: the texture ends there
-    return cloud_shapes.SampleLevel(linear_wrap_u, float3(p, 3), 0).g;
+    // The level whose texels are the size of the pixels drawn here.
+    float level = max(0.0, log2(1536.0 / (wide * min(size.x, size.y))));
+    return cloud_shapes.SampleLevel(linear_wrap_u, float3(p, 3), level).g;
 }
 
 float4 wx_fog(float4 sum, float2 uv) {
