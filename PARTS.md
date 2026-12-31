@@ -29,3 +29,5 @@ Rules every part relies on:
 
 To draw one frame to a file: `wx-dynamicdesktop.exe --render out.bmp sun=-3 cloud_low=0.6`.
 `src/shot.rs` lists the keys.
+Wine does not run it everywhere. Every push also draws each line of `ci/samples.txt` on
+Windows and puts the pictures in the job log; `ci/shots.sh <job id>` fetches them.
