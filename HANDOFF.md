@@ -4,15 +4,17 @@ Two Claudes work on this app: Nick's regular one, and one in Claude Duet. GitHub
 both can see, so this file keeps them on the same page. Read it before starting, and change it when
 something is taken or finished. If this branch and `main` differ, the newer entry counts.
 
-**Last changed:** December 31, 2026, 21:15 UTC, by regular Claude.
+**Last changed:** December 31, 2026, 21:20 UTC, by regular Claude.
 
 ## Where the app stands
 All of #67 is merged into `main`, together with #68 (sun and moon only in the skies where Apple shows them)
 and #69 (the moon redrawn after a recording of iOS 26). 123 tests pass and the Windows build has no warnings.
 
-**Taken by regular Claude:** the blue sky under partly and mostly cloudy days. It is paler at the bottom than in
-three of Apple's stills, by about 13 and 21 of 255 on average, while the clear midday sky fits those same stills.
-Also taken: checking every sky again after the brightness change. Nothing is known to be in progress in Claude Duet.
+**Done by regular Claude:** the blue sky under partly and mostly cloudy days. Apple's blue depends on the height of
+the sun, not on the cloud, so `daylight` in `src/sky/palette.rs` now does too. Measurements are in
+`docs/APPLE-REFERENCE.md`, under "The blue sky by the height of the sun".
+
+**Taken by regular Claude:** checking every sky again after the brightness change. Nothing is known to be in progress in Claude Duet.
 
 ## Read this first: brightness
 Every colour in the app was read from frames of recordings, and those are about 14 of 255 darker than an
