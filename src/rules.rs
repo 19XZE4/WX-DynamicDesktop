@@ -206,7 +206,7 @@ mod tests {
             }),
             weather: Default::default(),
             drift: [0.0; 2],
-            air: 0.0,
+            air: [0.0; 2],
             lightning: true,
             view: Default::default(),
             ground: 1.0,

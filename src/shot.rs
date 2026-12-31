@@ -57,7 +57,7 @@ fn draw(renderer: &Renderer, path: &str, options: &[String]) -> Result<(), Strin
             "lon" => place.longitude = v,
             "sun" => sun = Some(f),
             "drift" => drift = Some([f, 0.0]),
-            "air" => air = Some(f),
+            "air" => air = Some([f, f]),
             "lightning" => lightning = v != 0.0,
             "ground" => ground = f,
             "quality" => quality = v as usize,
@@ -100,7 +100,7 @@ fn draw(renderer: &Renderer, path: &str, options: &[String]) -> Result<(), Strin
     }
     let wind = crate::state::screen_wind(&c, celestial.morning_on_left);
     let scene = Scene { time, celestial, weather: c, drift: drift.unwrap_or([wind[0] * time, wind[1] * time]),
-        air: air.unwrap_or_else(|| crate::state::move_air(0.0, &c, time)), lightning, ground, view };
+        air: air.unwrap_or_else(|| crate::state::move_air([0.0; 2], &c, time)), lightning, ground, view };
 
     renderer.set_quality(quality);
     let (width, height) = renderer.quality().picture_size((width, height));

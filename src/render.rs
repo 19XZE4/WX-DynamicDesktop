@@ -71,7 +71,8 @@ struct Uniforms {
     part: [f32; 2],
     sleet: f32,
     hail: f32,
-    unused: [f32; 2],
+    wisps: f32,
+    unused: f32,
 }
 
 pub struct Renderer {
@@ -714,12 +715,13 @@ impl Renderer {
             haze: weather.haze,
             smoke: weather.smoke,
             dust: weather.dust,
-            air: scene.air,
+            air: scene.air[0],
             corner,
             part: [size.0 as f32, size.1 as f32],
             sleet: weather.sleet,
             hail: weather.hail,
-            unused: [0.0; 2],
+            wisps: scene.air[1],
+            unused: 0.0,
         };
         let c = &self.context;
         c.UpdateSubresource(&self.uniforms, 0, None, &uniforms as *const _ as *const c_void, 0, 0);
