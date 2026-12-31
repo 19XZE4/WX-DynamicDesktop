@@ -1,21 +1,26 @@
 //! Ties the pieces together: one hidden window for messages, one loop that draws.
+//! Owner: the skeleton.
 
 use std::cell::{Cell, RefCell};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use windows::core::{w, Result, PCWSTR};
+use windows::core::{w, Result};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::desktop::{self, Layer};
+use crate::live::Live;
 use crate::log;
 use crate::render::{Renderer, Surface};
-use crate::tray::{self, Tray};
+use crate::settings::Settings;
+use crate::state::{Blend, Conditions, Place, Scene};
+use crate::tray::{self, Command, Tray};
+use crate::{astro, pace};
 
-const FRAME: Duration = Duration::from_millis(33);
+/// Longest wait between turns of the loop, so that paused monitors notice they can go on.
+const IDLE: Duration = Duration::from_secs(1);
 const CHECK: Duration = Duration::from_secs(2);
 const MENU_TIMER: usize = 1;
 
@@ -24,19 +29,33 @@ thread_local! {
     static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
     // Plain cells, because the window procedure can run in the middle of a tick.
     static REBUILD: Cell<bool> = const { Cell::new(false) };
+    static RELOAD: Cell<bool> = const { Cell::new(false) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
 }
 
 struct Attached {
     layer: Layer,
     windows: Vec<HWND>,
-    surfaces: Vec<Surface>,
+    screens: Vec<Screen>,
+}
+
+struct Screen {
+    monitor: RECT,
+    surface: Surface,
+    next_frame: Instant,
 }
 
 struct Wallpaper {
+    settings: Settings,
+    live: Live,
+    blend: Blend,
     renderer: Option<Renderer>,
     attached: Option<Attached>,
-    start: Instant,
+    /// Animation seconds. Only runs while something is drawn, so nothing jumps after a pause.
+    time: f32,
+    last_scene: Instant,
+    frames: u64,
+    testing: bool,
     next_check: Instant,
     last_error: String,
 }
@@ -44,18 +63,30 @@ struct Wallpaper {
 impl Wallpaper {
     fn new() -> Wallpaper {
         let now = Instant::now();
+        let settings = Settings::load();
         Wallpaper {
+            live: Live::start(&settings),
+            settings,
+            blend: Blend::default(),
             renderer: None,
             attached: None,
-            start: now,
+            time: 0.0,
+            last_scene: now,
+            frames: 0,
+            testing: std::env::var_os("WXDD_TEST").is_some(),
             next_check: now,
             last_error: String::new(),
         }
     }
 
-    /// One frame, plus whatever upkeep is due. Never fails: problems are logged and retried.
-    fn tick(&mut self) {
+    /// Draws what is due and does whatever upkeep is due. Returns how long the loop may
+    /// sleep. Never fails: problems are logged and retried.
+    fn tick(&mut self) -> Duration {
         let now = Instant::now();
+        if RELOAD.take() {
+            self.settings = Settings::load();
+            self.live = Live::start(&self.settings);
+        }
         if REBUILD.take() {
             self.detach();
             self.next_check = now;
@@ -74,10 +105,40 @@ impl Wallpaper {
                 }
             }
         }
-        if let Err(error) = self.draw() {
-            log::write(&format!("drawing failed, starting over: {error}"));
-            self.detach();
-            self.renderer = None;
+        match self.draw() {
+            Ok(wait) => wait,
+            Err(error) => {
+                log::write(&format!("drawing failed, starting over: {error}"));
+                self.detach();
+                self.renderer = None;
+                IDLE
+            }
+        }
+    }
+
+    /// The sky as it is now, `real` seconds after the last frame.
+    fn scene(&mut self, real: f32) -> Scene {
+        // A long gap means the picture was paused or held still: carry on from where the
+        // movement stopped.
+        let moving = if real > 2.0 { 0.0 } else { real };
+        self.time = (self.time + moving) % 3600.0;
+        if self.testing {
+            // Noon at the fallback place under a clear sky, so CI knows what to look for.
+            let place = Place { latitude: 40.0, longitude: 0.0 };
+            return Scene {
+                time: self.time,
+                celestial: astro::celestial(1_782_043_200.0, place),
+                weather: Conditions::default(),
+                drift: [0.0; 2],
+            };
+        }
+        let unix = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+        let weather = self.blend.step(self.live.conditions(unix), real, moving);
+        Scene {
+            time: self.time,
+            celestial: astro::celestial(unix, self.live.place()),
+            weather,
+            drift: self.blend.drift,
         }
     }
 
@@ -88,11 +149,12 @@ impl Wallpaper {
             log::write(&format!("graphics: {}", renderer.adapter));
             self.renderer = Some(renderer);
         }
+        let scene = self.scene(0.0);
         let renderer = self.renderer.as_ref().unwrap();
 
         // Stored first, so that a failure halfway still cleans up what was made.
         let attached =
-            self.attached.insert(Attached { layer, windows: Vec::new(), surfaces: Vec::new() });
+            self.attached.insert(Attached { layer, windows: Vec::new(), screens: Vec::new() });
         let result = (|| -> Result<()> {
             for rect in desktop::monitors() {
                 let hwnd = layer.create_window(rect)?;
@@ -100,8 +162,8 @@ impl Wallpaper {
                 let size = ((rect.right - rect.left) as u32, (rect.bottom - rect.top) as u32);
                 let surface = renderer.surface(hwnd, size)?;
                 // Draw before showing, so there is never an empty flash.
-                renderer.draw(&surface, self.start.elapsed().as_secs_f32())?;
-                attached.surfaces.push(surface);
+                renderer.draw(&surface, &scene)?;
+                attached.screens.push(Screen { monitor: rect, surface, next_frame: Instant::now() });
                 unsafe {
                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 }
@@ -121,19 +183,34 @@ impl Wallpaper {
         Ok(())
     }
 
-    fn draw(&self) -> Result<()> {
-        if let (Some(renderer), Some(attached)) = (&self.renderer, &self.attached) {
-            let time = self.start.elapsed().as_secs_f32();
-            for surface in &attached.surfaces {
-                renderer.draw(surface, time)?;
+    fn draw(&mut self) -> Result<Duration> {
+        let now = Instant::now();
+        let due = |s: &Screen| s.next_frame <= now;
+        let Some(attached) = &self.attached else { return Ok(IDLE) };
+        if attached.screens.iter().any(due) {
+            let scene = self.scene(now.duration_since(self.last_scene).as_secs_f32());
+            self.last_scene = now;
+            if let (Some(renderer), Some(attached)) = (&self.renderer, &mut self.attached) {
+                for screen in attached.screens.iter_mut().filter(|s| s.next_frame <= now) {
+                    match pace::interval(screen.monitor, &scene, &self.settings) {
+                        Some(wait) => {
+                            renderer.draw(&screen.surface, &scene)?;
+                            screen.next_frame = now + wait;
+                            self.frames += 1;
+                        }
+                        None => screen.next_frame = now + IDLE,
+                    }
+                }
             }
         }
-        Ok(())
+        let next = self.attached.iter().flat_map(|a| &a.screens).map(|s| s.next_frame).min();
+        let now = Instant::now();
+        Ok(next.map_or(IDLE, |n| n.saturating_duration_since(now)).min(IDLE))
     }
 
     fn detach(&mut self) {
         if let Some(attached) = self.attached.take() {
-            drop(attached.surfaces);
+            drop(attached.screens);
             for hwnd in attached.windows {
                 unsafe {
                     let _ = DestroyWindow(hwnd);
@@ -144,12 +221,8 @@ impl Wallpaper {
     }
 }
 
-fn tick() {
-    WALLPAPER.with(|w| {
-        if let Ok(mut w) = w.try_borrow_mut() {
-            w.tick();
-        }
-    });
+fn tick() -> Duration {
+    WALLPAPER.with(|w| w.try_borrow_mut().map_or(IDLE, |mut w| w.tick()))
 }
 
 pub fn run() {
@@ -164,8 +237,11 @@ pub fn run() {
         log::write(&format!("stopped: {error}"));
     }
     TRAY.with(|t| t.take());
-    WALLPAPER.with(|w| w.borrow_mut().detach());
-    log::write("closed");
+    WALLPAPER.with(|w| {
+        let mut w = w.borrow_mut();
+        w.detach();
+        log::write(&format!("closed after {} frames", w.frames));
+    });
 }
 
 fn start() -> Result<()> {
@@ -202,7 +278,6 @@ fn start() -> Result<()> {
         let tray = Tray::new(control)?;
         TRAY.with(|t| *t.borrow_mut() = Some(tray));
 
-        let mut next_frame = Instant::now();
         loop {
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
@@ -212,40 +287,33 @@ fn start() -> Result<()> {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            // Messages can wake the loop early; that must not add frames.
-            let now = Instant::now();
-            if now >= next_frame {
-                next_frame = now + FRAME;
-                tick();
-            }
-            let left = next_frame.saturating_duration_since(Instant::now());
-            MsgWaitForMultipleObjectsEx(
-                None,
-                left.as_millis() as u32,
-                QS_ALLINPUT,
-                MWMO_INPUTAVAILABLE,
-            );
+            // Round up: waking a fraction early would spin until the frame is due.
+            let wait = tick().as_micros().div_ceil(1000) as u32;
+            MsgWaitForMultipleObjectsEx(None, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         }
     }
 }
 
 unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    pace::on_message(hwnd, msg, wp, lp);
     match msg {
         tray::MESSAGE => {
             let event = lp.0 as u32 & 0xFFFF;
             if event == WM_CONTEXTMENU || event == WM_LBUTTONUP {
                 // The open menu runs its own message loop; the timer keeps the sky moving.
-                SetTimer(Some(hwnd), MENU_TIMER, FRAME.as_millis() as u32, None);
+                SetTimer(Some(hwnd), MENU_TIMER, 33, None);
                 let chosen = tray::menu(hwnd);
                 let _ = KillTimer(Some(hwnd), MENU_TIMER);
                 match chosen {
-                    tray::QUIT => PostQuitMessage(0),
-                    tray::OPEN_LOG => open(&log::path()),
-                    _ => {}
+                    Command::Quit => PostQuitMessage(0),
+                    Command::SettingsChanged => RELOAD.set(true),
+                    Command::None => {}
                 }
             }
         }
-        WM_TIMER => tick(),
+        WM_TIMER => {
+            tick();
+        }
         WM_DISPLAYCHANGE => {
             log::write("displays changed");
             REBUILD.set(true);
@@ -274,13 +342,6 @@ unsafe extern "system" fn layer_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
         WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
         WM_ERASEBKGND => LRESULT(1),
         _ => DefWindowProcW(hwnd, msg, wp, lp),
-    }
-}
-
-fn open(path: &std::path::Path) {
-    let path: Vec<u16> = path.to_string_lossy().encode_utf16().chain([0]).collect();
-    unsafe {
-        ShellExecuteW(None, w!("open"), PCWSTR(path.as_ptr()), None, None, SW_SHOWNORMAL);
     }
 }
 
