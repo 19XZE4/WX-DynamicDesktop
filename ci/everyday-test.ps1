@@ -136,8 +136,8 @@ Check (Setting 'battery = still') 'the battery choice is saved'
 # Picking a city.
 Menu '{DOWN} {RIGHT} {DOWN} {ENTER}' ''
 Start-Sleep 1
-[System.Windows.Forms.SendKeys]::SendWait('Leeds')
-Start-Sleep 4
+[System.Windows.Forms.SendKeys]::SendWait('Leeds')  # the search can be slow
+Start-Sleep 12
 Shot 'city-light'
 [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
 Start-Sleep 1
