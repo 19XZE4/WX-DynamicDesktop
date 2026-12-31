@@ -16,8 +16,10 @@ pub fn wanted(scene: &Scene) -> Duration {
     let w = &scene.weather;
     let any = |amounts: &[f32]| amounts.iter().any(|&a| a > 0.01);
     let foggy = any(&[w.fog, w.haze, w.smoke, w.dust]);
+    // Broken clouds in a strong wind would jump by more than a pixel at the slower pace.
+    let windy = w.wind_speed > 10.0 && w.cloud_low < 0.95 && any(&[w.cloud_low, w.cloud_mid, w.cloud_high]);
     // Falling drops need every frame down to the very last one.
-    let weather = if w.rain > 0.0 || w.snow > 0.0 || w.thunder > 0.0 {
+    let weather = if w.rain > 0.0 || w.snow > 0.0 || w.thunder > 0.0 || windy {
         Duration::from_micros(33_333)
     // A closed sky has soft shapes only, and the sun and stars are behind it.
     } else if w.cloud_low > 0.95 && w.wind_speed < 5.0 && !foggy {
