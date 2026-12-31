@@ -13,20 +13,24 @@ const MOST_AREA: f32 = 12.0;
 
 /// How many particles to draw in a picture of this size in units, each two triangles. 0 skips the pass.
 /// shaders/precipitation.hlsl splits them up the same way: bolt, rain, far rain,
-/// splashes, snow, lying snow.
+/// splashes, sleet, hail, snow, lying snow.
 pub fn particles(weather: &Conditions, units: [f32; 2]) -> u32 {
     let area = (units[0] * units[1]).min(MOST_AREA);
     // Whatever a forecast says, and also if it is not a number.
     let amount = |a: f32| if a > 0.0 { a.min(1.0) } else { 0.0 };
     let (rain, snow) = (amount(weather.rain), amount(weather.snow));
+    let (sleet, hail) = (amount(weather.sleet), amount(weather.hail));
+    // Sleet and hail take the place of rain.
+    let (wet, icy) = (rain * (1.0 - sleet) * (1.0 - hail), rain * sleet * (1.0 - hail));
     let share = |most: f32, amount: f32, power: f32| {
         (most * amount.powf(power) * area / 1.78).ceil() as u32
     };
     let bolt = if weather.thunder > 0.0 { 216 } else { 0 };
-    let (drops, flakes) = (share(400.0, rain, 1.6), share(2800.0, snow, 0.7));
-    let far = share(2700.0, rain, 0.7);
+    let (near, far) = (share(400.0, wet, 1.6), share(2700.0, wet, 0.7));
+    let flakes = share(2800.0, snow, 0.7);
+    let ice = share(5500.0, icy, 0.7) + share(2000.0, hail, 0.7);
     // One drop in twenty splashes into three dots; one flake in ten also lies on the ground.
-    bolt + drops + far + drops / 20 * 3 + flakes + flakes / 10
+    bolt + near + far + near / 20 * 3 + ice + flakes + flakes / 10
 }
 
 #[cfg(test)]
@@ -46,7 +50,7 @@ mod tests {
 
     #[test]
     fn no_size_or_amount_asks_for_too_many() {
-        let all = |amount| Conditions { rain: amount, snow: amount, thunder: amount, ..Default::default() };
+        let all = |amount| Conditions { rain: amount, snow: amount, thunder: amount, hail: amount, ..Default::default() };
         let most = particles(&all(1.0), [12.0, 1.0]);
         for size in [[1.0, 1.0], [10_000.0, 1.0], [1.0, 10_000.0], [7.1, 2.0]] {
             for amount in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, 0.0, 1e-30, 1.0, 50.0] {
@@ -70,6 +74,8 @@ mod tests {
             "WX_SETTLING = 10;",
             "ceil(400.0 * pow(raining, 1.6) * area)",
             "ceil(2700.0 * pow(raining, 0.7) * area)",
+            "5500.0 * pow(icy, 0.7) * area",
+            "2000.0 * pow(saturate(hail), 0.7) * area",
             "2800.0 * pow(saturate(snow), 0.7) * area",
         ] {
             assert!(shader.contains(line), "{line}");

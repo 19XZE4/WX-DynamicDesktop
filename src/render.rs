@@ -69,6 +69,9 @@ struct Uniforms {
     air: f32,
     corner: [f32; 2],
     part: [f32; 2],
+    sleet: f32,
+    hail: f32,
+    unused: [f32; 2],
 }
 
 pub struct Renderer {
@@ -531,7 +534,7 @@ impl Renderer {
             let size = canvas.quality.cloud_size(canvas.size);
             // Rain, snow and fog need more frames than the clouds behind them. Without those
             // the pace is set by the clouds themselves.
-            let slow = (w.rain > 0.0 || w.snow > 0.0 || foggy) && !crate::precipitation::flashing(w);
+            let slow = (w.rain > 0.0 || w.snow > 0.0 || w.hail > 0.0 || foggy) && !crate::precipitation::flashing(w);
             let program = &self.programs.ps_clouds;
             Some(self.draw_soft(&canvas.clouds, size, DXGI_FORMAT_B8G8R8A8_UNORM, program, slow, &shapes, canvas, scene)?)
         } else {
@@ -714,6 +717,9 @@ impl Renderer {
             air: scene.air,
             corner,
             part: [size.0 as f32, size.1 as f32],
+            sleet: weather.sleet,
+            hail: weather.hail,
+            unused: [0.0; 2],
         };
         let c = &self.context;
         c.UpdateSubresource(&self.uniforms, 0, None, &uniforms as *const _ as *const c_void, 0, 0);

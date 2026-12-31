@@ -36,6 +36,10 @@ cbuffer Scene : register(b0) {
 
     float2 corner;      // of this monitor in the picture, in pixels from its top left
     float2 part;        // size of this monitor, in pixels
+
+    float sleet;        // how much of the rain is sleet, 0 to 1
+    float hail;         // an amount; takes the place of rain
+    float2 unused;
 };
 
 Texture2D clouds_texture : register(t0);        // the finished half-resolution clouds
