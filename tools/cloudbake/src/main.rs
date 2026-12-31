@@ -8,7 +8,7 @@
 //! 2 wide by 1 high and tiles sideways. Channels, for the bodies of cloud:
 //!   R  sunlight arriving from the upper left     G  the same from the upper right
 //!   B  light from the open sky                   A  coverage
-//! The last texture holds four separate greyscale maps; see `sheets`.
+//! `sheets` holds four separate greyscale maps; see `sheets`.
 
 mod noise;
 
@@ -124,10 +124,12 @@ fn mass(width: usize, m: &Mass) -> Block {
 }
 
 /// Name, shape, opacity per unit of length, and how far up the camera looks.
-fn masses() -> [(&'static str, Mass, f32, f32); 3] {
+fn masses() -> [(&'static str, Mass, f32, f32); 4] {
     [
         ("patches", Mass { seed: 561, clumps: 4, flat: 1.7, cover: 0.05, clump: 2.1, lumps: 0.95, lump_size: 9,
             torn: 0.90, comb: 1.4, soft: 0.70, low: [0.02, 0.12], high: [0.38, 0.49] }, 70.0, 0.30),
+        ("heaps", Mass { seed: 402, clumps: 5, flat: 1.9, cover: 0.0, clump: 2.5, lumps: 1.35, lump_size: 15,
+            torn: 0.95, comb: 1.1, soft: 0.60, low: [0.03, 0.09], high: [0.34, 0.48] }, 90.0, 0.16),
         ("bands", Mass { seed: 640, clumps: 3, flat: 4.2, cover: 0.08, clump: 1.8, lumps: 0.6, lump_size: 13,
             torn: 1.05, comb: 2.8, soft: 0.85, low: [0.03, 0.10], high: [0.40, 0.48] }, 50.0, 0.22),
         ("storm", Mass { seed: 820, clumps: 3, flat: 1.4, cover: 0.55, clump: 1.7, lumps: 1.7, lump_size: 5,
@@ -360,7 +362,7 @@ fn smaller(w: usize, h: usize, px: &[u8]) -> Vec<u8> {
 /// All the drawings as one compressed BC7 texture array, the way src/weather.rs reads it:
 /// width, height, slices and mips as u32, then every level of every slice.
 fn pack(from: &Path, to: &Path) {
-    let names = ["patches", "storm", "bands", "sheets"];
+    let names = ["patches", "storm", "bands", "sheets", "heaps"];
     let mut out = Vec::new();
     for (i, name) in names.iter().enumerate() {
         let file = File::open(from.join(format!("{name}.png"))).unwrap();
