@@ -16,6 +16,7 @@ Every file has one owner, the thread named here.
 | Fog, haze, smoke | `shaders/fog.hlsl` `live/air.rs` | Match Apple's fog, haze and smoke |
 | Forecast and location | `live/` | Add live local weather |
 | Tray, settings, pause rules | `tray.rs` `city.rs` `theme.rs` `settings.rs` `startup.rs` `pace.rs` `rules.rs` | Build tray menu and settings |
+| Lock screen | `lockscreen.rs` | Show the sky on the lock screen |
 | Installer, app icon | `installer/` `build.rs` | Build Windows installer |
 
 Keep to your own files. If you need a new field in `state.rs`, a new shader input or another
@@ -64,6 +65,10 @@ To draw every line of `ci/samples.txt` to pictures with Wine: `ci/wine-samples.s
 closes the app through its window classes (`WXDynamicDesktop`, `WXPreview`), knows the startup
 entry of `startup.rs`, and the uninstaller deletes `%LOCALAPPDATA%\WX-DynamicDesktop`: tell
 its owner if any of those change.
+
+The uninstaller runs `wx-dynamicdesktop.exe --restore-lock-screen` before deleting anything, which
+puts the old lock screen picture back. Wine has no lock screen, so `lockscreen.rs` tests its
+rules against a stand-in and everything else needs a real PC.
 
 There are no automatic GitHub test runs: Nick does not want to pay for them, so do not add a
 workflow. Before pushing, run `cargo test` and the Windows build above. `ci/` holds the

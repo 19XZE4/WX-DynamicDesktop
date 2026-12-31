@@ -55,7 +55,7 @@ Var WasRunning
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE SaveStartup
 !insertmacro MUI_PAGE_FINISH
 
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "This removes ${NAME} with its settings, and puts your own wallpaper back."
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "This removes ${NAME} with its settings, and puts your own wallpaper and lock screen back."
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 
@@ -179,6 +179,15 @@ FunctionEnd
 Section Uninstall
   !insertmacro CloseApp "WXDynamicDesktop"
   !insertmacro CloseApp "WXPreview"
+
+  ; Before the files go, because the copy of the old lock screen picture is among them.
+  ExecWait '"$INSTDIR\${FILE}" --restore-lock-screen' $0
+  ${If} $0 = 2
+    MessageBox MB_OK|MB_ICONINFORMATION "Your lock screen showed Windows Spotlight or a slideshow before the sky. Windows does not let apps turn that back on: choose it again in Settings, under Personalization, Lock screen." /SD IDOK
+  ${ElseIf} $0 <> 0
+    MessageBox MB_YESNO|MB_ICONEXCLAMATION "Your old lock screen picture could not be put back. Continue, and choose a picture yourself in Settings, under Personalization, Lock screen?" /SD IDYES IDYES +2
+    Abort
+  ${EndIf}
 
   ; Left alone if it starts a copy somewhere else.
   ReadRegStr $0 HKCU "${RUN}" "${NAME}"
