@@ -130,6 +130,7 @@ impl Wallpaper {
                 celestial: astro::celestial(1_782_043_200.0, place),
                 weather: Conditions::default(),
                 drift: [0.0; 2],
+                lightning: false,
             };
         }
         let unix = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
@@ -139,6 +140,7 @@ impl Wallpaper {
             celestial: astro::celestial(unix, self.live.place()),
             weather,
             drift: self.blend.drift,
+            lightning: self.settings.lightning,
         }
     }
 
