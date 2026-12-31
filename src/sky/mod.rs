@@ -65,7 +65,7 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
 fn cover(w: &Conditions) -> (f32, f32) {
     let open = (1.0 - w.cloud_low) * (1.0 - 0.85 * w.cloud_mid) * (1.0 - 0.35 * w.cloud_high);
     let falling = 1.0 - (1.0 - w.rain.max(w.snow)).powi(3);
-    let hidden = smooth(0.45, 1.0, 1.0 - open).max(0.9 * falling).max(w.thunder).max(w.fog.max(w.haze).max(w.smoke).max(w.dust));
+    let hidden = smooth(0.62, 1.0, 1.0 - open).max(0.9 * falling).max(w.thunder).max(w.fog.max(w.haze).max(w.smoke).max(w.dust));
     (hidden.min(1.0), smooth(0.6, 1.0, w.rain).max(w.thunder))
 }
 
@@ -92,7 +92,17 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
     let day = look.day;
 
     let mut stops = look.stops;
+    let dry = (1.0 - 4.0 * weather.rain.max(weather.snow).max(weather.thunder)).max(0.0) * day;
+    // Broken cloud at sunset and dusk takes the glow, and leaves the sky under it blue.
+    let low_sun = smooth(0.0, 0.06, day) * (1.0 - smooth(0.50, 0.80, day));
+    let blue = 0.80 * low_sun * smooth(0.10, 0.50, weather.cloud_low);
+    for (stop, under) in stops.iter_mut().zip(palette::under_cloud(day)).skip(1) {
+        *stop = mix(*stop, under, blue);
+    }
     for (stop, closed) in stops.iter_mut().zip(palette::overcast(day, heavy)) {
+        // Dry cloud is a more neutral grey than rain cloud.
+        let grey = dot(closed, [0.30, 0.59, 0.11]);
+        let closed = mix(closed, [grey * 0.99, grey, grey * 1.10], 0.75 * dry);
         *stop = mix(*stop, closed, 0.92 * hidden).map(|v| v * (1.0 - 0.06 * weather.thunder));
     }
 

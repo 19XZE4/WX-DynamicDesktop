@@ -54,3 +54,17 @@ beside_right scene=5 cloud_low=0.4 left=1.7777778
 drizzle sun=30 cloud_low=0.9 cloud_mid=0.8 rain=0.1 ground=0.955
 storm_night sun=-30 cloud_low=1 cloud_mid=1 rain=0.8 thunder=0.7 ground=0.955
 bolt_grows sun=-30 cloud_low=1 cloud_mid=1 rain=0.8 thunder=0.7 ground=0.955 time=13.55
+# The conditions of the Apple stills, for comparing clouds.
+like_partly_day scene=4 cloud_low=0.35 cloud_mid=0.1 cloud_high=0.2
+like_partly_dusk scene=8 cloud_low=0.55 cloud_mid=0.1
+like_partly_night scene=0 cloud_low=0.5 cloud_mid=0.1
+like_mostly_eve scene=7 cloud_low=0.6 cloud_mid=0.4 cloud_high=0.3
+like_mostly_night scene=0 cloud_low=0.72 cloud_mid=0.4
+like_drizzle_day scene=4 cloud_low=0.9 cloud_mid=0.8 cloud_high=0.5 rain=0.1
+like_rain_day scene=4 cloud_low=1 cloud_mid=1 cloud_high=1 rain=0.95 wind_speed=7
+like_rain_night scene=0 cloud_low=1 cloud_mid=1 cloud_high=1 rain=0.95 wind_speed=7
+like_storm_day scene=4 cloud_low=1 cloud_mid=1 cloud_high=1 rain=0.8 thunder=0.7
+like_storm_night scene=0 cloud_low=1 cloud_mid=1 cloud_high=1 rain=0.8 thunder=0.7
+like_snow_day scene=4 cloud_low=1 cloud_mid=0.9 cloud_high=0.7 snow=0.6
+like_mostly_day scene=4 cloud_low=0.55 cloud_mid=0.2 wind_speed=3 wind_from=270 time=700
+like_cloudy_day scene=4 cloud_low=1 cloud_mid=0.8 cloud_high=0.5

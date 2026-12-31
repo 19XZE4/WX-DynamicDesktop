@@ -19,6 +19,13 @@ pub fn overcast(day: f32, heavy: f32) -> [Rgb; 4] {
     })
 }
 
+/// The sky below broken cloud while the sun is low: indigo, with dusty pink at the bottom.
+pub fn under_cloud(day: f32) -> [Rgb; 4] {
+    const DUSK: [u32; 4] = [0x1C2146, 0x262A58, 0x2C2F62, 0x4A3F6A];
+    const SUNSET: [u32; 4] = [0x3A4680, 0x4A5A9C, 0x6470AA, 0xA88796];
+    std::array::from_fn(|i| blend(hex(DUSK[i]), hex(SUNSET[i]), (day / 0.45).min(1.0)))
+}
+
 pub fn hex(c: u32) -> Rgb {
     [(c >> 16) as u8, (c >> 8) as u8, c as u8].map(|v| v as f32 / 255.0)
 }
