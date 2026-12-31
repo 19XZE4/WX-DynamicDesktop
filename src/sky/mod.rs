@@ -109,7 +109,7 @@ pub fn frame_time(celestial: &Celestial, weather: &Conditions, time: f32) -> Dur
 }
 
 pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
-    let look = scenes::look(&sky.scenes, sky.morning_on_left);
+    let look = scenes::look(&sky.scenes, sky.morning_on_left, sky.sun_altitude);
     let moon_altitude = sky.moon[1].clamp(-1.0, 1.0).asin().to_degrees();
     let (hidden, heavy, covered, closing) = cover(weather);
     let clear = 1.0 - hidden;
@@ -117,14 +117,6 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
     let ([sun_clear, haze_sun, smoke_sun], moon_clear) = shown(sky, weather, covered, hidden);
 
     let mut stops = look.stops;
-    let high_sun = sky.scenes[scenes::MORNING] + sky.scenes[scenes::MIDDAY] + sky.scenes[scenes::AFTERNOON];
-    // An hour or two from sunset, partly cloudy is as pale as mostly cloudy.
-    let late = (1.0 - smooth(9.0, 18.0, sky.sun_altitude)) * (1.0 - sky.scenes[scenes::MORNING]);
-    let [partly, mostly] = palette::broken();
-    for (i, stop) in stops.iter_mut().enumerate() {
-        let below = mix(partly[i], mostly[i], smooth(0.45, 0.76, covered).max(late));
-        *stop = mix(*stop, below, high_sun * smooth(0.10, 0.45, covered));
-    }
     let falls = |amount: f32| (4.0 * amount).min(1.0);
     // By day the sky below drizzle is already that of rain. Not known for night and low sun.
     let drizzle = smooth(0.0, 0.10, weather.rain) * ((day - 0.45) / 0.40).clamp(0.0, 1.0) * (1.0 - falls(weather.snow));
@@ -376,14 +368,20 @@ mod tests {
         }
     }
 
-    /// Partly cloudy goes pale before sunset, not after sunrise.
+    /// The bottom of the sky goes pale before sunset, not after sunrise, and whatever the cloud.
     #[test]
-    fn only_the_evening_goes_pale_under_cloud() {
+    fn only_the_evening_goes_pale() {
         let partly = Conditions { cloud_low: 0.35, cloud_mid: 0.1, cloud_high: 0.2, ..Default::default() };
+        let mostly = Conditions { cloud_low: 0.6, cloud_mid: 0.4, cloud_high: 0.3, ..Default::default() };
         let place = Place { latitude: 40.0, longitude: 0.0 };
+        let stops = |hours: f64, w: &Conditions| paint(&celestial(1805889600.0 + hours * 3600.0, place), w, 0.0).stops;
         // Five hours either side of noon at the spring equinox, the sun is 11 degrees up.
-        let red = |hours: f64| paint(&celestial(1805889600.0 + hours * 3600.0, place), &partly, 0.0).stops[3][0];
-        assert!(red(5.0) > red(-5.0) + 0.1, "{} {}", red(5.0), red(-5.0));
+        assert!(stops(5.0, &partly)[3][0] > stops(-5.0, &partly)[3][0] + 0.1);
+        for hours in [-5.0, -3.0, 0.0, 3.0, 5.0] {
+            let clear = stops(hours, &Conditions::default());
+            assert_eq!(clear, stops(hours, &partly), "{hours}");
+            assert_eq!(clear, stops(hours, &mostly), "{hours}");
+        }
     }
 
     /// Each scene has to hold for most of its time, and every one has to come round.

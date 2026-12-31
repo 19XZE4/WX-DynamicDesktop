@@ -1,7 +1,7 @@
 //! The scenes: one designed sky for each time of day. A scene holds its colours, its light
 //! and the place of its sun, moves in its own way, and then fades into the next.
 
-use super::palette::{blend, hex, Rgb};
+use super::palette::{daylight, blend, hex, Rgb};
 use super::smooth;
 
 pub const COUNT: usize = 9;
@@ -96,6 +96,9 @@ struct Design {
     beams: f32,
 }
 
+// The blue skies take their colours from `daylight`, by the height of the sun.
+const DAYLIGHT: [u32; 4] = [0; 4];
+
 // Only the day scenes light the air: in every recording Apple's low-sun skies are plain,
 // still gradients.
 const DESIGNS: [Design; COUNT] = [
@@ -122,21 +125,21 @@ const DESIGNS: [Design; COUNT] = [
     },
     // Morning: fresh and clear, pale at the bottom, a bright sun on the left.
     Design {
-        stops: [0x06448A, 0x2365A7, 0x5890C6, 0x9BBFE2],
+        stops: DAYLIGHT,
         sun_color: 0xFFEBCF, day: 1.0,
         sun: [0.23, 0.08], disc: 1.0, glow: 1.0, low: 0.15,
         stars: 0.0, lens: 0.85, beams: 0.70,
     },
     // Midday: deep blue, the sun at the very top with its rainbow ring.
     Design {
-        stops: [0x054486, 0x1C5EA6, 0x387CC5, 0x5398E2],
+        stops: DAYLIGHT,
         sun_color: 0xFFF8EC, day: 1.0,
         sun: [0.50, 0.05], disc: 1.0, glow: 1.0, low: 0.0,
         stars: 0.0, lens: 1.0, beams: 0.55,
     },
     // Afternoon: softer and a little warmer, the sun high on the right.
     Design {
-        stops: [0x054487, 0x1F62A6, 0x4886C5, 0x77ACE2],
+        stops: DAYLIGHT,
         sun_color: 0xFFF0D6, day: 1.0,
         sun: [0.77, 0.06], disc: 1.0, glow: 1.0, low: 0.0,
         stars: 0.0, lens: 1.0, beams: 0.70,
@@ -166,10 +169,10 @@ const DESIGNS: [Design; COUNT] = [
 ];
 
 /// The scenes mixed in these shares.
-pub fn look(shares: &[f32; COUNT], morning_on_left: bool) -> Look {
+pub fn look(shares: &[f32; COUNT], morning_on_left: bool, altitude: f32) -> Look {
     let mut out = Look::default();
     let mut so_far = 0.0;
-    for (design, &share) in DESIGNS.iter().zip(shares) {
+    for (scene, (design, &share)) in DESIGNS.iter().zip(shares).enumerate() {
         if share <= 0.0 {
             continue;
         }
@@ -177,8 +180,12 @@ pub fn look(shares: &[f32; COUNT], morning_on_left: bool) -> Look {
         // Mixing each into the ones before it gives every scene its share in the end.
         let t = share / so_far;
         let add = |a: &mut f32, b: f32| *a += (b - *a) * t;
-        for (a, b) in out.stops.iter_mut().zip(design.stops) {
-            *a = blend(*a, hex(b), t);
+        let stops = match scene {
+            MORNING..=AFTERNOON => daylight(altitude, (scene == AFTERNOON) as u8 as f32),
+            _ => design.stops.map(hex),
+        };
+        for (a, b) in out.stops.iter_mut().zip(stops) {
+            *a = blend(*a, b, t);
         }
         out.sun_color = blend(out.sun_color, hex(design.sun_color), t);
         add(&mut out.sun[0], if morning_on_left { design.sun[0] } else { 1.0 - design.sun[0] });
