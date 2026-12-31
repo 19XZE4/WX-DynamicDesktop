@@ -57,10 +57,16 @@ check "keeps the settings" grep -q still "$local/WX-DynamicDesktop/settings.txt"
 check "startup entry points at the installed app" is "$(value "$run")" "$command"
 check "still off in Task Manager" is "$(value "$approved")" 030000000000000000000000
 
+# Wine has no lock screen, so putting the old picture back fails here.
+echo "before = picture" >"$local/WX-DynamicDesktop/lock-screen.txt"
+echo beach >"$local/WX-DynamicDesktop/lock-screen-before.img"
 wine "$app/uninstall.exe" /S
 check "uninstall closes the app" copies 0
 gone() { for _ in $(seq 50); do [ -e "$1" ] || return 0; sleep 0.2; done; ls -R "$1"; false; }
 check "removes the app's folder" gone "$app"
+pictures="$(dirname "$(dirname "$local")")/Pictures"
+saved() { for _ in $(seq 50); do grep -qs beach "$pictures/Lock screen before WX-DynamicDesktop.jpg" && return; sleep 0.2; done; ls -la "$pictures"; false; }
+check "saves a lock screen picture it cannot put back" saved
 check "removes the settings" gone "$local/WX-DynamicDesktop"
 check "removes the Start menu entry" gone "$menu"
 check "removes the startup entry" is "$(value "$run")$(value "$approved")" ""
