@@ -1,4 +1,5 @@
 //! `--render out.bmp [key=value ...]`: draws one frame to a file, without a window.
+//! `--render @list.txt`: the same for every line of a file, much faster than one by one.
 //! For checking the picture from scripts. Owner: the skeleton.
 //!
 //! Keys: width, height, time, unix, lat, lon, sun (altitude in degrees, overrides the
@@ -12,14 +13,26 @@ use crate::state::{Conditions, Place, Scene};
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let (path, options) = args.split_first().ok_or("--render needs a file name")?;
+    let renderer = Renderer::new().map_err(|e| e.to_string())?;
+    let Some(list) = path.strip_prefix('@') else { return draw(&renderer, path, options) };
+    let list = std::fs::read_to_string(list).map_err(|e| e.to_string())?;
+    for line in list.lines() {
+        let words: Vec<String> = line.split_whitespace().map(String::from).collect();
+        if let Some((path, options)) = words.split_first() {
+            draw(&renderer, path, options)?;
+        }
+    }
+    Ok(())
+}
+
+fn draw(renderer: &Renderer, path: &str, options: &[String]) -> Result<(), String> {
     let (mut width, mut height) = (1280u32, 720u32);
     let (mut time, mut unix, mut sun) = (10.0f32, 1_782_057_600.0f64, None);
     let mut place = Place { latitude: 40.0, longitude: -75.0 };
     let (mut scene_only, mut quality) = (None, 0);
-    let mut drift = None;
+    let (mut drift, mut air, mut lightning) = (None, None, true);
     let mut view = View::default();
     let mut ground = 1.0f32;
-    let (mut air, mut lightning) = (None, true);
     let mut c = Conditions::default();
     for option in options {
         let (key, value) = option.split_once('=').ok_or(format!("expected key=value: {option}"))?;
@@ -34,9 +47,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "lon" => place.longitude = v,
             "sun" => sun = Some(f),
             "drift" => drift = Some([f, 0.0]),
-            "ground" => ground = f,
             "air" => air = Some(f),
-            "lightning" => lightning = f > 0.0,
+            "lightning" => lightning = v != 0.0,
+            "ground" => ground = f,
             "quality" => quality = v as usize,
             "scene" => scene_only = Some(v as usize),
             "left" => view = View { left: f, main: Some([16.0 / 9.0, 1.0]) },
@@ -69,7 +82,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let scene = Scene { time, celestial, weather: c, drift: drift.unwrap_or([wind[0] * time, wind[1] * time]),
         air: air.unwrap_or_else(|| crate::state::move_air(0.0, &c, time)), lightning, ground, view };
 
-    let renderer = Renderer::new().map_err(|e| e.to_string())?;
     renderer.set_quality(quality);
     let (width, height) = renderer.quality().picture_size((width, height));
     let bgra = renderer.image(width, height, &scene).map_err(|e| e.to_string())?;
