@@ -183,12 +183,25 @@ Section Uninstall
   !insertmacro CloseApp "WXMeasure"
 
   ; Before the files go, because the copy of the old lock screen picture is among them.
+  StrCpy $0 1
   ExecWait '"$INSTDIR\${FILE}" --restore-lock-screen' $0
   ${If} $0 = 2
-    MessageBox MB_OK|MB_ICONINFORMATION "Your lock screen showed Windows Spotlight or a slideshow before the sky. Windows does not let apps turn that back on: choose it again in Settings, under Personalization, Lock screen." /SD IDOK
+    MessageBox MB_OK|MB_ICONINFORMATION "Your lock screen showed Windows Spotlight or a slideshow before the sky. Windows does not let apps turn that back on: choose it yourself in Settings, under Personalization, Lock screen." /SD IDOK
   ${ElseIf} $0 <> 0
-    MessageBox MB_YESNO|MB_ICONEXCLAMATION "Your old lock screen picture could not be put back. Continue, and choose a picture yourself in Settings, under Personalization, Lock screen?" /SD IDYES IDYES +2
-    Abort
+    ; The folder with the copy is deleted below, so the copy goes where it can be found.
+    StrCpy $1 "$PICTURES\Lock screen before ${NAME}.jpg"
+    ${If} ${FileExists} "$LOCALAPPDATA\${NAME}\lock-screen-before.img"
+      ClearErrors
+      CopyFiles /SILENT "$LOCALAPPDATA\${NAME}\lock-screen-before.img" "$1"
+      ${If} ${Errors}
+        MessageBox MB_OK|MB_ICONSTOP "Your old lock screen picture could not be put back or saved to your Pictures folder, so nothing was removed. Free some disk space and try again." /SD IDOK
+        SetErrorLevel 2
+        Abort
+      ${EndIf}
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Your old lock screen picture could not be put back. It was saved as $1. You can choose it in Settings, under Personalization, Lock screen." /SD IDOK
+    ${Else}
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Your old lock screen picture could not be put back. Please choose a picture in Settings, under Personalization, Lock screen." /SD IDOK
+    ${EndIf}
   ${EndIf}
 
   ; Left alone if it starts a copy somewhere else.

@@ -157,8 +157,13 @@ impl Wallpaper {
             }
         }
         // Asked afresh, because the setting also turns itself off.
-        if checking && self.lock_screen.due(Settings::load().lock_screen) {
+        if checking && self.lock_screen.due(Settings::load().lock_screen) && !pace::do_not_disturb() {
             self.renew_lock_screen(now);
+        }
+        match self.renderer.as_ref().map(Renderer::take_image) {
+            Some(Ok(Some((size, bgra)))) => self.lock_screen.show(size, bgra),
+            Some(Err(error)) => self.lock_screen_failed(&error),
+            _ => {}
         }
         self.keep_to_budget(now);
         if now >= self.next_usage {
@@ -185,7 +190,7 @@ impl Wallpaper {
     /// Draws the main monitor's sky once more, for the lock screen.
     fn renew_lock_screen(&mut self, now: Instant) {
         let Some(monitor) = desktop::monitors().into_iter().find(|m| m.left == 0 && m.top == 0) else { return };
-        if self.renderer.is_none() {
+        if self.renderer.as_ref().is_none_or(Renderer::image_coming) {
             return;
         }
         let scene = self.scene(now.duration_since(self.last_scene).as_secs_f32());
@@ -193,11 +198,19 @@ impl Wallpaper {
         // Nothing else to share the sky with, no taskbar, and no flash that stays.
         let scene = Scene { lightning: false, view: View::default(), ground: 1.0, ..scene };
         let size = ((monitor.right - monitor.left) as u32, (monitor.bottom - monitor.top) as u32);
-        match self.renderer.as_ref().unwrap().image(size.0, size.1, &scene) {
-            Ok(bgra) => self.lock_screen.show(size, bgra),
-            Err(error) => log::write(&format!("no picture for the lock screen: {error}")),
+        let renderer = self.renderer.as_ref().unwrap();
+        // No sharper than the wallpaper, which slow graphics may have had to make softer.
+        if let Err(error) = renderer.start_image(renderer.quality().picture_size(size), &scene) {
+            self.lock_screen_failed(&error);
         }
         self.resting = false;
+    }
+
+    /// The graphics may be gone. While the PC is locked nothing else would notice that.
+    fn lock_screen_failed(&mut self, error: &windows::core::Error) {
+        self.lock_screen.postpone(&error.to_string());
+        self.detach();
+        self.renderer = None;
     }
 
     /// Whether the windows are still there, in order and in the right places, and drawn by
