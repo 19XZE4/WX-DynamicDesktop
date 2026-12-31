@@ -1,6 +1,7 @@
 //! Compiles the shaders, and keeps the result on disk. Windows' shader compiler is a large
-//! library that needs a lot of memory while it works, so it is loaded only on the first
-//! start of a new version, and let go of straight after. Owner: the skeleton.
+//! library that needs a lot of memory while it works, and it can be missing or broken. So
+//! installer/build.sh puts compiled shaders into the app. Without those, the compiler is loaded
+//! on the first start of a new version, and let go of straight after. Owner: the skeleton.
 
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -43,23 +44,38 @@ const ENTRIES: [(PCSTR, PCSTR); 6] = [
 /// The compiled shaders, in the order of `ENTRIES`.
 pub type Compiled = [Vec<u8>; ENTRIES.len()];
 
-/// From disk if this version was compiled before.
+/// From build.rs. Empty unless this is a build for people.
+const SHIPPED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders.bin"));
+
+/// The shipped ones, or from disk if this version was compiled before.
 pub fn load() -> Result<Compiled> {
+    if let Some(shipped) = unpack(SHIPPED) {
+        return Ok(shipped);
+    }
     match std::fs::read(path()).ok().and_then(|file| unpack(&file)) {
         Some(saved) => Ok(saved),
         None => compile(),
     }
 }
 
-/// Always compiles, and saves the result for the next start.
-pub fn compile() -> Result<Compiled> {
-    let compiled = with_compiler(|compiler| {
+/// For installer/build.sh: `--compile-shaders <file>`.
+pub fn compile_to(file: &str) -> Result<()> {
+    Ok(std::fs::write(file, pack(&compile_all()?))?)
+}
+
+fn compile_all() -> Result<Compiled> {
+    with_compiler(|compiler| {
         let mut compiled = Compiled::default();
         for (code, (entry, target)) in compiled.iter_mut().zip(ENTRIES) {
             *code = compile_one(compiler, entry, target)?;
         }
         Ok(compiled)
-    })?;
+    })
+}
+
+/// Always compiles, and saves the result for the next start.
+pub fn compile() -> Result<Compiled> {
+    let compiled = compile_all()?;
     // Replaced in one step: the wallpaper and its preview may both be starting.
     let part = path().with_extension(format!("{}.part", std::process::id()));
     if let Some(folder) = part.parent() {
