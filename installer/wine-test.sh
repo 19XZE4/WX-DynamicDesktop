@@ -7,7 +7,7 @@ if [ -z "$WXDD_XVFB" ]; then WXDD_XVFB=1 exec xvfb-run -a -s "-screen 0 1280x102
 work=$(mktemp -d)
 exe=$PWD/target/x86_64-pc-windows-gnu/release/wx-dynamicdesktop.exe
 wine() {
-    env -i HOME="$HOME" PATH=/usr/bin:/bin DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" \
+    env -i HOME="$HOME" PATH=/usr/bin:/bin LC_ALL=C.UTF-8 DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" \
         WINEPREFIX="$work/prefix" WINEDEBUG=-all WXDD_TEST=1 /usr/lib/wine/wine64 "$@"
 }
 trap 'env -i HOME="$HOME" WINEPREFIX="$work/prefix" /usr/lib/wine/wineserver64 -k;  wait; rm -rf "$work"' EXIT
@@ -16,7 +16,6 @@ check() { # what, then a command that should succeed
     local what=$1; shift
     if "$@"; then echo "ok    $what"; else echo "FAIL  $what"; failed=1; fi
 }
-no() { ! "$@"; }
 running() { wine tasklist 2>/dev/null | tr -d '\r' | grep -c '^wx-dynamicdesktop.exe'; }
 # Waits up to 10 seconds for this many copies.
 copies() { for _ in $(seq 50); do [ "$(running)" = "$1" ] && return; sleep 0.2; done; false; }
@@ -24,18 +23,24 @@ value() { wine reg query "$1" /v "${2:-WX-DynamicDesktop}" 2>/dev/null | tr -d '
 is() { [ "$1" = "$2" ] || { echo "      got: $1"; false; }; }
 setup() { wine "$work/$1.exe" /S; }
 
-cp "$exe" "$work/new-app.exe" && printf x >>"$work/new-app.exe"
+mkdir "$work/small"; cp "$exe" "$work/new-app.exe" && printf x >>"$work/new-app.exe"
 makensis -V1 -DVERSION=0.0.1 -DOUT="$work/one.exe" -DEXE="$exe" installer/installer.nsi || exit 1
 makensis -V1 -DVERSION=0.0.2 -DOUT="$work/two.exe" -DEXE="$work/new-app.exe" installer/installer.nsi || exit 1
 wine cmd /c exit
+# A user name with a space, an accent and Chinese, by moving this person's folders.
+folders='HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
+odd="$work/prefix/drive_c/users/Zoë 天气"
+mkdir -p "$odd/AppData/Local/Temp"
+wine reg add "$folders" /v "Local AppData" /t REG_SZ /d 'C:\users\Zoë 天气\AppData\Local' /f >/dev/null
+env -i HOME="$HOME" WINEPREFIX="$work/prefix" /usr/lib/wine/wineserver64 -w
 
 run='HKCU\Software\Microsoft\Windows\CurrentVersion\Run'
 approved='HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
 entry='HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\WX-DynamicDesktop'
-local=$(echo "$work"/prefix/drive_c/users/*/AppData/Local | tr ' ' '\n' | grep -v Public)
+local="$odd/AppData/Local"
 app=$local/Programs/WX-DynamicDesktop
-menu=$(dirname "$local")/Roaming/Microsoft/Windows/"Start Menu"/Programs/WX-DynamicDesktop.lnk
-command="\"C:\\users\\$(basename "$(dirname "$(dirname "$local")")")\\AppData\\Local\\Programs\\WX-DynamicDesktop\\wx-dynamicdesktop.exe\""
+menu=$(echo "$work"/prefix/drive_c/users/*/AppData/Roaming/Microsoft/Windows/"Start Menu"/Programs | head -1)/WX-DynamicDesktop.lnk
+command='"C:\users\Zoë 天气\AppData\Local\Programs\WX-DynamicDesktop\wx-dynamicdesktop.exe"'
 
 setup one
 check "installs the app" cmp -s "$exe" "$app/wx-dynamicdesktop.exe"
@@ -54,9 +59,37 @@ check "upgrade replaces the running app" cmp -s "$work/new-app.exe" "$app/wx-dyn
 check "lists version 0.0.2" is "$(value "$entry" DisplayVersion)" 0.0.2
 check "the wallpaper runs again" copies 1
 check "keeps the settings" grep -q still "$local/WX-DynamicDesktop/settings.txt"
-check "startup entry points at the installed app" is "$(value "$run")" "$command"
+# reg prints other letters as question marks, so those are left out.
+ascii() { LC_ALL=C tr -cd ' -~' | tr -d '? '; }
+check "startup entry points at the installed app" is "$(value "$run" | ascii)" "$(echo "$command" | ascii)"
 check "still off in Task Manager" is "$(value "$approved")" 030000000000000000000000
 
+check "nothing half done is left" is "$(ls "$app" | tr '\n' ' ')" "uninstall.exe wx-dynamicdesktop.exe "
+
+kill -STOP $(pgrep -f 'WX-DynamicDesktop.wx-dynamicdesktop.exe')
+setup one
+check "going back to 0.0.1 over a hung app" cmp -s "$exe" "$app/wx-dynamicdesktop.exe"
+check "lists version 0.0.1 again" is "$(value "$entry" DisplayVersion)" 0.0.1
+check "the wallpaper runs after that" copies 1
+
+if mount -t tmpfs -o size=20m tmpfs "$work/small" 2>/dev/null; then
+    # A disk with room for one copy of the app, not two.
+    size=$(stat -c %s "$exe")
+    cp -r "$app/." "$work/small"; mount -o remount,size=$((size * 3 / 2)) "$work/small"
+    mount --bind "$work/small" "$app"
+    setup two; code=$?
+    check "a full disk is reported" is $code 2
+    check "a full disk keeps the old version" cmp -s "$exe" "$app/wx-dynamicdesktop.exe"
+    check "a full disk leaves nothing half done" is "$(ls "$app" | wc -l)" 2
+    check "a full disk leaves the wallpaper running" copies 1
+    umount "$app" "$work/small"
+else
+    echo "skip  full disk: needs root"
+fi
+
+icons='HKCU\Control Panel\NotifyIconSettings'
+wine reg add "$icons\1" /v ExecutablePath /d "${command//\"/}" /f >/dev/null
+wine reg add "$icons\2" /v ExecutablePath /d 'C:\other.exe' /f >/dev/null
 wine "$app/uninstall.exe" /S
 check "uninstall closes the app" copies 0
 gone() { for _ in $(seq 50); do [ -e "$1" ] || return 0; sleep 0.2; done; ls -R "$1"; false; }
@@ -65,4 +98,6 @@ check "removes the settings" gone "$local/WX-DynamicDesktop"
 check "removes the Start menu entry" gone "$menu"
 check "removes the startup entry" is "$(value "$run")$(value "$approved")" ""
 check "removes itself from installed apps" is "$(value "$entry" DisplayName)" ""
+check "removes its note about the icon" is "$(value "$icons\1" ExecutablePath)" ""
+check "leaves other apps' icons alone" is "$(value "$icons\2" ExecutablePath)" 'C:\other.exe'
 exit $failed

@@ -407,7 +407,7 @@ pub fn run() {
         return;
     }
     log::init(log::MAIN);
-    log::write(&format!("WX-DynamicDesktop {} on Windows build {}", env!("CARGO_PKG_VERSION"), build()));
+    log::write(&format!("WX-DynamicDesktop {} on Windows build {}", env!("WXDD_VERSION"), build()));
     theme::init(build());
     startup::follow_exe();
     if let Err(error) = start() {
