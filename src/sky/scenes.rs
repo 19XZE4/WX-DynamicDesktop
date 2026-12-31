@@ -96,23 +96,23 @@ const DESIGNS: [Design; COUNT] = [
         sun: [0.5, 1.6], disc: 0.0, glow: 0.0, low: 1.0,
         stars: 1.0, lens: 0.0, beams: 0.0, mist: 0.0,
     },
-    // Dawn: the last stars, and rose light creeping along the horizon.
+    // Dawn: still nearly night, the last stars over a band of plum.
     Design {
-        stops: [0x1C2A4E, 0x353E68, 0x65557F, 0xA86C82],
-        sun_color: 0xF08C8C, cloud_light: 0x6E6A92, day: 0.12,
-        sun: [0.24, 1.14], disc: 0.0, glow: 0.65, low: 1.0,
-        stars: 0.45, lens: 0.0, beams: 0.0, mist: 0.75,
+        stops: [0x0A1430, 0x1F284B, 0x3B365C, 0x65475F],
+        sun_color: 0xC4688A, cloud_light: 0x3A3A5C, day: 0.06,
+        sun: [0.24, 1.14], disc: 0.0, glow: 0.20, low: 1.0,
+        stars: 0.55, lens: 0.0, beams: 0.0, mist: 0.35,
     },
-    // Sunrise: the sun on the horizon, with shafts of light fanning out of it.
+    // Sunrise: navy to rose. The sun itself stays below the picture, as in Apple's.
     Design {
-        stops: [0x2F5690, 0x687AAB, 0xBC909F, 0xF3AA86],
-        sun_color: 0xFFA868, cloud_light: 0xF6B59C, day: 0.65,
-        sun: [0.24, 0.83], disc: 1.0, glow: 1.0, low: 1.0,
-        stars: 0.0, lens: 0.0, beams: 0.90, mist: 0.55,
+        stops: [0x112855, 0x444A75, 0x6A5077, 0x9D5668],
+        sun_color: 0xE0808A, cloud_light: 0xB58296, day: 0.40,
+        sun: [0.24, 1.10], disc: 0.0, glow: 0.28, low: 1.0,
+        stars: 0.0, lens: 0.0, beams: 0.35, mist: 0.35,
     },
     // Morning: fresh and clear, pale at the bottom, a bright sun on the left.
     Design {
-        stops: [0x1D5496, 0x3D77B7, 0x76A5D4, 0xB9D3EC],
+        stops: [0x1A5294, 0x3070B0, 0x5C94CA, 0x98BFE3],
         sun_color: 0xFFEBCF, cloud_light: 0xFFF3E2, day: 1.0,
         sun: [0.21, 0.19], disc: 1.0, glow: 1.0, low: 0.15,
         stars: 0.0, lens: 0.70, beams: 0.30, mist: 0.0,
@@ -126,31 +126,31 @@ const DESIGNS: [Design; COUNT] = [
     },
     // Afternoon: softer and a little warmer, the sun high on the right.
     Design {
-        stops: [0x225896, 0x3A71B0, 0x6697CA, 0xA3C2E0],
+        stops: [0x1A5595, 0x2C6BAD, 0x5088C4, 0x82ACD6],
         sun_color: 0xFFF0D6, cloud_light: 0xFFF6E6, day: 1.0,
         sun: [0.76, 0.12], disc: 1.0, glow: 1.0, low: 0.0,
         stars: 0.0, lens: 1.0, beams: 0.20, mist: 0.0,
     },
-    // Golden hour: honey-coloured haze, long slow shafts.
+    // Golden hour: between Apple's afternoon and sunset, a warm sun coming down.
     Design {
-        stops: [0x38608F, 0x7C90A9, 0xC8AF8B, 0xF4C47F],
-        sun_color: 0xFFCB82, cloud_light: 0xFFDDB0, day: 0.95,
-        sun: [0.79, 0.46], disc: 1.0, glow: 1.0, low: 0.80,
-        stars: 0.0, lens: 0.25, beams: 0.75, mist: 0.45,
+        stops: [0x1E4A86, 0x4C70A8, 0x9189A2, 0xD4AB88],
+        sun_color: 0xFFCB92, cloud_light: 0xFFDDB8, day: 0.85,
+        sun: [0.79, 0.36], disc: 1.0, glow: 0.80, low: 0.60,
+        stars: 0.0, lens: 0.30, beams: 0.45, mist: 0.30,
     },
-    // Sunset: the strongest colours of the day.
+    // Sunset: navy, then mauve, then peach, with the light coming from below the picture.
     Design {
-        stops: [0x39498A, 0x7A6B9D, 0xCB7F7C, 0xF69A58],
-        sun_color: 0xFF9248, cloud_light: 0xF49C78, day: 0.60,
-        sun: [0.77, 0.84], disc: 1.0, glow: 1.0, low: 1.0,
-        stars: 0.0, lens: 0.0, beams: 0.80, mist: 0.65,
+        stops: [0x12284D, 0x474E7A, 0x7C6F86, 0xC0927A],
+        sun_color: 0xF0A070, cloud_light: 0xD0A092, day: 0.45,
+        sun: [0.77, 1.10], disc: 0.0, glow: 0.28, low: 1.0,
+        stars: 0.0, lens: 0.0, beams: 0.35, mist: 0.35,
     },
-    // Dusk: the afterglow moves along the horizon and the first stars come out.
+    // Dusk: the afterglow sinks to a dim band and the first stars come out.
     Design {
-        stops: [0x1D2650, 0x40406E, 0x77587B, 0xB4705F],
-        sun_color: 0xF07E50, cloud_light: 0x74607F, day: 0.12,
-        sun: [0.77, 1.15], disc: 0.0, glow: 0.65, low: 1.0,
-        stars: 0.50, lens: 0.0, beams: 0.0, mist: 0.75,
+        stops: [0x080F26, 0x181F3E, 0x302F4D, 0x54434F],
+        sun_color: 0xC07858, cloud_light: 0x33344E, day: 0.06,
+        sun: [0.77, 1.15], disc: 0.0, glow: 0.20, low: 1.0,
+        stars: 0.60, lens: 0.0, beams: 0.0, mist: 0.35,
     },
 ];
 
