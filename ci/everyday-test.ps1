@@ -93,7 +93,7 @@ Check (LogSays 'covered:' 'covered: 0 of 1, full screen: false, remote: false') 
 Check (LogSays 'pace at' 'pace at 0,0: Full') 'and gets every frame'
 $note = Start-Process powershell -PassThru -ArgumentList '-NoProfile', '-Command', "Add-Type -AssemblyName System.Windows.Forms; `$f = New-Object Windows.Forms.Form; `$f.Text = 'cover'; `$f.WindowState = 'Maximized'; [void]`$f.ShowDialog()"
 Check (LogSays 'covered:' 'covered: 1 of 1, full screen: false, remote: false') 'a maximized window counts as covering'
-Check (LogSays 'pace at' 'pace at 0,0: Still') 'and holds the sky still'
+Check (LogSays 'pace at' 'pace at 0,0: Hidden') 'and holds the sky still'
 Check ((Cpu 'covered') -lt 2) 'almost no work while covered'
 $cover = [Desk]::FindWindowW([NullString]::Value, 'cover')
 [void][Desk]::ShowWindow($cover, 6)
@@ -103,7 +103,7 @@ Stop-Process $note
 # A borderless full-screen window, as many games use.
 $game = Start-Process powershell -PassThru -ArgumentList '-NoProfile', '-Command', "Add-Type -AssemblyName System.Windows.Forms; `$f = New-Object Windows.Forms.Form; `$f.Text = 'game'; `$f.FormBorderStyle = 'None'; `$f.WindowState = 'Maximized'; `$f.TopMost = `$true; `$f.Add_Shown({ `$f.Activate() }); [void]`$f.ShowDialog()"
 Check (LogSays 'covered:' 'covered: 1 of 1, full screen: true, remote: false') 'a borderless full-screen app is noticed'
-Check (LogSays 'pace at' 'pace at 0,0: Stopped') 'and stops the drawing'
+Check (LogSays 'pace at' 'pace at 0,0: Hidden') 'and holds the sky still too'
 Stop-Process $game
 Check (LogSays 'covered:' 'covered: 0 of 1, full screen: false, remote: false') 'closing it is noticed'
 

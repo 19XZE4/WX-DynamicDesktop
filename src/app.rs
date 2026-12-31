@@ -25,6 +25,8 @@ use crate::settings::{self, Monitors, Settings};
 use crate::span::{self, Edges, View};
 use crate::state::{Blend, Conditions, Place, Scene};
 use crate::tray::{self, Command, Tray};
+use crate::motion::{self, Aim, Motion};
+use crate::rules::{self, Moment, Pace};
 use crate::usage::{self, Meter};
 use crate::{astro, fault, pace, startup, theme};
 
@@ -40,8 +42,8 @@ const SETTLE_MOST: Duration = Duration::from_secs(2);
 /// How long the old windows stay under new ones, which take a moment to appear.
 const OVERLAP: Duration = Duration::from_millis(250);
 const MISSING: Duration = Duration::from_secs(15);
-/// Frames further apart than this are a held picture, not movement.
-const HELD: Duration = Duration::from_secs(2);
+/// In plain view, the weather moves on by no more than this from one frame to the next.
+const WEATHER_STEP: Duration = Duration::from_secs(2);
 /// How often the log says what the app is using: soon after starting, then now and then.
 const FIRST_USAGE: Duration = Duration::from_secs(60);
 const USAGE: Duration = Duration::from_secs(600);
@@ -95,6 +97,10 @@ struct Screen {
     /// `Scene::ground` on this monitor.
     ground: f32,
     surface: Surface,
+    pace: Pace,
+    motion: Motion,
+    /// How long the last frame was meant to stay up.
+    wait: Duration,
     next_frame: Instant,
 }
 
@@ -118,8 +124,8 @@ struct Wallpaper {
     /// When to try again to draw on a monitor that failed while others worked.
     try_missing: Instant,
     was_away: bool,
-    /// Animation seconds. Only runs while something is drawn, so nothing jumps after a pause.
-    time: f32,
+    /// Animation seconds, of the monitor that is furthest on. Only runs while something moves.
+    time: f64,
     last_scene: Instant,
     frames: u64,
     meter: Meter,
@@ -314,10 +320,9 @@ impl Wallpaper {
         if self.renderer.as_ref().is_none_or(Renderer::image_coming) {
             return;
         }
-        let scene = self.scene(now.duration_since(self.last_scene).as_secs_f32());
-        self.last_scene = now;
+        let scene = self.scene(now);
         // Nothing else to share the sky with, no taskbar, and no flash that stays.
-        let scene = Scene { lightning: false, view: View::default(), ground: 1.0, ..scene };
+        let scene = Scene { lightning: 0.0, view: View::default(), ground: 1.0, ..scene };
         let size = ((monitor.right - monitor.left) as u32, (monitor.bottom - monitor.top) as u32);
         let renderer = self.renderer.as_ref().unwrap();
         // No sharper than the wallpaper, which slow graphics may have had to make softer.
@@ -402,22 +407,35 @@ impl Wallpaper {
         }
     }
 
-    /// The sky as it is now, `real` seconds after the last frame.
-    fn scene(&mut self, real: f32) -> Scene {
-        // A long gap means the picture was paused or held still: carry on from where the
-        // movement stopped.
-        let moving = if real > HELD.as_secs_f32() { 0.0 } else { real };
-        self.time = (self.time + moving) % 3600.0;
+    /// Moves everything on to `now` and returns the sky as the leading monitor shows it.
+    fn scene(&mut self, now: Instant) -> Scene {
+        let passed = now.saturating_duration_since(self.last_scene);
+        self.last_scene = now;
+        let screens = self.attached.iter_mut().flat_map(|a| &mut a.screens);
+        let (mut planned, mut seen, mut stopped) = (None, false, true);
+        let mut motions = Vec::new();
+        for screen in screens {
+            if screen.motion.moving() {
+                planned = Some(planned.map_or(screen.wait, |p: Duration| p.min(screen.wait)));
+            }
+            seen |= pace::of(screen.monitor, &self.settings) > Pace::Hidden;
+            stopped &= screen.pace == Pace::Stopped;
+            motions.push(&mut screen.motion);
+        }
+        let moving = motion::advance(&mut motions, motion::counted(passed, planned.unwrap_or_default()));
+        // After a night's sleep the old weather is not worth fading from.
+        let real = if seen && !stopped { passed.min(WEATHER_STEP) } else { passed }.as_secs_f32();
+        self.time = (self.time + moving as f64) % 3600.0;
         if self.testing {
             // Noon at the fallback place under a clear sky, so CI knows what to look for.
             let place = Place { latitude: 40.0, longitude: 0.0 };
             return Scene {
-                time: self.time,
+                time: self.time as f32,
                 celestial: astro::celestial(1_782_043_200.0, place),
                 weather: Conditions::default(),
                 drift: [0.0; 2],
                 air: [0.0; 2],
-                lightning: false,
+                lightning: 0.0,
                 view: View::default(),
                 ground: 1.0,
             };
@@ -427,12 +445,12 @@ impl Wallpaper {
         let weather = self.blend.step(self.live.conditions(unix), celestial.morning_on_left, real, moving);
         self.shown = weather;
         Scene {
-            time: self.time,
+            time: self.time as f32,
             celestial,
             weather,
-            drift: self.blend.drift,
+            drift: self.blend.drift.map(|d| d as f32),
             air: self.blend.air,
-            lightning: self.settings.lightning,
+            lightning: self.settings.lightning as u32 as f32,
             view: View::default(),
             ground: 1.0, // set for each monitor when it is drawn
         }
@@ -476,7 +494,7 @@ impl Wallpaper {
             self.renderer = Some(renderer);
             self.judged = (Instant::now(), self.time_drawing());
         }
-        let scene = self.scene(0.0);
+        let scene = self.scene(Instant::now());
         let renderer = self.renderer.as_ref().unwrap();
 
         let monitors = desktop::monitors();
@@ -487,16 +505,21 @@ impl Wallpaper {
         for (rect, (view, ground)) in monitors.into_iter().zip(places) {
             let size = ((rect.right - rect.left) as u32, (rect.bottom - rect.top) as u32);
             let what = format!("monitor {}x{} at {},{}", size.0, size.1, rect.left, rect.top);
+            let old = || self.attached.iter().flat_map(|a| &a.screens);
+            let same = old().find(|s| s.monitor == rect).map(|s| s.motion);
+            let motion = same.unwrap_or_else(|| Motion::beside(old().map(|s| s.motion)));
+            let part = self.part(&scene, motion, view, ground);
             let mut open = || -> Result<Screen> {
                 let window = layer.create_window(rect)?;
                 attached.windows.push(window);
                 let surface = renderer.surface(window, size)?;
                 // Draw before showing, so there is never an empty flash.
-                renderer.draw(&surface, &Scene { ground, view, ..scene })?;
+                renderer.draw(&surface, &part)?;
                 unsafe {
                     let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
                 }
-                Ok(Screen { window, monitor: rect, view, ground, surface, next_frame: Instant::now() })
+                let (pace, now) = (Pace::Full, Instant::now());
+                Ok(Screen { window, monitor: rect, view, ground, surface, pace, motion, wait: Duration::ZERO, next_frame: now })
             };
             match open() {
                 Ok(screen) => {
@@ -541,49 +564,84 @@ impl Wallpaper {
         }
     }
 
+    /// The sky as one monitor shows it.
+    fn part(&self, scene: &Scene, motion: Motion, view: View, ground: f32) -> Scene {
+        let mut scene = Scene { view, ground, lightning: scene.lightning * motion.speed(), ..*scene };
+        if motion.behind() > 0.0 && !self.testing {
+            scene.time = (self.time - motion.behind() as f64).rem_euclid(3600.0) as f32;
+            (scene.drift, scene.air) = self.blend.earlier(motion.behind());
+        }
+        scene
+    }
+
     fn draw(&mut self) -> Result<Duration> {
         let now = Instant::now();
+        let due = |s: &Screen| s.next_frame <= now;
+        // A hidden monitor's new picture may be a little further on, so it must still be hidden.
+        if self.attached.iter().flat_map(|a| &a.screens).any(|s| due(s) && s.pace == Pace::Hidden) {
+            pace::look_now();
+        }
         if pace::changed() {
             for screen in self.attached.iter_mut().flat_map(|a| &mut a.screens) {
                 screen.next_frame = now;
             }
         }
-        let due = |s: &Screen| s.next_frame <= now;
         let (Some(attached), Some(_)) = (&self.attached, &self.renderer) else { return Ok(IDLE) };
         if attached.screens.iter().any(due) {
             // In one sky the monitors move together, or things would jump between them.
             let soon = if self.settings.monitors == Monitors::Span { now + TOGETHER } else { now };
-            let scene = self.scene(now.duration_since(self.last_scene).as_secs_f32());
-            self.last_scene = now;
-            let drawn = self.frames;
+            let scene = self.scene(now);
             let slower = self.governor.as_ref().map_or(1, |g| g.slower());
-            if let (Some(renderer), Some(attached)) = (&self.renderer, &mut self.attached) {
-                for screen in attached.screens.iter_mut().filter(|s| s.next_frame <= soon) {
-                    match pace::interval(screen.monitor, &scene, &self.settings) {
-                        Some(wait) => {
-                            // A flash of lightning must not stay up in a held picture.
-                            let lightning = scene.lightning && wait <= HELD;
-                            // Never fewer than one a second: that would look stuck.
-                            let wait = (wait * slower).min(IDLE).max(wait);
-                            let shown = renderer.draw(&screen.surface, &Scene { lightning, ground: screen.ground, view: screen.view, ..scene })?;
-                            if !shown {
-                                screen.next_frame = now + BUSY;
-                                continue;
-                            }
-                            // Counted from when it was due, so small delays do not add up.
-                            screen.next_frame = (screen.next_frame + wait).max(now);
-                            self.frames += 1;
-                            self.resting = false;
-                        }
-                        None => screen.next_frame = now + IDLE,
+            let fading = self.blend.fading();
+            // Taken out for the loop, which needs the rest of `self` as well.
+            let Some(mut attached) = self.attached.take() else { return Ok(IDLE) };
+            for screen in &mut attached.screens {
+                screen.pace = pace::of(screen.monitor, &self.settings);
+                let part = self.part(&scene, screen.motion, screen.view, screen.ground);
+                screen.motion.aim(match screen.pace.aim() {
+                    Aim::Rest if rules::shooting_star(&part) => Aim::Move,
+                    aim => aim,
+                });
+            }
+            let others_move = attached.screens.iter().any(|s| s.motion.moving());
+            let mut result = Ok(());
+            for screen in attached.screens.iter_mut().filter(|s| s.next_frame <= soon) {
+                if screen.pace == Pace::Hidden {
+                    screen.motion.level();
+                }
+                let part = self.part(&scene, screen.motion, screen.view, screen.ground);
+                let moment = Moment { moving: screen.motion.moving(), others_move, fading };
+                let Some(wait) = screen.pace.interval(rules::wanted(&part), moment) else {
+                    screen.next_frame = now + IDLE;
+                    continue;
+                };
+                // Never fewer than one a second: that would look stuck.
+                screen.wait = (wait * slower).min(IDLE).max(wait);
+                match self.renderer.as_ref().unwrap().draw(&screen.surface, &part) {
+                    // Nobody is waiting for a hidden picture, and behind the lock screen
+                    // Windows may refuse them all.
+                    Ok(false) if screen.pace != Pace::Hidden => {
+                        screen.next_frame = now + BUSY;
+                        continue;
                     }
+                    Err(error) if !pace::away() => {
+                        result = Err(error);
+                        break;
+                    }
+                    Ok(true) => self.frames += 1,
+                    _ => {}
                 }
-                // Every monitor is paused: a game may have better use for the memory.
-                let paused = |s: &Screen| pace::interval(s.monitor, &scene, &self.settings).is_none();
-                if self.frames == drawn && !self.resting && attached.screens.iter().all(paused) {
-                    renderer.rest();
-                    self.resting = true;
-                }
+                // Counted from when it was due, so small delays do not add up.
+                screen.next_frame = (screen.next_frame + screen.wait).max(now);
+                self.resting = false;
+            }
+            // A game may have better use for the memory.
+            let unseen = attached.screens.iter().all(|s| s.pace <= Pace::Hidden);
+            self.attached = Some(attached);
+            result?;
+            if unseen && !self.resting && (pace::away() || pace::do_not_disturb()) {
+                self.renderer.as_ref().unwrap().rest();
+                self.resting = true;
             }
         }
         let next = self.attached.iter().flat_map(|a| &a.screens).map(|s| s.next_frame).min();

@@ -25,7 +25,6 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::desktop::{self, class_name};
 use crate::rules::{self, Area, Conditions, Pace};
 use crate::settings::Settings;
-use crate::state::Scene;
 
 /// Window changes that matter usually announce themselves; this catches the rest.
 const LOOK: Duration = Duration::from_secs(1);
@@ -49,27 +48,28 @@ thread_local! {
     static ASK_AGAIN: Cell<bool> = const { Cell::new(false) };
     // Each monitor's current pace by its corner, only to log when it changes.
     static PACES: RefCell<BTreeMap<(i32, i32), Pace>> = const { RefCell::new(BTreeMap::new()) };
-    // Only touched in changed() and interval(), which the window procedure never calls
+    // Only touched in changed() and of(), which the window procedure never calls
     // while they run.
     static SEEN: RefCell<Seen> = const {
-        RefCell::new(Seen { full_screen: false, remote: false, monitors: Vec::new() })
+        RefCell::new(Seen { full_screen: false, saver: false, remote: false, monitors: Vec::new() })
     };
 }
 
 /// What the last look at the windows found.
 #[derive(Clone, PartialEq, Default)]
 struct Seen {
+    /// A game, film or other full-screen app is in front.
     full_screen: bool,
+    saver: bool,
     /// Shown over Remote Desktop.
     remote: bool,
-    /// Each monitor, and whether windows hide it.
+    /// Each monitor, and whether windows or a full-screen app hide it.
     monitors: Vec<(Area, bool)>,
 }
 
-/// Time until this monitor's next frame, or None to pause it. Intervals over two seconds
-/// hold the movement still while the light and the weather keep following.
-pub fn interval(monitor: RECT, scene: &Scene, settings: &Settings) -> Option<Duration> {
-    let covered = SEEN.with_borrow(|seen| {
+/// What this monitor's sky should be doing now.
+pub fn of(monitor: RECT, settings: &Settings) -> Pace {
+    let covered = settings.pause_covered && SEEN.with_borrow(|seen| {
         seen.monitors.iter().any(|&(place, covered)| place == area(monitor) && covered)
     });
     let pace = Pace::choose(conditions(), covered, settings.battery);
@@ -79,10 +79,10 @@ pub fn interval(monitor: RECT, scene: &Scene, settings: &Settings) -> Option<Dur
             crate::log::write(&format!("pace at {},{}: {pace:?}", at.0, at.1));
         }
     });
-    pace.interval(rules::wanted(scene))
+    pace
 }
 
-/// True when something happened that may change the answers of [`interval`], so every
+/// True when something happened that may change the answers of [`of`], so every
 /// monitor should be asked again now. Called on every turn of the loop.
 pub fn changed() -> bool {
     let mut changed = ASK_AGAIN.take();
@@ -97,13 +97,13 @@ pub fn changed() -> bool {
     if !away() && (LOOK_NOW.take() || NEXT_LOOK.get().is_none_or(|next| now >= next)) {
         NEXT_LOOK.set(Some(now + LOOK));
         let windows = opaque_windows();
+        let filled = full_screen_app();
+        let hidden = |m: RECT| filled == Some(area(m)) || rules::covered(work_area(m), &windows);
         let seen = Seen {
-            full_screen: screen_saver() || full_screen_app(),
+            full_screen: filled.is_some(),
+            saver: screen_saver(),
             remote: unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0,
-            monitors: desktop::monitors()
-                .into_iter()
-                .map(|m| (area(m), rules::covered(work_area(m), &windows)))
-                .collect(),
+            monitors: desktop::monitors().into_iter().map(|m| (area(m), hidden(m))).collect(),
         };
         let before = SEEN.replace(seen.clone());
         if before != seen {
@@ -123,7 +123,13 @@ pub fn changed() -> bool {
 /// Not the time for work nobody would miss: a game or film is on, or the screen is off.
 pub fn do_not_disturb() -> bool {
     // Nothing is looked at while the PC is locked, so what was in front then does not count.
-    DISPLAY_OFF.get() || SWITCHED_AWAY.get() || !away() && SEEN.with_borrow(|seen| seen.full_screen)
+    let busy = || SEEN.with_borrow(|seen| seen.full_screen || seen.saver);
+    DISPLAY_OFF.get() || SWITCHED_AWAY.get() || !away() && busy()
+}
+
+/// Look at the windows afresh in the next [`changed`].
+pub fn look_now() {
+    LOOK_NOW.set(true);
 }
 
 /// For changes made in the menu.
@@ -143,8 +149,8 @@ pub fn set_paused(paused: bool) {
 
 fn conditions() -> Conditions {
     Conditions {
-        away: away(),
-        full_screen: SEEN.with_borrow(|seen| seen.full_screen),
+        away: SWITCHED_AWAY.get() || DISPLAY_OFF.get(),
+        hidden: LOCKED.get() || SEEN.with_borrow(|seen| seen.saver),
         paused: paused(),
         remote: SEEN.with_borrow(|seen| seen.remote),
         on_battery: ON_BATTERY.get(),
@@ -332,29 +338,29 @@ fn screen_saver() -> bool {
     known.is_ok() && running.as_bool()
 }
 
-/// A game in exclusive full screen, or any app in front that fills its whole monitor.
-fn full_screen_app() -> bool {
+/// The monitor of a game in exclusive full screen, or of any app in front that fills all of it.
+fn full_screen_app() -> Option<Area> {
     unsafe {
         let state = SHQueryUserNotificationState();
+        let front = GetForegroundWindow();
+        let mut info = monitor_info();
+        let known = GetMonitorInfoW(MonitorFromWindow(front, MONITOR_DEFAULTTOPRIMARY), &mut info);
+        let monitor = known.as_bool().then(|| area(info.rcMonitor))?;
         if state == Ok(QUNS_RUNNING_D3D_FULL_SCREEN) {
-            return true;
+            return Some(monitor);
         }
         // Not enough by itself: overlays can leave Windows saying "busy" for good.
         let busy = state == Ok(QUNS_BUSY);
-        let front = GetForegroundWindow();
         if front.is_invalid() || !hides_what_is_behind(front) {
-            return false;
+            return None;
         }
         // Windows doesn't call every borderless game busy. A title bar means it is only
         // maximized, on a desktop whose taskbar hides itself.
         let style = WINDOW_STYLE(GetWindowLongPtrW(front, GWL_STYLE) as u32);
         if !busy && style.contains(WS_CAPTION) {
-            return false;
+            return None;
         }
-        let mut info = monitor_info();
-        let monitor = MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST);
-        GetMonitorInfoW(monitor, &mut info).as_bool()
-            && frame(front).is_some_and(|f| rules::covered(area(info.rcMonitor), &[f]))
+        frame(front).filter(|&f| rules::covered(monitor, &[f])).map(|_| monitor)
     }
 }
 
