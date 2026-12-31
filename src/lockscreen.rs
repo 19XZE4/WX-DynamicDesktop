@@ -546,7 +546,7 @@ mod tests {
                 self.kind.set(Kind::Picture);
                 // Windows may store it in its own way.
                 let own_way = [picture, b"."].concat();
-                self.picture.replace(Ok(if picture == b"beach" { picture.into() } else { own_way }));
+                let _ = self.picture.replace(Ok(if picture == b"beach" { picture.into() } else { own_way }));
             }
             Ok(())
         }
@@ -581,7 +581,7 @@ mod tests {
     fn a_new_choice_in_settings_is_left_alone() {
         let k = keeper("choice", Kind::Picture);
         k.show(b"sky1").unwrap();
-        k.screen.picture.replace(Ok(b"cat".to_vec()));
+        let _ = k.screen.picture.replace(Ok(b"cat".to_vec()));
         assert_eq!(k.show(b"sky2"), Ok(Shown::Theirs));
         assert_eq!(k.restore(), Ok(None));
         assert_eq!(k.screen.picture(), Ok(b"cat".to_vec()));
@@ -595,7 +595,7 @@ mod tests {
     #[test]
     fn spotlight_is_reported() {
         let k = keeper("spotlight", Kind::Spotlight);
-        k.screen.picture.replace(Err("none".into()));
+        let _ = k.screen.picture.replace(Err("none".into()));
         assert_eq!(k.show(b"sky1"), Ok(Shown::Yes));
         assert_eq!(k.show(b"sky2"), Ok(Shown::Yes));
         assert_eq!(k.restore(), Ok(Some(Kind::Spotlight)));
@@ -604,7 +604,7 @@ mod tests {
     #[test]
     fn nothing_is_replaced_without_a_copy() {
         let k = keeper("copy", Kind::Picture);
-        k.screen.picture.replace(Err("none".into()));
+        let _ = k.screen.picture.replace(Err("none".into()));
         assert!(k.show(b"sky1").is_err());
         assert_eq!(k.screen.picture(), Err("none".into()));
         assert_eq!(k.restore(), Ok(None));
