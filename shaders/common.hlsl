@@ -2,7 +2,7 @@
 // Owner: the skeleton. Ask before changing the layout.
 
 cbuffer Scene : register(b0) {
-    float2 size;        // of the target being drawn, in pixels
+    float2 size;        // of the whole picture in pixels; one monitor may show only a part of it
     float time;         // seconds of animation; stops while paused, wraps every hour
     float aspect;       // width of the picture, in units of its shorter side
 
@@ -26,13 +26,16 @@ cbuffer Scene : register(b0) {
 
     float lightning;    // 0 when the person turned flashes off; the storm stays dark
     float ground;       // where rain and snow land, as a share of the height: the taskbar's top
-    float unused;
-    float left;         // where this monitor starts in the row of sky, in the same units
+    float tall;         // height of the picture, in the same units as `aspect`
+    float left;         // added to x where textures are read, so that two skies differ
 
     float haze;         // with smoke and dust, laid over the clouds by fog.hlsl
     float smoke;
     float dust;
     float air;          // how far its banks have moved: 0 to 10, then from 0 again
+
+    float2 corner;      // of this monitor in the picture, in pixels from its top left
+    float2 part;        // size of this monitor, in pixels
 };
 
 Texture2D clouds_texture : register(t0);        // the finished half-resolution clouds
@@ -40,14 +43,13 @@ Texture2DArray cloud_shapes : register(t1);     // from src/weather.rs
 SamplerState linear_clamp : register(s0);
 SamplerState linear_wrap_u : register(s1);      // wraps sideways, clamps up and down
 
-// Lengths are in units of the picture's shorter side, so that everything is as large on a
-// vertical monitor as on the one next to it. In clouds(), wx_fog() and precipitation() uv.x
-// runs from 0 to 1 and uv.y from 0 to `tall`: 1 on a wide screen, 1.78 on a vertical one.
+// Lengths are in units of a monitor's shorter side, so that everything is as large on a
+// vertical monitor as on the one next to it, and in a picture across several (src/span.rs). In clouds(), wx_fog() and precipitation() uv.x
+// runs from 0 to 1 and uv.y from 0 to `tall`: 1 on a wide screen, 1.78 on a vertical one, 2 on
+// two wide ones above each other.
 // For the colour of the sky at a pixel use sky_gradient(uv.y / tall).
-#define tall (size.y > size.x ? size.y / size.x : 1.0)
 
-// All monitors show parts of one row of sky (src/span.rs). Read textures here, so that
-// clouds carry on into the next monitor. Reaches below 0 and past 10. Then subtract the wind
+// Read textures here. Reaches past 10. Then subtract the wind
 // as drift.x times a whole number of hundredths, never times `aspect`: drift.x starts over at
 // 100, which must not show, and wind has to be as fast on every monitor.
 float sky_row(float2 uv) {

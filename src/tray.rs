@@ -9,7 +9,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::live::{self, City, Problem};
-use crate::settings::{self, Battery, Location, Settings};
+use crate::settings::{self, Battery, Location, Monitors, Settings};
 use crate::{city, pace, startup};
 
 pub const MESSAGE: u32 = WM_APP + 1;
@@ -145,6 +145,8 @@ pub fn menu(window: HWND) -> Command {
         Item::BatteryFull => settings::update(|s| s.battery = Battery::Full),
         Item::BatterySlower => settings::update(|s| s.battery = Battery::Slower),
         Item::BatteryStill => settings::update(|s| s.battery = Battery::Still),
+        Item::MonitorsSpan => settings::update(|s| s.monitors = Monitors::Span),
+        Item::MonitorsEach => settings::update(|s| s.monitors = Monitors::Each),
         Item::Lightning => settings::update(|s| s.lightning = !s.lightning),
     }
     if Settings::load() == settings {
@@ -179,6 +181,8 @@ enum Item {
     BatteryFull,
     BatterySlower,
     BatteryStill,
+    MonitorsSpan,
+    MonitorsEach,
     Lightning,
     Pause,
     StartWithWindows,
@@ -187,7 +191,7 @@ enum Item {
     Quit,
 }
 
-const ITEMS: [Item; 13] = {
+const ITEMS: [Item; 15] = {
     use Item::*;
     [
         Automatic,
@@ -197,6 +201,8 @@ const ITEMS: [Item; 13] = {
         BatteryFull,
         BatterySlower,
         BatteryStill,
+        MonitorsSpan,
+        MonitorsEach,
         Lightning,
         Pause,
         StartWithWindows,
@@ -251,6 +257,17 @@ unsafe fn fill(menu: HMENU, state: &State) -> Result<()> {
         (Item::BatteryStill, Battery::Still, "Still sky"),
     ] {
         add(battery, item, text, Mark::radio(settings.battery == value))?;
+    }
+
+    // With a single monitor there is nothing to choose.
+    if GetSystemMetrics(SM_CMONITORS) > 1 {
+        let monitors = submenu(menu, "Monitors")?;
+        for (item, value, text) in [
+            (Item::MonitorsSpan, Monitors::Span, "One sky across all"),
+            (Item::MonitorsEach, Monitors::Each, "A sky on each"),
+        ] {
+            add(monitors, item, text, Mark::radio(settings.monitors == value))?;
+        }
     }
 
     add(menu, Item::Lightning, "Lightning flashes", Mark::check(settings.lightning))?;
