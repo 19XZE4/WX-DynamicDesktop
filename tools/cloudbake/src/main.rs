@@ -75,13 +75,61 @@ struct Mass {
     /// How far wind has pulled the detail sideways.
     comb: f32,
     soft: f32,
+    /// Made of separate round heaps instead of clumps.
+    round: bool,
     /// Where in the picture it hangs, from and to.
     low: [f32; 2],
     high: [f32; 2],
 }
 
+/// One round part of a heap: its middle and its size.
+struct Dome {
+    at: [f32; 3],
+    size: f32,
+}
+
+/// Separate heaps, each a crowd of domes around a broad body: across, width, and lowest point.
+const HEAPS: [[f32; 3]; 5] =
+    [[0.10, 0.115, 0.095], [0.305, 0.078, 0.130], [0.485, 0.105, 0.075], [0.71, 0.122, 0.105], [0.90, 0.074, 0.140]];
+
+fn domes(seed: u32) -> Vec<Dome> {
+    let mut state = seed;
+    let mut next = move || {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        (state >> 8) as f32 / (1u32 << 24) as f32
+    };
+    let mut all = Vec::new();
+    for [x, wide, low] in HEAPS {
+        for i in 0..14 {
+            // From left to right along the bottom, then the body above it.
+            let across = if i < 5 { (i as f32 - 2.0) / 2.0 } else { next() * 1.7 - 0.85 };
+            let size = wide * (0.62 - 0.22 * across.abs()) * (0.8 + 0.4 * next());
+            let up = if i < 5 { size + 0.03 * next() + 0.03 * across * across } else { size + 0.02 + (0.15 - 0.08 * across.abs()) * next() };
+            all.push(Dome { at: [x + across * wide * 0.72, low + up, 0.17 + 0.05 * (next() - 0.5)], size });
+        }
+    }
+    all
+}
+
+/// How deep inside the nearest dome a point is: 1 in its middle, 0 on its surface.
+fn inside(domes: &[Dome], p: [f32; 3]) -> f32 {
+    let mut sum = 0.0f32;
+    for d in domes {
+        let x = (p[0] - d.at[0] + 0.5).rem_euclid(1.0) - 0.5;
+        if x.abs() > d.size * 1.6 {
+            continue;
+        }
+        let (y, z) = (p[1] - d.at[1], (p[2] - d.at[2]) * 0.8);
+        let depth = 1.0 - (x * x + y * y + z * z).sqrt() / d.size;
+        // Neighbours melt together a little where they meet.
+        sum += (depth * 9.0).exp();
+    }
+    (sum.max(1e-6).ln() / 9.0).max(-1.0)
+}
+
 /// Broad cloud with torn edges, the way a layer looks from below.
 fn mass(width: usize, m: &Mass) -> Block {
+    let domes = if m.round { domes(m.seed) } else { Vec::new() };
     let mut b = Block::new(width);
     let (n, cell, layer) = (b.n, b.cell, b.layer());
     b.d.par_chunks_mut(layer).enumerate().for_each(|(yi, plane)| {
@@ -108,8 +156,12 @@ fn mass(width: usize, m: &Mass) -> Block {
                     p[2] + 0.020 * slow[1],
                 ];
                 let big = fbm([q[0], q[1] * m.flat, q[2] * 0.8], m.clumps, 3, m.seed);
-                let v = m.cover + m.clump * big - 0.75 * (1.0 - slab) - 1.1 * (1.0 - edge);
-                if v < -0.55 {
+                let v = if m.round {
+                    m.cover + m.clump * inside(&domes, q) - 1.1 * (1.0 - edge)
+                } else {
+                    m.cover + m.clump * big - 0.75 * (1.0 - slab) - 1.1 * (1.0 - edge)
+                };
+                if v < -0.55 - 0.45 * m.round as u32 as f32 {
                     continue;
                 }
                 let lump = billows([q[0], q[1] * m.flat.sqrt(), q[2]], m.lump_size, 3, m.seed + 30) - 0.5;
@@ -126,12 +178,12 @@ fn mass(width: usize, m: &Mass) -> Block {
 /// Name, shape, opacity per unit of length, and how far up the camera looks.
 fn masses() -> [(&'static str, Mass, f32, f32); 3] {
     [
-        ("heaps", Mass { seed: 207, clumps: 8, flat: 1.3, cover: 0.38, clump: 2.2, lumps: 1.5, lump_size: 26,
-            torn: 1.10, comb: 1.1, soft: 0.50, low: [0.03, 0.12], high: [0.25, 0.32] }, 50.0, 0.12),
+        ("heaps", Mass { seed: 207, clumps: 8, flat: 1.3, cover: 0.05, clump: 1.25, lumps: 1.7, lump_size: 14,
+            torn: 1.45, comb: 1.1, soft: 0.44, round: true, low: [0.02, 0.06], high: [0.25, 0.32] }, 72.0, 0.12),
         ("bank", Mass { seed: 11, clumps: 6, flat: 1.4, cover: 0.45, clump: 1.9, lumps: 1.3, lump_size: 20,
-            torn: 1.00, comb: 1.1, soft: 0.45, low: [0.03, 0.13], high: [0.25, 0.32] }, 60.0, 0.12),
-        ("bands", Mass { seed: 640, clumps: 3, flat: 4.2, cover: 0.08, clump: 1.8, lumps: 0.6, lump_size: 13,
-            torn: 1.05, comb: 2.8, soft: 0.85, low: [0.03, 0.10], high: [0.40, 0.48] }, 50.0, 0.22),
+            torn: 1.00, comb: 1.1, soft: 0.45, round: false, low: [0.03, 0.13], high: [0.25, 0.32] }, 60.0, 0.12),
+        ("bands", Mass { seed: 640, clumps: 6, flat: 3.4, cover: 0.12, clump: 1.8, lumps: 0.6, lump_size: 16,
+            torn: 1.50, comb: 3.2, soft: 0.65, round: false, low: [0.03, 0.10], high: [0.40, 0.48] }, 50.0, 0.22),
     ]
 }
 
