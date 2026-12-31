@@ -30,7 +30,9 @@ pub fn shares(altitude: f32, hour: f32) -> [f32; COUNT] {
     let before_noon = smooth(-0.04, 0.04, east);
     let after_noon = 1.0 - before_noon;
     // Each step says how far the sky has got past one boundary.
-    let dark = 1.0 - smooth(-13.0, -10.5, altitude);
+    // Apple's dawn begins earlier than its dusk ends.
+    let dawn = 2.5 * before_noon;
+    let dark = 1.0 - smooth(-13.0 - dawn, -10.5 - dawn, altitude);
     let below = 1.0 - smooth(-5.0, -2.5, altitude);
     let high_morning = smooth(5.0, 7.5, altitude);
     let past_sunset = smooth(2.0, 4.5, altitude);
@@ -91,6 +93,8 @@ struct Design {
     mist: f32,
 }
 
+// Only the day scenes light the air: in every recording Apple's low-sun skies are plain,
+// still gradients.
 const DESIGNS: [Design; COUNT] = [
     // Night: stars that drift and twinkle, now and then a shooting star.
     Design {
@@ -99,19 +103,19 @@ const DESIGNS: [Design; COUNT] = [
         sun: [0.5, 1.6], disc: 0.0, glow: 0.0, low: 1.0,
         stars: 1.0, lens: 0.0, beams: 0.0, mist: 0.0,
     },
-    // Dawn: still nearly night, the last stars over a band of plum.
+    // Dawn: still nearly night, the last stars over a band of aubergine.
     Design {
-        stops: [0x0A1430, 0x1F284B, 0x3B365C, 0x65475F],
-        sun_color: 0xC4688A, cloud_light: 0x3A3A5C, day: 0.06,
-        sun: [0.24, 1.14], disc: 0.0, glow: 0.20, low: 1.0,
-        stars: 0.55, lens: 0.0, beams: 0.0, mist: 0.35,
+        stops: [0x0F1736, 0x212A4B, 0x3D3C5F, 0x60507B],
+        sun_color: 0x9A70A8, cloud_light: 0x3A3A5C, day: 0.06,
+        sun: [0.24, 1.14], disc: 0.0, glow: 0.0, low: 1.0,
+        stars: 0.55, lens: 0.0, beams: 0.0, mist: 0.0,
     },
     // Sunrise: navy to rose. The sun itself stays below the picture, as in Apple's.
     Design {
         stops: [0x1B3060, 0x4B5581, 0x6F5A7C, 0xA8667A],
         sun_color: 0xE0808A, cloud_light: 0xB58296, day: 0.40,
-        sun: [0.24, 1.10], disc: 0.0, glow: 0.28, low: 1.0,
-        stars: 0.0, lens: 0.0, beams: 0.0, mist: 0.35,
+        sun: [0.24, 1.10], disc: 0.0, glow: 0.0, low: 1.0,
+        stars: 0.0, lens: 0.0, beams: 0.0, mist: 0.0,
     },
     // Morning: fresh and clear, pale at the bottom, a bright sun on the left.
     Design {
@@ -140,21 +144,21 @@ const DESIGNS: [Design; COUNT] = [
         stops: [0x243E73, 0x506AA0, 0x777D9B, 0xBC987B],
         sun_color: 0xF6C090, cloud_light: 0xF6D2B0, day: 0.85,
         sun: [0.77, 0.06], disc: 0.0, glow: 0.0, low: 0.60,
-        stars: 0.0, lens: 0.0, beams: 0.0, mist: 0.30,
+        stars: 0.0, lens: 0.0, beams: 0.0, mist: 0.0,
     },
     // Sunset: navy, then mauve, then peach, with the light coming from below the picture.
     Design {
         stops: [0x1A3060, 0x4C5585, 0x7E6E82, 0xC08E74],
         sun_color: 0xF0A070, cloud_light: 0xD0A092, day: 0.45,
-        sun: [0.77, 1.10], disc: 0.0, glow: 0.28, low: 1.0,
-        stars: 0.0, lens: 0.0, beams: 0.0, mist: 0.35,
+        sun: [0.77, 1.10], disc: 0.0, glow: 0.0, low: 1.0,
+        stars: 0.0, lens: 0.0, beams: 0.0, mist: 0.0,
     },
     // Dusk: the afterglow sinks to a dim band and the first stars come out.
     Design {
         stops: [0x080F26, 0x181F3E, 0x302F4D, 0x54434F],
         sun_color: 0xC07858, cloud_light: 0x33344E, day: 0.06,
-        sun: [0.77, 1.15], disc: 0.0, glow: 0.20, low: 1.0,
-        stars: 0.60, lens: 0.0, beams: 0.0, mist: 0.35,
+        sun: [0.77, 1.15], disc: 0.0, glow: 0.0, low: 1.0,
+        stars: 0.60, lens: 0.0, beams: 0.0, mist: 0.0,
     },
 ];
 
