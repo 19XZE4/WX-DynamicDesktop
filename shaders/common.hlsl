@@ -28,6 +28,11 @@ cbuffer Scene : register(b0) {
     float ground;       // where rain and snow land, as a share of the height: the taskbar's top
     float unused;
     float left;         // where this monitor starts in the row of sky, in the same units
+
+    float haze;         // with smoke and dust, laid over the clouds by fog.hlsl
+    float smoke;
+    float dust;
+    float spare;
 };
 
 Texture2D clouds_texture : register(t0);        // the finished half-resolution clouds
@@ -42,14 +47,11 @@ SamplerState linear_wrap_u : register(s1);      // wraps sideways, clamps up and
 #define tall (size.y > size.x ? size.y / size.x : 1.0)
 
 // All monitors show parts of one row of sky (src/span.rs). Read textures here, so that
-// clouds carry on into the next monitor. Reaches below 0 and past 10.
+// clouds carry on into the next monitor. Reaches below 0 and past 10. Then subtract the wind
+// as drift.x times a whole number of hundredths, never times `aspect`: drift.x starts over at
+// 100, which must not show, and wind has to be as fast on every monitor.
 float sky_row(float2 uv) {
     return uv.x * aspect + left;
-}
-
-// The wind is given in widths of a 16:9 picture, so that it is as fast on every monitor.
-float wind_carried() {
-    return drift.x * (16.0 / 9.0);
 }
 
 // Different for every pixel, 0 to 1. For dithering.

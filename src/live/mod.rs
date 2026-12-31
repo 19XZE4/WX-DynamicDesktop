@@ -4,6 +4,7 @@
 //! Nothing here runs on its own. Asking for the weather is what starts a fetch when one is
 //! due, so while the wallpaper is paused the network is left alone too.
 
+mod clouds;
 mod forecast;
 mod http;
 mod known;
