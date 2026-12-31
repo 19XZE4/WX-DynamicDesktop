@@ -1,4 +1,4 @@
-//! What the weather effects need from the processor. Owner: stage 3.
+//! What the clouds need from the processor, and the weather picker. Owner: see PARTS.md.
 
 use crate::state::Conditions;
 
@@ -18,28 +18,39 @@ pub struct Texture {
     pub height: u32,
     pub slices: u32,
     pub mips: u32,
-    /// Slice 0 from its largest mip to its smallest, then slice 1, and so on.
-    pub data: Vec<Vec<u8>>,
+    pub data: Vec<u8>,
+    /// Where each level is in `data`: slice 0 from its largest mip to its smallest, then
+    /// slice 1, and so on.
+    pub levels: Vec<std::ops::Range<usize>>,
 }
 
 /// Made by tools/cloudbake.
 const CLOUDS: &[u8] = include_bytes!("../assets/clouds.bin");
 
-/// Loaded once, when drawing starts.
+/// Takes a moment, so the wallpaper calls this away from its loop.
 pub fn cloud_texture() -> Texture {
-    let bytes = miniz_oxide::inflate::decompress_to_vec(CLOUDS).expect("cloud texture");
-    let (head, mut rest) = bytes.split_at(16);
-    let number = |i: usize| u32::from_le_bytes(head[i * 4..][..4].try_into().unwrap());
+    const HEAD: usize = 16;
+    let data = miniz_oxide::inflate::decompress_to_vec(CLOUDS).expect("cloud texture");
+    let number = |i: usize| u32::from_le_bytes(data[i * 4..][..4].try_into().unwrap());
     let (width, height, slices, mips) = (number(0), number(1), number(2), number(3));
-    let mut data = Vec::with_capacity((slices * mips) as usize);
+    let mut levels = Vec::with_capacity((slices * mips) as usize);
+    let mut from = HEAD;
     for level in 0..slices * mips {
         let mip = level % mips;
         let blocks = (width >> mip).div_ceil(4) * (height >> mip).div_ceil(4);
-        let (this, after) = rest.split_at(blocks as usize * 16);
-        data.push(this.to_vec());
-        rest = after;
+        let to = from + blocks as usize * 16;
+        levels.push(from..to);
+        from = to;
     }
-    Texture { format: Format::Bc7, width, height, slices, mips, data }
+    Texture { format: Format::Bc7, width, height, slices, mips, data, levels }
+}
+
+/// Whether clouds() in shaders/weather.hlsl, with the fog and rain curtains it adds, would draw anything at all. When not, the
+/// wallpaper skips it. Keep these limits at or below the ones in the shader.
+pub fn clouds_showing(w: &Conditions) -> bool {
+    [w.cloud_low, w.cloud_mid, w.cloud_high, w.fog].iter().any(|&amount| amount > 0.004)
+        || w.rain.max(0.7 * w.snow) > 0.02
+        || crate::precipitation::flashing(w)
 }
 
 /// The weather picker in the preview: a name, and what it looks like. The numbers are what
@@ -65,17 +76,6 @@ pub fn presets() -> Vec<(&'static str, Conditions)> {
     ]
 }
 
-/// How many particles to draw at this size, each two triangles. 0 skips the pass.
-/// shaders/weather.hlsl splits them up the same way: bolt, then rain, then snow.
-pub fn particles(weather: &Conditions, size: (u32, u32)) -> u32 {
-    let aspect = size.0 as f32 / size.1.max(1) as f32;
-    let share = |most: f32, amount: f32| {
-        (most * amount.max(0.0).powf(0.7) * aspect / 1.78).ceil() as u32
-    };
-    let bolt = if weather.thunder > 0.0 { 112 } else { 0 };
-    bolt + share(460.0, weather.rain) + share(900.0, weather.snow)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,18 +83,15 @@ mod tests {
     #[test]
     fn the_cloud_texture_unpacks() {
         let t = cloud_texture();
-        assert_eq!((t.width, t.height, t.slices), (2048, 1024, 4));
-        assert_eq!(t.data.len(), (t.slices * t.mips) as usize);
-        assert_eq!(t.data[0].len(), 2048 * 1024);
+        assert_eq!(t.levels.len(), (t.slices * t.mips) as usize);
+        assert_eq!(t.levels[0].len() as u32, t.width * t.height);
+        assert_eq!(t.levels.last().unwrap().end, t.data.len());
     }
 
     #[test]
-    fn particles_follow_the_weather() {
-        let size = (1920, 1080);
-        assert_eq!(particles(&Conditions::default(), size), 0);
-        let trace = Conditions { rain: 0.05, ..Default::default() };
-        let heavy = Conditions { rain: 1.0, ..Default::default() };
-        assert!(particles(&trace, size) > 30);
-        assert!(particles(&heavy, size) > 5 * particles(&trace, size));
+    fn only_a_clear_sky_skips_the_clouds() {
+        for (name, weather) in presets() {
+            assert_eq!(clouds_showing(&weather), name != "Clear", "{name}");
+        }
     }
 }

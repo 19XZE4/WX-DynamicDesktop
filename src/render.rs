@@ -2,10 +2,13 @@
 //! then everything is put together at full
 //! resolution, then particles go on top. Owner: the skeleton.
 
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
-use windows::core::{s, Interface, Result, PCSTR};
-use windows::Win32::Foundation::{HMODULE, HWND};
-use windows::Win32::Graphics::Direct3D::Fxc::{D3DCompile, D3DCOMPILE_OPTIMIZATION_LEVEL3};
+use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+
+use windows::core::{Interface, Result};
+use windows::Win32::Foundation::{E_FAIL, HMODULE, HWND};
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -13,23 +16,20 @@ use windows::Win32::Graphics::Dxgi::*;
 
 use crate::sky::Paint;
 use crate::state::Scene;
-use crate::weather::Format;
+use crate::usage::GpuTimer;
+use crate::weather::{self, Format, Texture};
+use crate::shaders;
 
 // Constant buffers are made of 16-byte rows.
 const _: () = assert!(size_of::<Uniforms>() % 16 == 0 && size_of::<Paint>() % 16 == 0);
 
-const SHADER: &str = concat!(
-    "#line 1 \"common.hlsl\"\n",
-    include_str!("../shaders/common.hlsl"),
-    "\n#line 1 \"sky_light.hlsl\"\n",
-    include_str!("../shaders/sky_light.hlsl"),
-    "\n#line 1 \"sky.hlsl\"\n",
-    include_str!("../shaders/sky.hlsl"),
-    "\n#line 1 \"weather.hlsl\"\n",
-    include_str!("../shaders/weather.hlsl"),
-    "\n#line 1 \"compose.hlsl\"\n",
-    include_str!("../shaders/compose.hlsl"),
-);
+/// Clouds drift slowly enough to be redrawn this often while rain falls in front of them...
+const CLOUDS_EVERY: Duration = Duration::from_millis(50);
+/// ...unless they would jump by more than this many pixels.
+const CLOUDS_STEP: f32 = 1.5;
+/// How long everything to do with clouds is kept once the sky is clear. Long enough that
+/// changeable weather does not load it over and over.
+const KEEP_CLOUDS: Duration = Duration::from_secs(300);
 
 /// The same layout as `Scene` in shaders/common.hlsl.
 #[repr(C)]
@@ -57,27 +57,41 @@ pub struct Renderer {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     factory: IDXGIFactory2,
-    vs: ID3D11VertexShader,
-    ps_clouds: ID3D11PixelShader,
-    ps_compose: ID3D11PixelShader,
-    vs_particles: ID3D11VertexShader,
-    ps_particles: ID3D11PixelShader,
+    programs: Programs,
     uniforms: ID3D11Buffer,
     light: ID3D11Buffer,
     clamp: ID3D11SamplerState,
     wrap_u: ID3D11SamplerState,
-    cloud_shapes: ID3D11ShaderResourceView,
+    shapes: RefCell<Shapes>,
     both_sides: ID3D11RasterizerState,
     premultiplied: ID3D11BlendState,
+    timer: Option<GpuTimer>,
     pub adapter: String,
 }
 
-/// Something to draw into, with the cloud texture that goes with its size.
+/// The cloud texture, in memory only while there are clouds.
+enum Shapes {
+    Absent,
+    /// Being unpacked on another thread, because that would hold up a frame.
+    Coming(Receiver<Texture>),
+    Ready { view: ID3D11ShaderResourceView, used: Instant },
+}
+
+/// Something to draw into.
 struct Canvas {
     size: (u32, u32),
     target: ID3D11RenderTargetView,
-    clouds_target: ID3D11RenderTargetView,
-    clouds_view: ID3D11ShaderResourceView,
+    clouds: RefCell<Option<Clouds>>,
+    started: Cell<bool>,
+}
+
+/// The finished clouds of one canvas, at half its resolution.
+struct Clouds {
+    target: ID3D11RenderTargetView,
+    view: ID3D11ShaderResourceView,
+    /// When they were last drawn, and how far they had drifted. None before the first time.
+    drawn: Option<(Instant, [f32; 2])>,
+    used: Instant,
 }
 
 /// A window's drawing surface.
@@ -88,6 +102,37 @@ pub struct Surface {
 
 fn half(size: (u32, u32)) -> (u32, u32) {
     (size.0.div_ceil(2).max(1), size.1.div_ceil(2).max(1))
+}
+
+struct Programs {
+    vs: ID3D11VertexShader,
+    ps_clouds: ID3D11PixelShader,
+    ps_compose: ID3D11PixelShader,
+    vs_particles: ID3D11VertexShader,
+    ps_particles: ID3D11PixelShader,
+}
+
+impl Programs {
+    fn new(device: &ID3D11Device, code: &shaders::Compiled) -> Result<Programs> {
+        let vertex = |code: &[u8]| -> Result<ID3D11VertexShader> {
+            let mut made = None;
+            unsafe { device.CreateVertexShader(code, None, Some(&mut made))? };
+            Ok(made.unwrap())
+        };
+        let pixel = |code: &[u8]| -> Result<ID3D11PixelShader> {
+            let mut made = None;
+            unsafe { device.CreatePixelShader(code, None, Some(&mut made))? };
+            Ok(made.unwrap())
+        };
+        let [vs, ps_clouds, ps_compose, vs_particles, ps_particles] = code;
+        Ok(Programs {
+            vs: vertex(vs)?,
+            ps_clouds: pixel(ps_clouds)?,
+            ps_compose: pixel(ps_compose)?,
+            vs_particles: vertex(vs_particles)?,
+            ps_particles: pixel(ps_particles)?,
+        })
+    }
 }
 
 impl Renderer {
@@ -106,18 +151,9 @@ impl Renderer {
                 desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
             let adapter = String::from_utf16_lossy(&desc.Description[..len]);
 
-            let vs_code = compile(s!("vs_full"), s!("vs_4_0"))?;
-            let clouds_code = compile(s!("ps_clouds"), s!("ps_4_0"))?;
-            let compose_code = compile(s!("ps_compose"), s!("ps_4_0"))?;
-            let vs_particles_code = compile(s!("vs_particles"), s!("vs_4_0"))?;
-            let ps_particles_code = compile(s!("ps_particles"), s!("ps_4_0"))?;
-            let (mut vs, mut ps_clouds, mut ps_compose) = (None, None, None);
-            let (mut vs_particles, mut ps_particles) = (None, None);
-            device.CreateVertexShader(bytes(&vs_particles_code), None, Some(&mut vs_particles))?;
-            device.CreatePixelShader(bytes(&ps_particles_code), None, Some(&mut ps_particles))?;
-            device.CreateVertexShader(bytes(&vs_code), None, Some(&mut vs))?;
-            device.CreatePixelShader(bytes(&clouds_code), None, Some(&mut ps_clouds))?;
-            device.CreatePixelShader(bytes(&compose_code), None, Some(&mut ps_compose))?;
+            let made = Programs::new(&device, &shaders::load()?);
+            // Whatever is wrong with the saved ones, compiling them again puts it right.
+            let programs = made.or_else(|_| Programs::new(&device, &shaders::compile()?))?;
 
             let mut both_sides = None;
             device.CreateRasterizerState(
@@ -143,18 +179,15 @@ impl Renderer {
             let mut premultiplied = None;
             device.CreateBlendState(&blend, Some(&mut premultiplied))?;
             Ok(Renderer {
-                vs: vs.unwrap(),
-                ps_clouds: ps_clouds.unwrap(),
-                ps_compose: ps_compose.unwrap(),
-                vs_particles: vs_particles.unwrap(),
-                ps_particles: ps_particles.unwrap(),
+                programs,
                 uniforms: constants(&device, size_of::<Uniforms>())?,
                 light: constants(&device, size_of::<Paint>())?,
                 clamp: sampler(&device, D3D11_TEXTURE_ADDRESS_CLAMP)?,
                 wrap_u: sampler(&device, D3D11_TEXTURE_ADDRESS_WRAP)?,
-                cloud_shapes: cloud_shapes(&device)?,
+                shapes: RefCell::new(Shapes::Absent),
                 both_sides: both_sides.unwrap(),
                 premultiplied: premultiplied.unwrap(),
+                timer: GpuTimer::new(&device).ok(),
                 adapter,
                 factory,
                 context,
@@ -188,7 +221,7 @@ impl Renderer {
     }
 
     pub fn draw(&self, surface: &Surface, scene: &Scene) -> Result<()> {
-        self.paint(&surface.canvas, scene);
+        self.paint(&surface.canvas, scene)?;
         unsafe { surface.chain.Present(0, DXGI_PRESENT(0)).ok() }
     }
 
@@ -197,7 +230,7 @@ impl Renderer {
         let size = (width, height);
         let texture =
             self.texture(size, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET.0 as u32, 0)?;
-        self.paint(&self.canvas(&texture, size)?, scene);
+        self.paint(&self.canvas(&texture, size)?, scene)?;
         let copy = self.texture(size, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32)?;
         let mut out = Vec::with_capacity((width * height * 4) as usize);
         unsafe {
@@ -243,26 +276,158 @@ impl Renderer {
     }
 
     fn canvas(&self, buffer: &ID3D11Texture2D, size: (u32, u32)) -> Result<Canvas> {
-        let bind = D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0;
-        let clouds = self.texture(half(size), D3D11_USAGE_DEFAULT, bind as u32, 0)?;
-        let (mut target, mut clouds_target, mut clouds_view) = (None, None, None);
-        unsafe {
-            self.device.CreateRenderTargetView(buffer, None, Some(&mut target))?;
-            self.device.CreateRenderTargetView(&clouds, None, Some(&mut clouds_target))?;
-            self.device.CreateShaderResourceView(&clouds, None, Some(&mut clouds_view))?;
-        }
+        let mut target = None;
+        unsafe { self.device.CreateRenderTargetView(buffer, None, Some(&mut target))? };
         Ok(Canvas {
             size,
             target: target.unwrap(),
-            clouds_target: clouds_target.unwrap(),
-            clouds_view: clouds_view.unwrap(),
+            clouds: RefCell::new(None),
+            started: Cell::new(false),
         })
     }
 
-    fn paint(&self, canvas: &Canvas, scene: &Scene) {
+    /// Room for the clouds of a canvas of this size.
+    fn clouds(&self, size: (u32, u32)) -> Result<Clouds> {
+        let bind = D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0;
+        let texture = self.texture(half(size), D3D11_USAGE_DEFAULT, bind as u32, 0)?;
+        let (mut target, mut view) = (None, None);
+        unsafe {
+            self.device.CreateRenderTargetView(&texture, None, Some(&mut target))?;
+            self.device.CreateShaderResourceView(&texture, None, Some(&mut view))?;
+        }
+        Ok(Clouds { target: target.unwrap(), view: view.unwrap(), drawn: None, used: Instant::now() })
+    }
+
+    /// The cloud texture, or None while it is still being unpacked. With `wait`, never None.
+    fn shapes(&self, wait: bool) -> Result<Option<ID3D11ShaderResourceView>> {
+        let mut shapes = self.shapes.borrow_mut();
+        if let Shapes::Absent = *shapes {
+            let (send, receive) = sync_channel(1);
+            let unpack = move || {
+                let _ = send.send(weather::cloud_texture());
+            };
+            match std::thread::Builder::new().name("clouds".into()).spawn(unpack) {
+                Ok(_) => *shapes = Shapes::Coming(receive),
+                Err(error) => {
+                    crate::log::write(&format!("no thread for the clouds: {error}"));
+                    let view = cloud_shapes(&self.device, &weather::cloud_texture())?;
+                    *shapes = Shapes::Ready { view, used: Instant::now() };
+                }
+            }
+        }
+        if let Shapes::Coming(receive) = &*shapes {
+            let texture = if wait {
+                receive.recv().map_err(|_| TryRecvError::Disconnected)
+            } else {
+                receive.try_recv()
+            };
+            match texture {
+                Ok(texture) => {
+                    let view = cloud_shapes(&self.device, &texture)?;
+                    *shapes = Shapes::Ready { view, used: Instant::now() };
+                }
+                Err(TryRecvError::Empty) => return Ok(None),
+                Err(TryRecvError::Disconnected) => return Err(E_FAIL.into()),
+            }
+        }
+        let Shapes::Ready { view, used } = &mut *shapes else { return Ok(None) };
+        *used = Instant::now();
+        Ok(Some(view.clone()))
+    }
+
+    /// Brings the canvas's clouds up to date. None when there are none to show.
+    fn draw_clouds(&self, canvas: &Canvas, scene: &Scene) -> Result<Option<ID3D11ShaderResourceView>> {
+        let mut kept = canvas.clouds.borrow_mut();
+        // The first picture must be complete; after that, clouds fade in, so they can wait.
+        let shapes = if weather::clouds_showing(&scene.weather) {
+            self.shapes(!canvas.started.get())?
+        } else {
+            None
+        };
+        let Some(shapes) = shapes else {
+            if kept.as_ref().is_some_and(|c| c.used.elapsed() > KEEP_CLOUDS) {
+                *kept = None;
+            }
+            let mut shapes = self.shapes.borrow_mut();
+            if matches!(&*shapes, Shapes::Ready { used, .. } if used.elapsed() > KEEP_CLOUDS) {
+                *shapes = Shapes::Absent;
+            }
+            return Ok(None);
+        };
+        if kept.is_none() {
+            *kept = Some(self.clouds(canvas.size)?);
+        }
+        let clouds = kept.as_mut().unwrap();
+        clouds.used = Instant::now();
+        let fresh = clouds.drawn.is_some_and(|(at, drift)| {
+            let step = (scene.drift[0] - drift[0]).hypot(scene.drift[1] - drift[1]);
+            at.elapsed() < CLOUDS_EVERY && step * (canvas.size.0 as f32) < CLOUDS_STEP
+        });
+        if !fresh || crate::precipitation::flashing(&scene.weather) {
+            unsafe {
+                // The finished clouds cannot be read while they are being drawn.
+                self.context.PSSetShaderResources(0, Some(&[None, Some(shapes)]));
+                self.pass(&clouds.target, half(canvas.size), &self.programs.ps_clouds, scene);
+                // Direct3D silently refuses a texture that is still the target, so let go.
+                self.context.OMSetRenderTargets(None, None);
+            }
+            clouds.drawn = Some((Instant::now(), scene.drift));
+        }
+        Ok(Some(clouds.view.clone()))
+    }
+
+    /// The average time the graphics card spent on a frame since the last call.
+    pub fn frame_cost(&self) -> Option<Duration> {
+        self.timer.as_ref()?.average()
+    }
+
+    /// Graphics memory this program is using now, in bytes.
+    pub fn memory(&self) -> Option<u64> {
+        unsafe {
+            let adapter: IDXGIAdapter3 =
+                self.device.cast::<IDXGIDevice>().ok()?.GetAdapter().ok()?.cast().ok()?;
+            let mut sum = 0;
+            // On the card itself, and in the PC's own memory, which is all that graphics
+            // built into the processor have.
+            for group in [DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL] {
+                let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+                adapter.QueryVideoMemoryInfo(0, group, &mut info).ok()?;
+                sum += info.CurrentUsage;
+            }
+            Some(sum)
+        }
+    }
+
+    /// False once graphics cards or their drivers have come or gone since this was made.
+    pub fn is_current(&self) -> bool {
+        unsafe { self.factory.IsCurrent().as_bool() }
+    }
+
+    /// Hands working memory back while nothing is being drawn. The next frame takes it again.
+    pub fn rest(&self) {
+        unsafe {
+            self.context.ClearState();
+            if let Ok(device) = self.device.cast::<IDXGIDevice3>() {
+                device.Trim();
+            }
+        }
+    }
+
+    fn paint(&self, canvas: &Canvas, scene: &Scene) -> Result<()> {
+        if let Some(timer) = &self.timer {
+            timer.begin(&self.context);
+        }
+        let painted = self.paint_all(canvas, scene);
+        if let Some(timer) = &self.timer {
+            timer.end(&self.context);
+        }
+        canvas.started.set(true);
+        painted
+    }
+
+    fn paint_all(&self, canvas: &Canvas, scene: &Scene) -> Result<()> {
         let light = crate::sky::paint(&scene.celestial, &scene.weather, scene.time);
-        let particles = crate::weather::particles(&scene.weather, canvas.size);
-        let shapes = Some(self.cloud_shapes.clone());
+        let particles = crate::precipitation::particles(&scene.weather, canvas.size);
         let buffers = [Some(self.uniforms.clone()), Some(self.light.clone())];
         let c = &self.context;
         unsafe {
@@ -270,24 +435,22 @@ impl Renderer {
             c.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             c.RSSetState(&self.both_sides);
             c.OMSetBlendState(None, None, u32::MAX);
-            c.VSSetShader(&self.vs, None);
+            c.VSSetShader(&self.programs.vs, None);
             c.VSSetConstantBuffers(0, Some(&buffers));
             c.PSSetConstantBuffers(0, Some(&buffers));
             c.PSSetSamplers(0, Some(&[Some(self.clamp.clone()), Some(self.wrap_u.clone())]));
-            // The cloud texture cannot be read while it is being drawn.
-            c.PSSetShaderResources(0, Some(&[None, shapes]));
-            self.pass(&canvas.clouds_target, half(canvas.size), &self.ps_clouds, scene);
-            // Direct3D silently refuses a texture that is still the target, so let go first.
-            c.OMSetRenderTargets(None, None);
-            c.PSSetShaderResources(0, Some(&[Some(canvas.clouds_view.clone())]));
-            self.pass(&canvas.target, canvas.size, &self.ps_compose, scene);
+            // With nothing bound the shader reads zeros, which is a sky without clouds.
+            let clouds = self.draw_clouds(canvas, scene)?;
+            c.PSSetShaderResources(0, Some(&[clouds, None]));
+            self.pass(&canvas.target, canvas.size, &self.programs.ps_compose, scene);
             if particles > 0 {
                 c.OMSetBlendState(&self.premultiplied, None, u32::MAX);
-                c.VSSetShader(&self.vs_particles, None);
-                c.PSSetShader(&self.ps_particles, None);
+                c.VSSetShader(&self.programs.vs_particles, None);
+                c.PSSetShader(&self.programs.ps_particles, None);
                 c.DrawInstanced(6, particles, 0, 0);
             }
         }
+        Ok(())
     }
 
     unsafe fn pass(
@@ -359,16 +522,16 @@ fn sampler(device: &ID3D11Device, sideways: D3D11_TEXTURE_ADDRESS_MODE) -> Resul
     Ok(sampler.unwrap())
 }
 
-fn cloud_shapes(device: &ID3D11Device) -> Result<ID3D11ShaderResourceView> {
-    let t = crate::weather::cloud_texture();
-    assert_eq!(t.data.len(), (t.slices * t.mips) as usize, "cloud texture levels");
+fn cloud_shapes(device: &ID3D11Device, t: &Texture) -> Result<ID3D11ShaderResourceView> {
+    assert_eq!(t.levels.len(), (t.slices * t.mips) as usize, "cloud texture levels");
     let (format, block, bytes) = match t.format {
         Format::Rgba8 => (DXGI_FORMAT_R8G8B8A8_UNORM, 1, 4),
         Format::Bc3 => (DXGI_FORMAT_BC3_UNORM, 4, 16),
         Format::Bc7 => (DXGI_FORMAT_BC7_UNORM, 4, 16),
     };
-    let mut levels = Vec::with_capacity(t.data.len());
-    for (i, data) in t.data.iter().enumerate() {
+    let mut levels = Vec::with_capacity(t.levels.len());
+    for (i, place) in t.levels.iter().enumerate() {
+        let data = &t.data[place.clone()];
         let mip = i as u32 % t.mips;
         let pitch = (t.width >> mip).max(1).div_ceil(block) * bytes;
         let rows = (t.height >> mip).max(1).div_ceil(block);
@@ -418,7 +581,8 @@ fn create_device(kind: D3D_DRIVER_TYPE) -> Result<(ID3D11Device, ID3D11DeviceCon
             None,
             kind,
             HMODULE::default(),
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            // Only this thread ever draws, so Direct3D need not guard against others.
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED,
             Some(&[D3D_FEATURE_LEVEL_11_0]),
             D3D11_SDK_VERSION,
             Some(&mut device),
@@ -427,36 +591,4 @@ fn create_device(kind: D3D_DRIVER_TYPE) -> Result<(ID3D11Device, ID3D11DeviceCon
         )?;
     }
     Ok((device.unwrap(), context.unwrap()))
-}
-
-fn compile(entry: PCSTR, target: PCSTR) -> Result<ID3DBlob> {
-    let (mut code, mut errors) = (None, None);
-    let result = unsafe {
-        D3DCompile(
-            SHADER.as_ptr() as *const c_void,
-            SHADER.len(),
-            None,
-            None,
-            None,
-            entry,
-            target,
-            D3DCOMPILE_OPTIMIZATION_LEVEL3,
-            0,
-            &mut code,
-            Some(&mut errors),
-        )
-    };
-    if let Some(errors) = errors {
-        let text = String::from_utf8_lossy(bytes(&errors)).into_owned();
-        crate::log::write(&format!("shader: {text}"));
-        eprintln!("{text}");
-    }
-    result?;
-    Ok(code.unwrap())
-}
-
-fn bytes(blob: &ID3DBlob) -> &[u8] {
-    unsafe {
-        std::slice::from_raw_parts(blob.GetBufferPointer() as *const u8, blob.GetBufferSize())
-    }
 }

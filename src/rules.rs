@@ -14,7 +14,8 @@ const STILL: Duration = Duration::from_secs(60);
 pub fn wanted(scene: &Scene) -> Duration {
     let w = &scene.weather;
     let any = |amounts: &[f32]| amounts.iter().any(|&a| a > 0.01);
-    let weather = if any(&[w.rain, w.snow, w.thunder]) {
+    // Falling drops need every frame down to the very last one.
+    let weather = if w.rain > 0.0 || w.snow > 0.0 || w.thunder > 0.0 {
         Duration::from_millis(33)
     } else if any(&[w.cloud_low, w.cloud_mid, w.cloud_high, w.fog]) {
         Duration::from_millis(66)
@@ -188,6 +189,8 @@ mod tests {
         let cloudy = wanted(&scene);
         scene.weather.snow = 0.2;
         assert!(clear > cloudy && cloudy > wanted(&scene));
+        scene.weather.snow = 0.001;
+        assert!(cloudy > wanted(&scene), "the last flakes must not stutter");
     }
 
     #[test]
