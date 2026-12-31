@@ -26,6 +26,10 @@ use crate::{astro, pace, startup, theme};
 /// Longest wait between turns of the loop, so that paused monitors notice they can go on.
 const IDLE: Duration = Duration::from_secs(1);
 const CHECK: Duration = Duration::from_secs(2);
+/// Frames further apart than this are a held picture, not movement.
+const HELD: Duration = Duration::from_secs(2);
+/// How often to rebuild for windows in the wrong place, in case the place never fits.
+const PLACING: u32 = 3;
 /// How often the log says what the app is using: soon after starting, then now and then.
 const FIRST_USAGE: Duration = Duration::from_secs(60);
 const USAGE: Duration = Duration::from_secs(600);
@@ -66,6 +70,8 @@ struct Wallpaper {
     frames: u64,
     meter: Meter,
     next_usage: Instant,
+    /// Rebuilds so far because windows were not where they belong.
+    placed_again: u32,
     /// The renderer has given its working memory back.
     resting: bool,
     testing: bool,
@@ -89,6 +95,7 @@ impl Wallpaper {
             frames: 0,
             meter: Meter::new(0),
             next_usage: now + FIRST_USAGE,
+            placed_again: 0,
             resting: false,
             testing: std::env::var_os("WXDD_TEST").is_some(),
             next_check: now,
@@ -108,13 +115,12 @@ impl Wallpaper {
         }
         if REBUILD.take() {
             self.detach();
+            self.placed_again = 0;
             self.next_check = now;
         }
         if now >= self.next_check {
             self.next_check = now + CHECK;
-            let healthy =
-                self.attached.as_ref().is_some_and(|a| a.layer.keep_in_place(&a.windows));
-            if !healthy {
+            if !self.healthy() {
                 self.detach();
                 if let Err(error) = self.attach() {
                     if error != self.last_error {
@@ -145,11 +151,36 @@ impl Wallpaper {
         }
     }
 
+    /// Whether the windows are still there, in order and in the right places, and drawn by
+    /// graphics that are still current.
+    fn healthy(&mut self) -> bool {
+        let Some(attached) = &self.attached else { return false };
+        if !attached.layer.keep_in_place(&attached.windows) {
+            return false;
+        }
+        if !self.renderer.as_ref().is_some_and(Renderer::is_current) {
+            log::write("graphics changed");
+            return false;
+        }
+        // Explorer can move its own window, and ours with it, after the displays change.
+        let monitors: Vec<RECT> = attached.screens.iter().map(|s| s.monitor).collect();
+        let fits = monitors == desktop::monitors()
+            && attached.windows.iter().zip(&monitors).all(|(&w, m)| desktop::place_of(w) == Some(*m));
+        if fits {
+            self.placed_again = 0;
+        } else if self.placed_again < PLACING {
+            self.placed_again += 1;
+            log::write("windows no longer fit the monitors");
+            return false;
+        }
+        true
+    }
+
     /// The sky as it is now, `real` seconds after the last frame.
     fn scene(&mut self, real: f32) -> Scene {
         // A long gap means the picture was paused or held still: carry on from where the
         // movement stopped.
-        let moving = if real > 2.0 { 0.0 } else { real };
+        let moving = if real > HELD.as_secs_f32() { 0.0 } else { real };
         self.time = (self.time + moving) % 3600.0;
         if self.testing {
             // Noon at the fallback place under a clear sky, so CI knows what to look for.
@@ -176,6 +207,10 @@ impl Wallpaper {
 
     fn attach(&mut self) -> std::result::Result<(), String> {
         let layer = Layer::find()?;
+        // After a driver update this may be the software stand-in, or a device that is gone.
+        if self.renderer.as_ref().is_some_and(|r| !r.is_current()) {
+            self.renderer = None;
+        }
         if self.renderer.is_none() {
             let renderer = Renderer::new().map_err(|e| format!("Direct3D: {e}"))?;
             log::write(&format!("graphics: {}", renderer.adapter));
@@ -208,6 +243,8 @@ impl Wallpaper {
         })();
         if let Err(error) = result {
             self.detach();
+            // The device itself may be lost, so the next try starts with a new one.
+            self.renderer = None;
             return Err(format!("window or surface: {error}"));
         }
         log::write(&format!("attached: {layer:?}"));
@@ -232,7 +269,9 @@ impl Wallpaper {
                 for screen in attached.screens.iter_mut().filter(|s| s.next_frame <= now) {
                     match pace::interval(screen.monitor, &scene, &self.settings) {
                         Some(wait) => {
-                            renderer.draw(&screen.surface, &scene)?;
+                            // A flash of lightning must not stay up in a held picture.
+                            let lightning = scene.lightning && wait <= HELD;
+                            renderer.draw(&screen.surface, &Scene { lightning, ..scene })?;
                             // Counted from when it was due, so small delays do not add up.
                             screen.next_frame = (screen.next_frame + wait).max(now);
                             self.frames += 1;
