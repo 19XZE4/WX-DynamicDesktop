@@ -21,9 +21,14 @@ function Shot([string]$name) {
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
     $bmp.Save("$Out\$name.png")
-    # The sky test picture is clearly blue at the top right corner, away from icons and windows.
+    # The clear noon sky is clearly blue at the top right corner, away from icons and windows.
     $p = $bmp.GetPixel($b.Width - 20, 20)
-    $g.Dispose(); $bmp.Dispose()
+    # A small copy in the job log, readable where the artifact store is not.
+    $small = New-Object System.Drawing.Bitmap $bmp, 480, 360
+    $ms = New-Object System.IO.MemoryStream
+    $small.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+    Write-Host "SHOT $name $([Convert]::ToBase64String($ms.ToArray()))"
+    $g.Dispose(); $bmp.Dispose(); $small.Dispose()
     Write-Host "$name top right: $p"
     return $p
 }
@@ -39,10 +44,11 @@ function WaitLog([string]$text, [int]$count) {
 
 Get-Process explorer -ErrorAction SilentlyContinue | Out-String | Write-Host
 if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }
-for ($i = 0; $i -lt 60 -and [Win]::FindWindowW('Progman', $null) -eq 0; $i++) { Start-Sleep 1 }
+for ($i = 0; $i -lt 60 -and [Win]::FindWindowW('Progman', 'Program Manager') -eq 0; $i++) { Start-Sleep 1 }
 (New-Object -ComObject Shell.Application).MinimizeAll()
 Start-Sleep 5
 
+$env:WXDD_TEST = "1"  # a fixed clear noon
 $failures = @()
 $before = Shot '1-before'
 $app = Start-Process $Exe -PassThru
@@ -65,7 +71,7 @@ Start-Sleep 5
 Start-Sleep 3
 if (-not (IsSky (Shot '3-explorer-restarted'))) { $failures += 'sky not visible after Explorer restarted' }
 
-[void][Win]::PostMessageW([Win]::FindWindowW('WXDynamicDesktop', $null), 0x10, 0, 0)
+[void][Win]::PostMessageW([Win]::FindWindowW('WXDynamicDesktop', 'WX-DynamicDesktop'), 0x10, 0, 0)
 if (-not $app.WaitForExit(5000)) { $failures += 'did not close'; $app.Kill() }
 Start-Sleep 3
 $after = Shot '4-closed'

@@ -16,6 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo build --release --locked
+      - run: cargo test --release --locked
       - name: Try it on this desktop
         shell: pwsh
         run: ./ci/desktop-test.ps1 -Exe target/release/wx-dynamicdesktop.exe -Out shots
