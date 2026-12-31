@@ -22,9 +22,11 @@ pub const DUSK: usize = 8;
 /// How much of each scene is showing; the shares add up to 1. Usually one scene is at 1.
 /// Around each change two are mixed, for about a quarter of an hour.
 ///
-/// `altitude` is the sun's, in degrees. `east` is how far east it stands, from 1 to -1,
+/// `altitude` is the sun's, in degrees. `hour` is how far east it stands, from 1 to -1,
 /// which is the time of day whatever the season: midday lasts about two hours either way.
-pub fn shares(altitude: f32, east: f32) -> [f32; COUNT] {
+/// In the half of the day around midnight it runs on, from 1 back to 2 and from -1 to -2.
+pub fn shares(altitude: f32, hour: f32) -> [f32; COUNT] {
+    let east = if hour.abs() > 1.0 { 2.0 * hour.signum() - hour } else { hour };
     let before_noon = smooth(-0.04, 0.04, east);
     let after_noon = 1.0 - before_noon;
     // Each step says how far the sky has got past one boundary.
@@ -33,7 +35,8 @@ pub fn shares(altitude: f32, east: f32) -> [f32; COUNT] {
     let high_morning = smooth(5.0, 7.5, altitude);
     let past_sunset = smooth(2.0, 4.5, altitude);
     let past_golden = smooth(12.0, 14.5, altitude);
-    let midday = 1.0 - smooth(0.49, 0.58, east.abs());
+    // Where a winter noon has the sun near the horizon, sunrise goes over into golden hour.
+    let midday = high_morning * (1.0 - smooth(0.49, 0.58, hour.abs()));
 
     let mut s = [0.0; COUNT];
     s[NIGHT] = dark;
@@ -193,9 +196,9 @@ mod tests {
     #[test]
     fn shares_always_add_up() {
         for altitude in -90..=90 {
-            for east in -20..=20 {
-                let s = shares(altitude as f32, east as f32 / 20.0);
-                assert!((s.iter().sum::<f32>() - 1.0).abs() < 1e-5, "{altitude} {east} {s:?}");
+            for hour in -40..=40 {
+                let s = shares(altitude as f32, hour as f32 / 20.0);
+                assert!((s.iter().sum::<f32>() - 1.0).abs() < 1e-5, "{altitude} {hour} {s:?}");
                 assert!(s.iter().all(|&v| v >= 0.0));
             }
         }
