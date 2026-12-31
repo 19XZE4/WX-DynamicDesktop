@@ -130,7 +130,7 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
     let moon_up = smooth(-1.5, 4.0, moon_altitude);
     let moonlight = full * full * moon_up * (1.0 - smooth(0.0, 0.5, day)) * moon_clear;
 
-    let [direct, shadow] = cloud_colours::pair(&sky.scenes, day, weather, heavy, moonlight);
+    let [direct, shadow] = cloud_colours::pair(&sky.scenes, sky.sun_altitude, day, weather, heavy, moonlight);
     let stars = look.stars * (1.0 - 0.30 * moonlight) * clear;
     let (meteor, meteor_light) = meteor(time, SCREEN);
     let wander = |an_hour: f32| turns(time, an_hour).sin_cos();
