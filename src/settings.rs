@@ -3,9 +3,10 @@
 //! Start with Windows is not here: Windows itself remembers that (see startup.rs).
 
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 use crate::state::Place;
 
@@ -45,12 +46,71 @@ impl Default for Settings {
     }
 }
 
-static CURRENT: Mutex<Option<Settings>> = Mutex::new(None);
+/// The settings of this run, and what is still to be done about the file.
+#[derive(Default)]
+struct Kept {
+    settings: Settings,
+    /// The file is there but could not be read, so what it says is not known.
+    unread: bool,
+    unsaved: bool,
+}
+
+static CURRENT: Mutex<Option<Kept>> = Mutex::new(None);
+
+impl Kept {
+    fn open(path: &Path) -> Kept {
+        // Virus scanners and backups hold a file for a moment.
+        for _ in 0..5 {
+            if let Ok(settings) = load(path) {
+                return Kept { settings, ..Kept::default() };
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        crate::log::write("settings could not be read yet, will keep trying");
+        Kept { unread: true, ..Kept::default() }
+    }
+
+    /// Does what could not be done before. Never writes over a file it could not read.
+    fn catch_up(&mut self, path: &Path) -> std::io::Result<()> {
+        if self.unread {
+            let saved = load(path)?;
+            self.settings = std::mem::take(&mut self.settings).over(saved);
+            self.unread = false;
+        }
+        if self.unsaved {
+            save(path, &self.settings)?;
+            self.unsaved = false;
+        }
+        Ok(())
+    }
+
+    fn change(&mut self, path: &Path, change: impl FnOnce(&mut Settings)) -> std::io::Result<()> {
+        let _ = self.catch_up(path);
+        let before = self.settings.clone();
+        change(&mut self.settings);
+        self.unsaved |= self.settings != before;
+        self.catch_up(path)
+    }
+}
 
 impl Settings {
     /// The settings as they are now. Reads the file only the first time.
     pub fn load() -> Settings {
-        CURRENT.lock().unwrap().get_or_insert_with(|| load(&path())).clone()
+        kept().get_or_insert_with(|| Kept::open(&path())).settings.clone()
+    }
+
+    /// What was changed here before the file could be read, on top of what the file says.
+    fn over(self, saved: Settings) -> Settings {
+        let default = Settings::default();
+        fn pick<T: PartialEq>(here: T, default: T, saved: T) -> T {
+            if here == default { saved } else { here }
+        }
+        Settings {
+            location: pick(self.location, default.location, saved.location),
+            battery: pick(self.battery, default.battery, saved.battery),
+            lightning: pick(self.lightning, default.lightning, saved.lightning),
+            lock_screen: pick(self.lock_screen, default.lock_screen, saved.lock_screen),
+        }
     }
 
     /// The city picked by hand. None means ask Windows for the location.
@@ -62,26 +122,41 @@ impl Settings {
     }
 }
 
-/// Changes the settings and saves them. A failed save is logged; the change still applies.
+/// Changes the settings and saves them. If saving fails the change still applies, and
+/// [`catch_up`] tries again.
 pub fn update(change: impl FnOnce(&mut Settings)) {
-    let mut current = CURRENT.lock().unwrap();
-    let settings = current.get_or_insert_with(|| load(&path()));
-    let before = settings.clone();
-    change(settings);
-    if *settings != before {
-        if let Err(error) = save(&path(), settings) {
-            crate::log::write(&format!("settings not saved: {error}"));
+    let mut kept = kept();
+    let kept = kept.get_or_insert_with(|| Kept::open(&path()));
+    if let Err(error) = kept.change(&path(), change) {
+        crate::log::write(&format!("settings not saved yet, will keep trying: {error}"));
+    }
+}
+
+/// Reads or saves the file if that failed before. Call it now and then; it costs nothing
+/// when all is well.
+pub fn catch_up() {
+    if let Some(kept) = kept().as_mut().filter(|k| k.unread || k.unsaved) {
+        if kept.catch_up(&path()).is_ok() {
+            crate::log::write("settings file is in order again");
         }
     }
+}
+
+fn kept() -> MutexGuard<'static, Option<Kept>> {
+    CURRENT.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn path() -> PathBuf {
     crate::log::path().with_file_name("settings.txt")
 }
 
-fn load(path: &Path) -> Settings {
-    // A missing file is a first run.
-    fs::read(path).map(|text| parse(&String::from_utf8_lossy(&text))).unwrap_or_default()
+fn load(path: &Path) -> std::io::Result<Settings> {
+    match fs::read(path) {
+        Ok(text) => Ok(parse(&String::from_utf8_lossy(&text))),
+        // A first run.
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Settings::default()),
+        Err(error) => Err(error),
+    }
 }
 
 fn save(path: &Path, settings: &Settings) -> std::io::Result<()> {
@@ -177,18 +252,37 @@ mod tests {
         assert_eq!(parse("location = NaN, 0, X"), Settings::default());
     }
 
+    /// A folder in the file's place cannot be read or replaced, like a file that is locked.
+    #[test]
+    fn a_locked_file_is_not_overwritten_and_changes_are_kept() {
+        let folder = std::env::temp_dir().join(format!("wx-locked-{}", std::process::id()));
+        let path = folder.join("settings.txt");
+        fs::create_dir_all(path.join("in the way")).unwrap();
+        let mut kept = Kept::open(&path);
+        assert!(kept.unread && kept.settings == Settings::default());
+        assert!(kept.change(&path, |s| s.lightning = false).is_err());
+        assert!(!kept.settings.lightning, "applies anyway");
+
+        fs::remove_dir_all(&path).unwrap();
+        fs::write(&path, "location = 45.5, -122.7, Portland\nlightning = on\n").unwrap();
+        kept.catch_up(&path).unwrap();
+        assert!(kept.settings.place().is_some() && !kept.settings.lightning);
+        assert_eq!(load(&path).unwrap(), kept.settings, "both reached the file");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
     #[test]
     fn saving_replaces_the_old_file() {
         let path = std::env::temp_dir().join(format!("wx-{}", std::process::id())).join("s.txt");
         let changed = Settings { lightning: false, ..Settings::default() };
         save(&path, &Settings::default()).unwrap();
         save(&path, &changed).unwrap();
-        assert_eq!(load(&path), changed);
+        assert_eq!(load(&path).unwrap(), changed);
         // Saved by an editor that doesn't write UTF-8: only the name suffers.
         fs::write(&path, b"location = -23.5, -46.6, S\xe3o Paulo\nunplugged = full\n").unwrap();
-        assert_eq!(load(&path).battery, Battery::Full);
-        assert!(load(&path).place().is_some());
+        assert_eq!(load(&path).unwrap().battery, Battery::Full);
+        assert!(load(&path).unwrap().place().is_some());
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
-        assert_eq!(load(&path), Settings::default());
+        assert_eq!(load(&path).unwrap(), Settings::default());
     }
 }

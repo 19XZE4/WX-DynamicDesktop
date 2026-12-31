@@ -172,6 +172,19 @@ fn open(what: &HSTRING) {
     }
 }
 
+/// Shows the window or question that the menu is still waiting for, if there is one.
+pub fn bring_back(window: HWND) {
+    if city::bring_back() {
+        return;
+    }
+    unsafe {
+        let question = GetLastActivePopup(window);
+        if question != window {
+            let _ = SetForegroundWindow(question);
+        }
+    }
+}
+
 /// Everything the menu shows.
 struct State {
     /// Windows refuses to say where the PC is.
