@@ -42,11 +42,18 @@ pub struct Settings {
     pub battery: Battery,
     pub lightning: bool,
     pub monitors: Monitors,
+    pub lock_screen: bool,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { location: Location::Automatic, battery: Battery::Still, lightning: true, monitors: Monitors::Span }
+        Settings {
+            location: Location::Automatic,
+            battery: Battery::Still,
+            lightning: true,
+            monitors: Monitors::Span,
+            lock_screen: false,
+        }
     }
 }
 
@@ -122,6 +129,7 @@ fn format(settings: &Settings) -> String {
         Monitors::Span => "monitors = span\n",
         Monitors::Each => "monitors = each\n",
     };
+    text += if settings.lock_screen { "lock_screen = on\n" } else { "lock_screen = off\n" };
     text
 }
 
@@ -140,6 +148,8 @@ fn parse(text: &str) -> Settings {
             ("lightning", "off") => settings.lightning = false,
             ("monitors", "span") => settings.monitors = Monitors::Span,
             ("monitors", "each") => settings.monitors = Monitors::Each,
+            ("lock_screen", "on") => settings.lock_screen = true,
+            ("lock_screen", "off") => settings.lock_screen = false,
             _ => {}
         }
     }
@@ -170,6 +180,7 @@ mod tests {
             battery: Battery::Full,
             lightning: false,
             monitors: Monitors::Each,
+            lock_screen: true,
         };
         assert_eq!(parse(&format(&settings)), settings);
         assert_eq!(parse(&format(&Settings::default())), Settings::default());
@@ -193,8 +204,8 @@ mod tests {
         save(&path, &changed).unwrap();
         assert_eq!(load(&path), changed);
         // Saved by an editor that doesn't write UTF-8: only the name suffers.
-        fs::write(&path, b"location = -23.5, -46.6, S\xe3o Paulo\nbattery = still\n").unwrap();
-        assert_eq!(load(&path).battery, Battery::Still);
+        fs::write(&path, b"location = -23.5, -46.6, S\xe3o Paulo\nunplugged = full\n").unwrap();
+        assert_eq!(load(&path).battery, Battery::Full);
         assert!(load(&path).place().is_some());
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
         assert_eq!(load(&path), Settings::default());

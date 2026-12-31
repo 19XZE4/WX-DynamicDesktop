@@ -132,7 +132,7 @@ Menu 's' ''
 Start-Sleep 1
 Check (-not (Get-ItemProperty $run).'WX-DynamicDesktop') 'and unregistered'
 
-Menu 'o {RIGHT} {DOWN} {ENTER}' ''
+Menu 'o {DOWN} {ENTER}' ''
 Check (Setting 'unplugged = slower') 'the battery choice is saved'
 
 # Picking a city.
