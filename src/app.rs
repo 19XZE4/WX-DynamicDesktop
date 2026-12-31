@@ -7,7 +7,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::core::{w, Result};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{
+    CreateMutexW, CreateWaitableTimerExW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+    INFINITE, TIMER_ALL_ACCESS,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::desktop::{self, Layer};
@@ -132,6 +135,7 @@ impl Wallpaper {
                 celestial: astro::celestial(1_782_043_200.0, place),
                 weather: Conditions::default(),
                 drift: [0.0; 2],
+                lightning: false,
             };
         }
         let unix = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
@@ -141,6 +145,7 @@ impl Wallpaper {
             celestial: astro::celestial(unix, self.live.place()),
             weather,
             drift: self.blend.drift,
+            lightning: self.settings.lightning,
         }
     }
 
@@ -202,7 +207,8 @@ impl Wallpaper {
                     match pace::interval(screen.monitor, &scene, &self.settings) {
                         Some(wait) => {
                             renderer.draw(&screen.surface, &scene)?;
-                            screen.next_frame = now + wait;
+                            // Counted from when it was due, so small delays do not add up.
+                            screen.next_frame = (screen.next_frame + wait).max(now);
                             self.frames += 1;
                         }
                         None => screen.next_frame = now + IDLE,
@@ -287,6 +293,10 @@ fn start() -> Result<()> {
         let tray = Tray::new(control)?;
         TRAY.with(|t| *t.borrow_mut() = Some(tray));
 
+        let access = TIMER_ALL_ACCESS.0;
+        let timer = CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, access)
+            // Windows 10 before 1803 has only the ordinary kind.
+            .or_else(|_| CreateWaitableTimerExW(None, None, 0, access))?;
         loop {
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
@@ -296,9 +306,11 @@ fn start() -> Result<()> {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            // Round up: waking a fraction early would spin until the frame is due.
-            let wait = tick().as_micros().div_ceil(1000) as u32;
-            MsgWaitForMultipleObjectsEx(None, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            // Ordinary waits are only good to 16 ms, which turns 30 frames a second into 20.
+            let wait = tick();
+            let due = -((wait.as_nanos() / 100) as i64).max(1);
+            SetWaitableTimer(timer, &due, 0, None, None, false)?;
+            MsgWaitForMultipleObjectsEx(Some(&[timer]), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         }
     }
 }

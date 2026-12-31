@@ -21,8 +21,13 @@ jobs:
         shell: pwsh
         run: ./ci/desktop-test.ps1 -Exe target/release/wx-dynamicdesktop.exe -Out shots
       - name: Tray menu, settings and pause rules
+        if: always()
         shell: pwsh
         run: ./ci/everyday-test.ps1 -Exe target/release/wx-dynamicdesktop.exe -Out shots
+      - name: Draw the sample skies
+        if: always() && matrix.desktop == 'raised'
+        shell: pwsh
+        run: ./ci/samples.ps1 -Exe target/release/wx-dynamicdesktop.exe
       - uses: actions/upload-artifact@v4
         if: always()
         with:

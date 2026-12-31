@@ -23,10 +23,15 @@ cbuffer Scene : register(b0) {
 
     float2 drift;       // how far the wind has carried the clouds; use this, not wind * time,
     float2 wind;        // so that clouds do not jump when the wind changes. x = to the right
+
+    float lightning;    // 0 when the person turned flashes off; the storm stays dark
+    float3 unused;
 };
 
-Texture2D clouds_texture : register(t0);
+Texture2D clouds_texture : register(t0);        // the finished half-resolution clouds
+Texture2DArray cloud_shapes : register(t1);     // from src/weather.rs
 SamplerState linear_clamp : register(s0);
+SamplerState linear_wrap_u : register(s1);      // wraps sideways, clamps up and down
 
 // Different for every pixel, 0 to 1. For dithering.
 float dither_noise(float2 pixel) {

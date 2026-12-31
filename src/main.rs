@@ -12,7 +12,11 @@ mod rules;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod settings;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod sky;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod state;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod weather;
 
 #[cfg(windows)]
 mod app;

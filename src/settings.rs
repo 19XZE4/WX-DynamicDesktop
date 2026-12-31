@@ -6,6 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use crate::state::Place;
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub enum Location {
     /// Ask Windows where the PC is.
@@ -41,6 +43,14 @@ impl Settings {
     /// The settings as they are now. Reads the file only the first time.
     pub fn load() -> Settings {
         CURRENT.lock().unwrap().get_or_insert_with(|| load(&path())).clone()
+    }
+
+    /// The city picked by hand. None means ask Windows for the location.
+    pub fn place(&self) -> Option<Place> {
+        match self.location {
+            Location::Automatic => None,
+            Location::City { latitude, longitude, .. } => Some(Place { latitude, longitude }),
+        }
     }
 }
 
