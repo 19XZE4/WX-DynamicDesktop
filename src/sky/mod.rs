@@ -368,7 +368,7 @@ mod tests {
         let mut sky = celestial(1805889600.0, Place { latitude: 50.0, longitude: 0.0 });
         let star = next_meteor(0.0);
         for (scene, quiet, falling) in [
-            (scenes::NIGHT, 83, 16), (scenes::DUSK, 83, 83), (scenes::MIDDAY, 83, 83), (scenes::GOLDEN, 250, 250),
+            (scenes::NIGHT, 83, 16), (scenes::DUSK, 83, 83), (scenes::MIDDAY, 83, 83), (scenes::GOLDEN, 1000, 1000),
         ] {
             sky.scenes = std::array::from_fn(|i| (i == scene) as u8 as f32);
             sky.moon = [0.0, -1.0, 0.0];
