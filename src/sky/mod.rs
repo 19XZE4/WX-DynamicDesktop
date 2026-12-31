@@ -34,8 +34,9 @@ pub struct Paint {
     star_turn: [f32; 2],
     glare: Glare,
     beams: f32,
-    mist: f32,
-    mist_at: [f32; 2],
+    haze_sun: f32,
+    smoke_sun: f32,
+    spare: f32,
     beam_phase: [f32; 4],
 }
 
@@ -72,9 +73,28 @@ fn cover(w: &Conditions) -> (f32, f32, f32, f32) {
     (hidden, smooth(0.6, 0.95, w.rain).max(w.thunder), 1.0 - open, closing)
 }
 
+/// How much of the sun shows in a clear or partly cloudy sky, through haze and through smoke,
+/// and how much of the moon, before the time of day fades it. Apple shows them in few skies.
+/// Recordings have the sun by day when it is clear, partly cloudy, windy or smoky, in haze
+/// around midday alone, and nowhere under more cloud, in fog, dust, rain, snow or storms, or
+/// with the sun low. The moon is in clear, windy, partly and mostly cloudy skies.
+fn shown(sky: &Celestial, w: &Conditions, covered: f32, hidden: f32) -> ([f32; 3], f32) {
+    let none = |amount: f32| 1.0 - smooth(0.0, 0.10, amount);
+    let dry = none(w.rain.max(w.snow).max(w.thunder));
+    let open = dry * none(w.fog.max(w.dust));
+    // No recording has it with the sun lower than this, and one without it at 9 degrees.
+    let high = smooth(8.0, 12.0, sky.sun_altitude);
+    let midday = sky.scenes[scenes::MIDDAY];
+    let by_day = sky.scenes[scenes::MORNING] + midday + sky.scenes[scenes::AFTERNOON];
+    // Where the air has a sun of its own, the clear one fades out as that one comes in fog.hlsl.
+    let behind = |amount: f32| 1.0 - smooth(0.0, 0.75, amount);
+    let air = none(w.haze) + (1.0 - none(w.haze)) * midday * behind(w.haze);
+    let clear = open * high * air * behind(w.smoke) * (1.0 - smooth(0.50, 0.70, covered));
+    ([clear, dry * high * midday, dry * high * by_day], open * none(w.haze.max(w.smoke)) * (1.0 - hidden))
+}
+
 /// How long a picture of this sky can stay up before a new one is worth drawing: smooth
-/// for a shooting star, a few frames a second for twinkling and the sun's slow shimmer. The
-/// mist is so soft that in a second nothing changes by more than 1 of the 255 levels.
+/// for a shooting star, a few frames a second for twinkling and the sun's slow shimmer.
 pub fn frame_time(celestial: &Celestial, weather: &Conditions, time: f32) -> Duration {
     let p = paint(celestial, weather, time);
     // Looks a little ahead, so that the slow pace cannot sleep through a shooting star.
@@ -94,6 +114,7 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
     let (hidden, heavy, covered, closing) = cover(weather);
     let clear = 1.0 - hidden;
     let day = look.day;
+    let ([sun_clear, haze_sun, smoke_sun], moon_clear) = shown(sky, weather, covered, hidden);
 
     let mut stops = look.stops;
     let high_sun = sky.scenes[scenes::MORNING] + sky.scenes[scenes::MIDDAY] + sky.scenes[scenes::AFTERNOON];
@@ -115,7 +136,7 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
     // How much of the moon is lit, as seen from here.
     let full = 0.5 - 0.5 * dot(sky.sun, sky.moon);
     let moon_up = smooth(-1.5, 4.0, moon_altitude);
-    let moonlight = full * full * moon_up * (1.0 - smooth(0.0, 0.5, day)) * clear;
+    let moonlight = full * full * moon_up * (1.0 - smooth(0.0, 0.5, day)) * moon_clear;
 
     let [direct, shadow] = cloud_colours::pair(&sky.scenes, day, weather, heavy, moonlight);
     let stars = look.stars * (1.0 - 0.30 * moonlight) * clear;
@@ -132,17 +153,17 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
         moon_pos: moon_place(sky.moon),
         sun_color: look.sun_color,
         // It rises and sinks out of sight, and shows once it is near its place.
-        sun_disc: smooth(0.55, 1.0, look.disc) * clear,
+        sun_disc: smooth(0.55, 1.0, look.disc) * sun_clear,
         moon_lit: moon_lit(sky.sun, sky.moon),
-        // No moon by day, as in Apple's. It fades out between sunrise and morning.
-        moon_disc: moon_up * clear * (1.0 - 0.62 * day) * (1.0 - smooth(0.45, 0.80, day)),
-        sun_glow: look.glow * clear,
+        // No moon by day: Nick's choice. It fades out between sunrise and morning.
+        moon_disc: moon_up * moon_clear * (1.0 - 0.62 * day) * (1.0 - smooth(0.45, 0.80, day)),
+        sun_glow: look.glow * sun_clear,
         sun_low: look.low,
         moonlight,
         stars,
         meteor,
         meteor_light: if stars > 0.6 { meteor_light * stars } else { 0.0 },
-        lens: look.lens * clear,
+        lens: look.lens * sun_clear,
         star_turn: {
             // The slow drift measured in Apple's night sky, one turn an hour, plus the real
             // turning of the sky.
@@ -150,13 +171,10 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
             [angle.cos(), angle.sin()]
         },
         glare: glare(time),
-        beams: look.beams * clear,
-        mist: look.mist * clear,
-        // The mist goes round in a wide circle, so that it never comes to an end.
-        mist_at: {
-            let (s, c) = wander(3.0);
-            [6.0 * c, 2.0 * s]
-        },
+        beams: look.beams * sun_clear,
+        haze_sun,
+        smoke_sun,
+        spare: 0.0,
         beam_phase: [c1, s1, c2, -s2],
     }
 }
@@ -307,7 +325,7 @@ mod tests {
                     assert!(far(a.stops.as_flattened(), b.stops.as_flattened()) < 0.0015, "sky {at}");
                     assert!(far(&a.direct, &b.direct) < 0.002, "direct light {at}");
                     let strengths = |p: &Paint| {
-                        [p.stars, p.sun_disc, p.sun_glow, p.moon_disc, p.moonlight, p.sun_low, p.beams, p.lens, p.mist]
+                        [p.stars, p.sun_disc, p.sun_glow, p.moon_disc, p.moonlight, p.sun_low, p.beams, p.lens, p.haze_sun, p.smoke_sun]
                     };
                     assert!(far(&strengths(a), &strengths(b)) < 0.008, "strengths {at}");
                     assert!(far(&a.sun_pos, &b.sun_pos) < 0.004, "sun {at}");
@@ -395,6 +413,36 @@ mod tests {
         }
     }
 
+    /// The skies in which Apple's recordings have a sun or a moon, and no others.
+    #[test]
+    fn sun_and_moon_only_where_apple_has_them() {
+        let mut sky = celestial(1782014400.0, Place { latitude: 40.0, longitude: -75.0 });
+        sky.moon = [0.3, 0.8, 0.52];
+        for (name, weather) in crate::weather::presets() {
+            let w = weather;
+            for scene in 0..scenes::COUNT {
+                sky.scenes = std::array::from_fn(|i| (i == scene) as u8 as f32);
+                sky.sun_altitude = if (scenes::MORNING..=scenes::AFTERNOON).contains(&scene) { 40.0 } else { 4.0 };
+                let p = paint(&sky, &w, 0.0);
+                let by_day = (scenes::MORNING..=scenes::AFTERNOON).contains(&scene);
+                let sun = p.sun_disc.max(p.sun_glow).max(p.lens).max(p.beams) > 0.02;
+                let sunny = ["Clear", "Mostly clear", "Partly cloudy"].contains(&name);
+                assert_eq!(sun, by_day && sunny, "sun: {name} {}", scenes::NAMES[scene]);
+                let through = (w.haze > 0.1 && p.haze_sun > 0.02) || (w.smoke > 0.1 && p.smoke_sun > 0.02);
+                let expected = (name == "Smoke" && by_day) || (name == "Haze" && scene == scenes::MIDDAY);
+                assert_eq!(through, expected, "sun in the air: {name} {}", scenes::NAMES[scene]);
+                if scene == scenes::NIGHT {
+                    let moonlit = sunny || ["Mostly cloudy", "Windy"].contains(&name);
+                    assert_eq!(p.moon_disc > 0.02, moonlit, "moon: {name}");
+                }
+            }
+            // An hour or so before sunset it has gone.
+            sky.sun_altitude = 7.5;
+            let p = paint(&sky, &w, 0.0);
+            assert_eq!([p.sun_disc, p.sun_glow, p.haze_sun, p.smoke_sun], [0.0; 4], "{name}");
+        }
+    }
+
     #[test]
     fn scenes_hold() {
         let place = Place { latitude: 40.0, longitude: 0.0 };
@@ -427,6 +475,7 @@ mod tests {
     #[test]
     fn draws_only_as_often_as_the_sky_needs() {
         let mut sky = celestial(1805889600.0, Place { latitude: 50.0, longitude: 0.0 });
+        assert!(sky.sun_altitude > 12.0);
         let star = next_meteor(0.0);
         for (scene, quiet, falling) in [
             (scenes::NIGHT, 83, 16), (scenes::DUSK, 83, 83), (scenes::MIDDAY, 83, 83), (scenes::GOLDEN, 1000, 1000),
@@ -487,6 +536,7 @@ mod tests {
     #[test]
     fn only_stars_and_the_sun_need_more_than_a_frame_a_second() {
         let mut sky = celestial(0.0, Place { latitude: 40.0, longitude: 0.0 });
+        sky.sun_altitude = 40.0;
         for scene in 0..scenes::COUNT {
             sky.scenes = std::array::from_fn(|i| (i == scene) as u8 as f32);
             let calm = frame_time(&sky, &Conditions::default(), 0.0) >= Duration::from_secs(1);
