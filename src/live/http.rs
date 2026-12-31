@@ -25,18 +25,20 @@ pub fn get(host: &str, path: &str) -> Result<String, String> {
         }
     }
 
-    let run = || -> Result<(u32, Vec<u8>), Error> {
+    let mut step = "connecting";
+    let mut run = || -> Result<(u32, Vec<u8>), Error> {
         unsafe {
             let none = PCWSTR::null();
             let access = WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
             let session = Handle::new(WinHttpOpen(none, access, none, none, 0))?;
             WinHttpSetTimeouts(session.0, 10_000, 10_000, 10_000, 15_000)?;
-            // Compression only saves a little traffic, so carry on without it.
-            let gzip_and_deflate = 3u32.to_ne_bytes();
+            // Compression only saves a little traffic, so carry on without it. Gzip alone:
+            // servers disagree on what "deflate" means, and WinHTTP gives up on some.
+            let gzip = 1u32.to_ne_bytes();
             let _ = WinHttpSetOption(
                 Some(session.0),
                 WINHTTP_OPTION_DECOMPRESSION,
-                Some(&gzip_and_deflate),
+                Some(&gzip),
             );
             let connection = Handle::new(WinHttpConnect(
                 session.0,
@@ -53,7 +55,9 @@ pub fn get(host: &str, path: &str) -> Result<String, String> {
                 std::ptr::null(),
                 WINHTTP_FLAG_SECURE,
             ))?;
+            step = "sending";
             WinHttpSendRequest(request.0, None, None, 0, 0, 0)?;
+            step = "waiting for the answer";
             WinHttpReceiveResponse(request.0, std::ptr::null_mut())?;
 
             let mut status = 0u32;
@@ -67,6 +71,7 @@ pub fn get(host: &str, path: &str) -> Result<String, String> {
                 std::ptr::null_mut(),
             )?;
 
+            step = "reading the answer";
             let mut body = Vec::new();
             let mut chunk = [0u8; 8192];
             while body.len() < LIMIT {
@@ -81,7 +86,8 @@ pub fn get(host: &str, path: &str) -> Result<String, String> {
             Ok((status, body))
         }
     };
-    let (status, body) = run().map_err(|e| format!("{host}: {e}"))?;
+    let answer = run();
+    let (status, body) = answer.map_err(|e| format!("{host}, {step}: {e}"))?;
     if status != 200 {
         // The service says why in a short piece of JSON.
         let why = String::from_utf8_lossy(&body[..body.len().min(200)]);
