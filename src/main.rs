@@ -36,6 +36,8 @@ mod app;
 #[cfg(windows)]
 mod city;
 #[cfg(windows)]
+mod source;
+#[cfg(windows)]
 mod compat;
 #[cfg(windows)]
 mod desktop;

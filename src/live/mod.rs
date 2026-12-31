@@ -10,7 +10,9 @@ mod forecast;
 mod http;
 mod known;
 mod location;
+mod met;
 mod search;
+mod source;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
@@ -26,6 +28,8 @@ use known::{Fresh, Job, Known, NoPlace, Outcome, Trouble};
 use location::Found;
 #[cfg_attr(not(windows), allow(unused_imports))]
 pub use search::{search, City};
+#[cfg_attr(not(windows), allow(unused_imports))]
+pub use source::{check, Source};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Status {
@@ -40,6 +44,8 @@ pub enum Problem {
     LocationOff,
     /// The last fetch failed. The saved forecast is showing, or a clear sky without one.
     Offline,
+    /// The chosen source doesn't answer, and another one stands in for it.
+    Source,
 }
 
 /// The service the app is using now: what `status` and `refresh` talk about, and the only
@@ -77,7 +83,9 @@ impl Live {
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
             .join("WX-DynamicDesktop");
-        Live::start_in(&folder, settings.place())
+        let live = Live::start_in(&folder, settings.place());
+        lock(&live.known).choose(settings.source.clone());
+        live
     }
 
     fn start_in(folder: &Path, city: Option<Place>) -> Live {
@@ -87,6 +95,13 @@ impl Live {
         let live = Live { known: Arc::new(Mutex::new(known)), file };
         *lock(&CURRENT) = Some(live.clone());
         live
+    }
+
+    /// Changes where the weather comes from. What is known already goes on showing until the
+    /// new source answers.
+    pub fn use_source(&self, source: &Source) {
+        note(&format!("source is now {}", source.name()));
+        lock(&self.known).use_source(source.clone());
     }
 
     /// Best known location. Before there is one, a guess from the time zone.
@@ -162,7 +177,9 @@ fn beside(get: impl FnOnce() -> Result<Value, String> + Send + 'static) -> Recei
 
 /// The new air quality, or else what the saved forecast has for this place. Those hours are
 /// days ahead, and it has no say in the hours it doesn't cover.
-fn air_quality(answer: Receiver<Result<Value, String>>, wait: Duration, file: &Path, place: &Place) -> Option<Value> {
+fn air_quality(answer: Option<Receiver<Result<Value, String>>>, wait: Duration, file: &Path, place: &Place) -> Option<Value> {
+    // The source has none.
+    let answer = answer?;
     let why = match answer.recv_timeout(wait) {
         Ok(Ok(air)) if air["hourly"]["time"].is_array() => return Some(air),
         Ok(Ok(_)) => "the answer has no hours".into(),
@@ -215,11 +232,11 @@ fn fetch(job: &Job, file: &Path) -> Outcome {
         job.place.ok_or(NoPlace::Unknown)
     };
     let forecast = match &place {
-        Ok(place) => forecast_for(place, file).map_err(|error| {
+        Ok(place) => forecast_for(place, job, file).map_err(|error| {
             note(&format!("no forecast: {error}"));
             match error {
-                http::Error::NoAnswer(_) => Trouble::NoAnswer,
-                http::Error::Refused(_) => Trouble::Refused,
+                http::Error::NoAnswer(_) | http::Error::Unreadable(_) => Trouble::NoAnswer,
+                http::Error::Refused(_) | http::Error::Denied(_) => Trouble::Refused,
             }
         }),
         Err(_) => Err(Trouble::NoAnswer),
@@ -230,25 +247,45 @@ fn fetch(job: &Job, file: &Path) -> Outcome {
     Outcome { place, located, forecast }
 }
 
-fn forecast_for(place: &Place, file: &Path) -> Result<Fresh, http::Error> {
-    // A hotel's sign-in page fails here: it is not JSON, or not a forecast.
-    let broken = |why: String| http::Error::NoAnswer(format!("not a forecast: {why}"));
-    let there = *place;
-    let air = beside(move || {
-        let answer = http::get(air::HOST, &air::path(&there)).map_err(|e| e.to_string())?;
-        serde_json::from_str(&answer.body).map_err(|e| e.to_string())
+/// Asks the chosen source, and if need be the one that stands in for it.
+fn forecast_for(place: &Place, job: &Job, file: &Path) -> Result<Fresh, http::Error> {
+    let first = forecast_from(&job.source, place, file);
+    let Err(error) = first else { return first };
+    if !job.stand_in {
+        return Err(error);
+    }
+    let other = job.source.stand_in();
+    match forecast_from(&other, place, file) {
+        Ok(fresh) => {
+            note(&format!("{error}; using {} for now", other.name()));
+            Ok(Fresh { borrowed: true, ..fresh })
+        }
+        Err(also) => {
+            note(&format!("{} doesn't help either: {also}", other.name()));
+            Err(error)
+        }
+    }
+}
+
+fn forecast_from(source: &Source, place: &Place, file: &Path) -> Result<Fresh, http::Error> {
+    let air = source.air(place).map(|url| {
+        beside(move || {
+            let answer = http::get(&url).map_err(|e| e.to_string())?;
+            serde_json::from_str(&answer.body).map_err(|e| e.to_string())
+        })
     });
-    let answer = http::get(forecast::HOST, &forecast::path(place))?;
-    let ahead = answer.date.map_or(0.0, |date| date - clock());
-    let mut reply: serde_json::Value =
-        serde_json::from_str(&answer.body).map_err(|e| broken(e.to_string()))?;
-    Forecast::parse(&reply).map_err(broken)?;
+    let source::Answer { mut reply, ahead } = source.ask(place)?;
     // Without it there is only no smoke or dust, so the weather still counts.
     if let Some(air) = air_quality(air, AIR_WAIT, file, place) {
         reply["air"] = air;
     }
-    let forecast = Forecast::parse(&reply).map_err(broken)?;
-    Ok(Fresh { reply, forecast, ahead })
+    let forecast = Forecast::parse(&reply).map_err(http::Error::Unreadable)?;
+    Ok(Fresh { reply, forecast, ahead, borrowed: false })
+}
+
+/// A place to try a source with: about where the PC is, as far as is known.
+fn anywhere() -> Place {
+    lock(&CURRENT).as_ref().map_or_else(location::guess, Live::place)
 }
 
 /// Written beside the old copy and swapped in, so a crash can't leave half a file.
@@ -307,22 +344,22 @@ mod tests {
         let oslo = Place { latitude: 59.9, longitude: 10.7 };
         let (old, new) = (serde_json::json!({ "hourly": { "time": [1] } }), serde_json::json!({ "hourly": { "time": [2] } }));
         let wait = Duration::from_millis(50);
-        let failing = || beside(|| Err("refused".into()));
+        let failing = || Some(beside(|| Err("refused".into())));
         assert_eq!(air_quality(failing(), wait, &file, &leeds), None, "nothing saved yet");
         let saved = serde_json::json!({ "latitude": 53.8, "longitude": -1.55, "forecast": { "air": old } });
         save(&file, &saved.to_string()).unwrap();
 
         let fresh = new.clone();
-        assert_eq!(air_quality(beside(|| Ok(fresh)), Duration::from_secs(5), &file, &leeds), Some(new));
+        assert_eq!(air_quality(Some(beside(|| Ok(fresh))), Duration::from_secs(5), &file, &leeds), Some(new));
         assert_eq!(air_quality(failing(), wait, &file, &leeds), Some(old.clone()));
-        assert_eq!(air_quality(beside(|| Ok(Value::Null)), wait, &file, &leeds), Some(old.clone()));
+        assert_eq!(air_quality(Some(beside(|| Ok(Value::Null))), wait, &file, &leeds), Some(old.clone()));
         assert_eq!(air_quality(failing(), wait, &file, &oslo), None, "another place");
         let start = std::time::Instant::now();
         let hanging = beside(|| {
             std::thread::sleep(Duration::from_secs(2));
             Ok(Value::Null)
         });
-        assert_eq!(air_quality(hanging, wait, &file, &leeds), Some(old));
+        assert_eq!(air_quality(Some(hanging), wait, &file, &leeds), Some(old));
         assert!(start.elapsed() < Duration::from_secs(1));
         std::fs::write(&file, "{ broken").unwrap();
         assert_eq!(air_quality(failing(), wait, &file, &leeds), None);
@@ -339,7 +376,7 @@ mod tests {
             let hour = (clock() / 3600.0).floor() * 3600.0;
             let json = serde_json::json!({ "hourly": { "time": [hour, hour + 3600.0], "weather_code": [3, 3] } });
             let forecast = Forecast::parse(&json).unwrap();
-            Outcome { place: Ok(leeds), located: true, forecast: Ok(Fresh { reply: json, forecast, ahead: 0.0 }) }
+            Outcome { place: Ok(leeds), located: true, forecast: Ok(Fresh { reply: json, forecast, ahead: 0.0, borrowed: false }) }
         };
         // Only a service that has asked for a fetch takes one in.
         let begin = |live: &Live| {
@@ -381,6 +418,103 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir(&file).unwrap();
         assert!(read(&file).is_none() && save(&file, "new").is_err());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// A weather service on this PC that answers by the first part of the path.
+    #[cfg(windows)]
+    fn serve() -> String {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("127.0.0.1:{}", server.local_addr().unwrap().port());
+        std::thread::spawn(move || {
+            for stream in server.incoming() {
+                let mut stream = stream.unwrap();
+                let mut asked = [0u8; 4096];
+                let size = stream.read(&mut asked).unwrap_or(0);
+                let asked = String::from_utf8_lossy(&asked[..size]).into_owned();
+                let hour = (clock() / 3600.0).floor() * 3600.0;
+                let open_meteo = |start: f64| {
+                    let time: Vec<f64> = (0..48).map(|h| start + f64::from(h) * 3600.0).collect();
+                    serde_json::json!({ "hourly": { "time": time, "weather_code": vec![3; 48], "cloud_cover": vec![100; 48], "pm2_5": vec![5; 48] } })
+                };
+                let (status, body) = match asked.split(['/', ' ']).nth(2).unwrap_or("") {
+                    "good" if asked.contains("&apikey=secret") => ("200 OK", open_meteo(hour).to_string()),
+                    "good" => ("401 Unauthorized", "no key".into()),
+                    "met" => {
+                        assert!(asked.contains("/locationforecast/2.0/complete?lat=") && asked.contains("live-sky-wallpaper"));
+                        // Noon today to noon the day after tomorrow, or thereabouts.
+                        let day = (hour / 86_400.0) as i64;
+                        let entries: Vec<Value> = (-1..3).flat_map(|d| [0, 6, 12, 18].map(|h| (day + d, h))).map(|(d, h)| {
+                            let (y, m, d) = date(d);
+                            serde_json::json!({ "time": format!("{y}-{m:02}-{d:02}T{h:02}:00:00Z"), "data": {
+                                "instant": { "details": { "cloud_area_fraction": 100.0 } },
+                                "next_6_hours": { "summary": { "symbol_code": "heavysnow" }, "details": { "precipitation_amount": 12.0 } },
+                            }})
+                        }).collect();
+                        ("200 OK", serde_json::json!({ "properties": { "timeseries": entries } }).to_string())
+                    }
+                    "old" => ("200 OK", open_meteo(hour - 1e6).to_string()),
+                    "page" => ("200 OK", "<html>Welcome</html>".into()),
+                    "busy" => ("503 Service Unavailable", "later".into()),
+                    _ => ("404 Not Found", "nothing here".into()),
+                };
+                let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        address
+    }
+
+    #[cfg(windows)]
+    fn date(day: i64) -> (i64, i64, i64) {
+        let all = (2024..2100).flat_map(|y| (1..=12).flat_map(move |m| (1..=31).map(move |d| (y, m, d))));
+        all.into_iter().find(|&(y, m, d)| http::days(y, m, d) == day).unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tries_an_address_before_using_it_and_changes_over_smoothly() {
+        let _alone = lock(&ALONE);
+        let folder = folder("sources");
+        let server = serve();
+        let good = format!("{server}/good/v1/forecast?apikey=secret");
+        for (path, expected) in [
+            ("good", "need a key"), ("old", "no forecast this app can read"), ("page", "no forecast this app can read"),
+            ("busy", "Try again later"), ("nowhere", "The address may be wrong"),
+        ] {
+            let told = check(&format!("http://{server}/{path}")).unwrap_err();
+            assert!(told.contains(expected), "{path}: {told}");
+        }
+        assert!(check("127.0.0.1:9").unwrap_err().contains("No answer"));
+        assert!(check("nonsense").unwrap_err().contains("look like"));
+        assert_eq!(check(""), Ok(Source::Standard));
+        let good = check(&good).unwrap();
+        let met = check(&format!("{server}/met/locationforecast/2.0/compact")).unwrap();
+
+        let leeds = Some(Place { latitude: 53.8, longitude: -1.55 });
+        let live = Live::start_in(&folder, leeds);
+        let wait = |until: &dyn Fn(Status) -> bool| {
+            for _ in 0..100 {
+                live.conditions(clock());
+                if until(status()) {
+                    return live.conditions(clock());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            panic!("{:?}", status());
+        };
+        live.use_source(&good);
+        let cloudy = wait(&|s| s.updated.is_some());
+        assert_eq!((cloudy.cloud_low, cloudy.snow, status().problem), (1.0, 0.0, None));
+        let updated = status().updated;
+        live.use_source(&Source::Other(format!("{server}/busy")));
+        assert_eq!(wait(&|s| s.problem == Some(Problem::Offline)), cloudy, "the last good weather stays");
+        assert_eq!(status().updated, updated);
+        live.use_source(&met);
+        assert_eq!(live.conditions(clock()), cloudy, "nothing blinks while the new one is asked");
+        assert!(wait(&|s| s.updated != updated).snow > 0.5);
+        let saved = std::fs::read_to_string(folder.join("weather.json")).unwrap();
+        assert!(!saved.contains("secret"));
         std::fs::remove_dir_all(folder).unwrap();
     }
 

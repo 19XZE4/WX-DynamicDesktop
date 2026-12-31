@@ -184,6 +184,8 @@ impl Wallpaper {
             let old = std::mem::replace(&mut self.settings, Settings::load());
             if old.location != self.settings.location {
                 self.live = Live::start(&self.settings);
+            } else if old.source != self.settings.source {
+                self.live.use_source(&self.settings.source);
             }
             // Shown at once, by the frame that a change of settings asks for.
             self.arrange();
