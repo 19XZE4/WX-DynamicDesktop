@@ -6,6 +6,8 @@ mod astro;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod live;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod lockscreen;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod log;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod rules;
@@ -68,6 +70,7 @@ fn main() {
             log::init("measure-log.txt");
             measure::run(&args[1..]);
         }
+        Some("--restore-lock-screen") => lockscreen::restore_and_exit(),
         _ => app::run(),
     }
 }

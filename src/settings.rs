@@ -29,11 +29,17 @@ pub struct Settings {
     pub location: Location,
     pub battery: Battery,
     pub lightning: bool,
+    pub lock_screen: bool,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { location: Location::Automatic, battery: Battery::Slower, lightning: true }
+        Settings {
+            location: Location::Automatic,
+            battery: Battery::Slower,
+            lightning: true,
+            lock_screen: false,
+        }
     }
 }
 
@@ -101,6 +107,7 @@ fn format(settings: &Settings) -> String {
         Battery::Still => "battery = still\n",
     };
     text += if settings.lightning { "lightning = on\n" } else { "lightning = off\n" };
+    text += if settings.lock_screen { "lock_screen = on\n" } else { "lock_screen = off\n" };
     text
 }
 
@@ -117,6 +124,8 @@ fn parse(text: &str) -> Settings {
             ("battery", "still") => settings.battery = Battery::Still,
             ("lightning", "on") => settings.lightning = true,
             ("lightning", "off") => settings.lightning = false,
+            ("lock_screen", "on") => settings.lock_screen = true,
+            ("lock_screen", "off") => settings.lock_screen = false,
             _ => {}
         }
     }
@@ -146,6 +155,7 @@ mod tests {
             },
             battery: Battery::Still,
             lightning: false,
+            lock_screen: true,
         };
         assert_eq!(parse(&format(&settings)), settings);
         assert_eq!(parse(&format(&Settings::default())), Settings::default());

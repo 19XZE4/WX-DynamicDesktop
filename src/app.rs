@@ -15,6 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::desktop::{self, Layer};
 use crate::live::Live;
+use crate::lockscreen::LockScreen;
 use crate::log;
 use crate::quality::{self, Governor};
 use crate::render::{Renderer, Surface};
@@ -64,6 +65,7 @@ struct Screen {
 struct Wallpaper {
     settings: Settings,
     live: Live,
+    lock_screen: LockScreen,
     blend: Blend,
     /// The weather in the last frame.
     shown: Conditions,
@@ -94,6 +96,7 @@ impl Wallpaper {
         let settings = Settings::load();
         Wallpaper {
             live: Live::start(&settings),
+            lock_screen: LockScreen::new(settings.lock_screen),
             settings,
             blend: Blend::default(),
             shown: Conditions::default(),
@@ -129,7 +132,8 @@ impl Wallpaper {
             self.placed_again = 0;
             self.next_check = now;
         }
-        if now >= self.next_check {
+        let checking = now >= self.next_check;
+        if checking {
             self.next_check = now + CHECK;
             // The taskbar can move or start hiding itself without a word.
             for screen in self.attached.iter_mut().flat_map(|a| &mut a.screens) {
@@ -144,6 +148,10 @@ impl Wallpaper {
                     }
                 }
             }
+        }
+        // Asked afresh, because the setting also turns itself off.
+        if checking && self.lock_screen.due(Settings::load().lock_screen) {
+            self.renew_lock_screen(now);
         }
         self.keep_to_budget(now);
         if now >= self.next_usage {
@@ -165,6 +173,24 @@ impl Wallpaper {
                 IDLE
             }
         }
+    }
+
+    /// Draws the main monitor's sky once more, for the lock screen.
+    fn renew_lock_screen(&mut self, now: Instant) {
+        let Some(monitor) = desktop::monitors().into_iter().find(|m| m.left == 0 && m.top == 0) else { return };
+        if self.renderer.is_none() {
+            return;
+        }
+        let scene = self.scene(now.duration_since(self.last_scene).as_secs_f32());
+        self.last_scene = now;
+        // Nothing else to share the sky with, no taskbar, and no flash that stays.
+        let scene = Scene { lightning: false, view: View::default(), ground: 1.0, ..scene };
+        let size = ((monitor.right - monitor.left) as u32, (monitor.bottom - monitor.top) as u32);
+        match self.renderer.as_ref().unwrap().image(size.0, size.1, &scene) {
+            Ok(bgra) => self.lock_screen.show(size, bgra),
+            Err(error) => log::write(&format!("no picture for the lock screen: {error}")),
+        }
+        self.resting = false;
     }
 
     /// Whether the windows are still there, in order and in the right places, and drawn by
@@ -383,6 +409,7 @@ pub fn run() {
         w.detach();
         // Not left to thread exit, where Direct3D can hang waiting for its own threads.
         w.renderer = None;
+        w.lock_screen.finish();
         log::write(&format!("closed after {} frames", w.frames));
     });
 }
