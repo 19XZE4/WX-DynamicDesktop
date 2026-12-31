@@ -8,7 +8,7 @@ that `desktop.rs` placed behind the icons.
 | --- | --- | --- |
 | Skeleton, desktop layer | `app.rs` `desktop.rs` `render.rs` `state.rs` `shot.rs` `main.rs` `log.rs` `shaders/common.hlsl` `shaders/compose.hlsl` `ci/` | Stage 1 |
 | Sky, sun, moon, stars, preview | `astro.rs` `sky/` `preview.rs` `shaders/sky.hlsl` `shaders/sky_light.hlsl` | Stage 2 |
-| Clouds, rain, snow, fog, storms | `weather.rs` `shaders/weather.hlsl` `assets/` | Stage 3 |
+| Clouds, rain, snow, fog, storms | `shaders/weather.hlsl` `weather.rs` `assets/clouds.bin` `tools/cloudbake/` | Stage 3 |
 | Forecast and location | `live/` | Stage 4 |
 | Tray, settings, pause rules | `tray.rs` `city.rs` `theme.rs` `settings.rs` `startup.rs` `pace.rs` `rules.rs` | Stage 5 |
 | Installer, app icon | `installer/` `build.rs` | Stage 6 |
