@@ -61,8 +61,6 @@ pub fn shares(altitude: f32, hour: f32) -> [f32; COUNT] {
 pub struct Look {
     pub stops: [Rgb; 4],
     pub sun_color: Rgb,
-    /// Direct light on clouds.
-    pub cloud_light: Rgb,
     pub day: f32,
     pub sun: [f32; 2],
     pub disc: f32,
@@ -80,7 +78,6 @@ pub struct Look {
 struct Design {
     stops: [u32; 4],
     sun_color: u32,
-    cloud_light: u32,
     day: f32,
     /// For a view with the morning on the left.
     sun: [f32; 2],
@@ -99,42 +96,42 @@ const DESIGNS: [Design; COUNT] = [
     // Night: stars that drift and twinkle, now and then a shooting star.
     Design {
         stops: [0x080918, 0x181A30, 0x23273F, 0x2D3C5E],
-        sun_color: 0x6F8FD8, cloud_light: 0x12141F, day: 0.0,
+        sun_color: 0x6F8FD8, day: 0.0,
         sun: [0.5, 1.6], disc: 0.0, glow: 0.0, low: 1.0,
         stars: 1.0, lens: 0.0, beams: 0.0, mist: 0.0,
     },
     // Dawn: still nearly night, the last stars over a band of aubergine.
     Design {
         stops: [0x0F1736, 0x212A4B, 0x3D3C5F, 0x60507B],
-        sun_color: 0x9A70A8, cloud_light: 0x3A3A5C, day: 0.06,
+        sun_color: 0x9A70A8, day: 0.06,
         sun: [0.24, 1.14], disc: 0.0, glow: 0.0, low: 1.0,
         stars: 0.55, lens: 0.0, beams: 0.0, mist: 0.0,
     },
     // Sunrise: navy to rose. The sun itself stays below the picture, as in Apple's.
     Design {
         stops: [0x1B3060, 0x4B5581, 0x6F5A7C, 0xA8667A],
-        sun_color: 0xE0808A, cloud_light: 0xB58296, day: 0.40,
+        sun_color: 0xE0808A, day: 0.40,
         sun: [0.24, 1.10], disc: 0.0, glow: 0.0, low: 1.0,
         stars: 0.0, lens: 0.0, beams: 0.0, mist: 0.0,
     },
     // Morning: fresh and clear, pale at the bottom, a bright sun on the left.
     Design {
         stops: [0x1A5294, 0x3070B0, 0x5C94CA, 0x98BFE3],
-        sun_color: 0xFFEBCF, cloud_light: 0xFFF3E2, day: 1.0,
+        sun_color: 0xFFEBCF, day: 1.0,
         sun: [0.23, 0.08], disc: 1.0, glow: 1.0, low: 0.15,
         stars: 0.0, lens: 0.85, beams: 0.70, mist: 0.0,
     },
     // Midday: deep blue, the sun at the very top with its rainbow ring.
     Design {
         stops: [0x1F5796, 0x2B68AC, 0x4383C9, 0x5F9CE0],
-        sun_color: 0xFFF8EC, cloud_light: 0xFFFAF2, day: 1.0,
+        sun_color: 0xFFF8EC, day: 1.0,
         sun: [0.50, 0.05], disc: 1.0, glow: 1.0, low: 0.0,
         stars: 0.0, lens: 1.0, beams: 0.55, mist: 0.0,
     },
     // Afternoon: softer and a little warmer, the sun high on the right.
     Design {
         stops: [0x1A5595, 0x2C6BAD, 0x5088C4, 0x82ACD6],
-        sun_color: 0xFFF0D6, cloud_light: 0xFFF6E6, day: 1.0,
+        sun_color: 0xFFF0D6, day: 1.0,
         sun: [0.77, 0.06], disc: 1.0, glow: 1.0, low: 0.0,
         stars: 0.0, lens: 1.0, beams: 0.70, mist: 0.0,
     },
@@ -142,21 +139,21 @@ const DESIGNS: [Design; COUNT] = [
     // faded out where it stood, as it does there.
     Design {
         stops: [0x243E73, 0x506AA0, 0x777D9B, 0xBC987B],
-        sun_color: 0xF6C090, cloud_light: 0xF6D2B0, day: 0.85,
+        sun_color: 0xF6C090, day: 0.85,
         sun: [0.77, 0.06], disc: 0.0, glow: 0.0, low: 0.60,
         stars: 0.0, lens: 0.0, beams: 0.0, mist: 0.0,
     },
     // Sunset: navy, then mauve, then peach, with the light coming from below the picture.
     Design {
         stops: [0x1A3060, 0x4C5585, 0x7E6E82, 0xC08E74],
-        sun_color: 0xF0A070, cloud_light: 0xD0A092, day: 0.45,
+        sun_color: 0xF0A070, day: 0.45,
         sun: [0.77, 1.10], disc: 0.0, glow: 0.0, low: 1.0,
         stars: 0.0, lens: 0.0, beams: 0.0, mist: 0.0,
     },
     // Dusk: the afterglow sinks to a dim band and the first stars come out.
     Design {
         stops: [0x080F26, 0x181F3E, 0x302F4D, 0x54434F],
-        sun_color: 0xC07858, cloud_light: 0x33344E, day: 0.06,
+        sun_color: 0xC07858, day: 0.06,
         sun: [0.77, 1.15], disc: 0.0, glow: 0.0, low: 1.0,
         stars: 0.60, lens: 0.0, beams: 0.0, mist: 0.0,
     },
@@ -178,7 +175,6 @@ pub fn look(shares: &[f32; COUNT], morning_on_left: bool) -> Look {
             *a = blend(*a, hex(b), t);
         }
         out.sun_color = blend(out.sun_color, hex(design.sun_color), t);
-        out.cloud_light = blend(out.cloud_light, hex(design.cloud_light), t);
         add(&mut out.sun[0], if morning_on_left { design.sun[0] } else { 1.0 - design.sun[0] });
         add(&mut out.sun[1], design.sun[1]);
         add(&mut out.day, design.day);
