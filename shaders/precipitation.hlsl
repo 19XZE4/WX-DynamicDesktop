@@ -231,16 +231,17 @@ Flake wx_flake(uint id, bool settles) {
     if (settles || depth < 0.87) {
         f.radius = lerp(0.0017, 0.0036, pow(vary, 1.4));
         f.blur = 0.0;
-        f.speed = lerp(0.13, 0.245, wx_random(id, 0, 27));
-    } else if (depth < 0.97) {                  // closer, so quicker
+        // Small flakes keep to a slow fall; the larger, the wider the spread of speeds.
+        f.speed = lerp(0.10, lerp(0.23, 0.50, pow(vary, 1.4)), pow(wx_random(id, 0, 27), 1.15));
+    } else if (depth < 0.97) {                  // closer, so mostly quicker
         f.radius = lerp(0.0025, 0.0040, vary);
         f.blur = 0.0;
-        f.speed = lerp(0.36, 0.48, wx_random(id, 0, 27));
+        f.speed = lerp(0.14, 0.49, wx_random(id, 0, 27));
     } else {                                    // right in front, out of focus
         f.radius = lerp(0.0050, 0.0080, vary);
         f.blur = 1.0;
         f.light *= 0.6;
-        f.speed = lerp(0.40, 0.55, wx_random(id, 0, 27));
+        f.speed = lerp(0.32, 0.48, wx_random(id, 0, 27));
     }
     return f;
 }
