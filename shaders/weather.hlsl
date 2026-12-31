@@ -207,8 +207,8 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
         // through one would leave a cliff.
         [branch] if (j == 0 && light.puffs > 0.004) {
             for (int k = 0; k < 3; k++) {
-                float scale = k == 0 ? 1.10 : k == 1 ? 1.35 : 1.00;
-                float2 at = wx_at(x, uv.y, light, scale, k == 0 ? 0.38 : k == 1 ? light.puffs_low : lerp(0.390 - 0.030 * day, 0.33, light.closed), 0.86, k == 0 ? 0.69 : k == 1 ? 1.21 : 1.63, 0.37 + 0.25 * k);
+                float scale = k == 0 ? 1.60 : k == 1 ? 1.35 : 1.00;
+                float2 at = wx_at(x, uv.y, light, scale, k == 0 ? 0.39 + 0.07 * day : k == 1 ? light.puffs_low : lerp(0.390 - 0.018 * day, 0.33, light.closed), 0.86, k == 0 ? 0.48 : k == 1 ? 1.21 : 1.63, 0.37 + 0.25 * k);
                 float3 heap = wx_heap(at.x);
                 float patch = cloud_shapes.SampleLevel(linear_wrap_u, float3((x + heap.x * 2.0 * scale * light.large) * 0.19 - drift.x * (k == 0 ? 0.29 : 0.62) + 0.11 + 0.4 * k, 0.2 + 0.3 * k, 3), 3).b;
                 float show = smoothstep(0.0, 0.15, light.puffs) * (k == 0 ? 1.0 - light.far_bank : k == 1 ? 1.0 - light.huge : max(light.huge, 1.0 - light.closed)) * smoothstep(0.0, 0.5, 1.2 * light.puffs - light.gaps * (k == 0 ? 1.35 - 1.15 * day : k == 1 ? 0.62 - 0.52 * day * (1.0 - light.closed) : lerp(0.86 - 0.36 * day, 0.25, light.closed)) + 2.6 * light.gaps * (patch - 0.5));
