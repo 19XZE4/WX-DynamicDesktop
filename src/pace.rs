@@ -186,6 +186,16 @@ pub unsafe fn on_message(control: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
                 }
             }
         }
+        // The plug can change while the PC sleeps, when nobody is told.
+        WM_POWERBROADCAST
+            if matches!(wp.0 as u32, PBT_APMPOWERSTATUSCHANGE | PBT_APMRESUMEAUTOMATIC) =>
+        {
+            let mut power = SYSTEM_POWER_STATUS::default();
+            // 0 is unplugged, 1 plugged in, 255 unknown.
+            if GetSystemPowerStatus(&mut power).is_ok() && power.ACLineStatus <= 1 {
+                note(&ON_BATTERY, power.ACLineStatus == 0, "on battery");
+            }
+        }
         _ => {}
     }
 }
@@ -330,4 +340,34 @@ fn monitor_info() -> MONITORINFO {
 
 fn area(r: RECT) -> Area {
     Area { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What Windows sends when the power source changes.
+    fn plug(source: u32) {
+        #[repr(C)]
+        struct Message(windows::core::GUID, u32, u32);
+        let message = Message(GUID_ACDC_POWER_SOURCE, 4, source);
+        let lp = LPARAM(&message as *const Message as isize);
+        let wp = WPARAM(PBT_POWERSETTINGCHANGE as usize);
+        unsafe { on_message(HWND::default(), WM_POWERBROADCAST, wp, lp) };
+    }
+
+    #[test]
+    fn unplugging_freezes_and_plugging_in_resumes_at_once() {
+        let settings = Settings::default();
+        let pace = || Pace::choose(conditions(), false, settings.battery);
+        changed();
+        assert_eq!(pace(), Pace::Full);
+        plug(1);
+        assert!(changed(), "every monitor is asked again in the next turn of the loop");
+        assert_eq!(pace(), Pace::Still);
+        assert!(!changed());
+        plug(0);
+        assert!(changed());
+        assert_eq!(pace(), Pace::Full);
+    }
 }
