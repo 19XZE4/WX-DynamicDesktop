@@ -31,7 +31,12 @@ function Shot([string]$name) {
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
     $bmp.Save("$Out\everyday-$name.png")
-    $g.Dispose(); $bmp.Dispose()
+    # The middle of the screen, in the job log for ci/shots.sh.
+    $part = $bmp.Clone((New-Object System.Drawing.Rectangle 200, 180, 780, 520), $bmp.PixelFormat)
+    $ms = New-Object System.IO.MemoryStream
+    $part.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+    Write-Host "SHOT everyday-$name $([Convert]::ToBase64String($ms.ToArray()))"
+    $g.Dispose(); $bmp.Dispose(); $part.Dispose()
 }
 # The last line starting with $prefix, once it equals $text.
 function LogSays([string]$prefix, [string]$text) {
@@ -85,12 +90,12 @@ Start-App
 
 # Covered and uncovered.
 Check (LogSays 'covered:' 'covered: 0 of 1, full screen: false') 'an empty desktop counts as visible'
-$visible = Cpu 'visible'
+Check (LogSays 'pace at' 'pace at 0,0: Full') 'and gets every frame'
 $note = Start-Process powershell -PassThru -ArgumentList '-NoProfile', '-Command', "Add-Type -AssemblyName System.Windows.Forms; `$f = New-Object Windows.Forms.Form; `$f.Text = 'cover'; `$f.WindowState = 'Maximized'; [void]`$f.ShowDialog()"
 Check (LogSays 'covered:' 'covered: 1 of 1, full screen: false') 'a maximized window counts as covering'
-$hidden = Cpu 'covered'
-Check ($hidden -lt 2) 'almost no work while covered'
-$cover = [Desk]::FindWindowW($null, 'cover')
+Check (LogSays 'pace at' 'pace at 0,0: Still') 'and holds the sky still'
+Check ((Cpu 'covered') -lt 2) 'almost no work while covered'
+$cover = [Desk]::FindWindowW([NullString]::Value, 'cover')
 [void][Desk]::ShowWindow($cover, 6)
 Check (LogSays 'covered:' 'covered: 0 of 1, full screen: false') 'minimizing uncovers it'
 Stop-Process $note
@@ -98,6 +103,7 @@ Stop-Process $note
 # A borderless full-screen window, as many games use.
 $game = Start-Process powershell -PassThru -ArgumentList '-NoProfile', '-Command', "Add-Type -AssemblyName System.Windows.Forms; `$f = New-Object Windows.Forms.Form; `$f.Text = 'game'; `$f.FormBorderStyle = 'None'; `$f.WindowState = 'Maximized'; `$f.TopMost = `$true; `$f.Add_Shown({ `$f.Activate() }); [void]`$f.ShowDialog()"
 Check (LogSays 'covered:' 'covered: 1 of 1, full screen: true') 'a borderless full-screen app is noticed'
+Check (LogSays 'pace at' 'pace at 0,0: Stopped') 'and stops the drawing'
 Stop-Process $game
 Check (LogSays 'covered:' 'covered: 0 of 1, full screen: false') 'closing it is noticed'
 
@@ -112,10 +118,9 @@ Check (LogSays 'locked:' 'locked: no') 'unlocking is noticed'
 Menu '{DOWN} {RIGHT}' 'menu-light'
 [System.Windows.Forms.SendKeys]::SendWait('{ESC}{ESC}')
 Menu 'p' ''
-Check ((Cpu 'paused') -lt 2) 'pausing from the menu stops the movement'
+Check (LogSays 'pace at' 'pace at 0,0: Still') 'pausing from the menu holds the sky still'
 Menu 'p' ''
-$again = Cpu 'unpaused'
-Check ($again -gt $visible / 2) 'and unpausing starts it at once'
+Check (LogSays 'pace at' 'pace at 0,0: Full') 'and unpausing starts it again'
 
 Menu 's' ''
 Start-Sleep 1
@@ -125,8 +130,8 @@ Menu 's' ''
 Start-Sleep 1
 Check (-not (Get-ItemProperty $run).'WX-DynamicDesktop') 'and unregistered'
 
-Menu 'o {DOWN} {DOWN}' ''
-[System.Windows.Forms.SendKeys]::SendWait('{ESC}{ESC}{ESC}')
+Menu 'o {RIGHT} {DOWN} {DOWN} {ENTER}' ''
+Check (Setting 'battery = still') 'the battery choice is saved'
 
 # Picking a city.
 Menu '{DOWN} {RIGHT} {DOWN} {ENTER}' ''
@@ -138,12 +143,13 @@ Shot 'city-light'
 Start-Sleep 1
 if (Test-Path "$folder\settings.txt") { Get-Content "$folder\settings.txt" | Write-Host }
 $saved = (Test-Path "$folder\settings.txt") -and (Select-String -Path "$folder\settings.txt" -Pattern '^location = -?[\d.]+, -?[\d.]+, Leeds' -Quiet)
+Check ([Desk]::FindWindowW('WXDynamicDesktopCity', 'Choose city') -eq 0) 'the city window closed'
 Check $saved 'the picked city is saved'
-Check ([Desk]::FindWindowW('WXDynamicDesktopCity', $null) -eq 0) 'the city window closed'
 
 # Quit, and start again in the dark theme.
 Menu 'q' ''
 Check ($app.WaitForExit(5000)) 'Quit closes it'
+Get-Content $log | Write-Host
 Set-ItemProperty $theme AppsUseLightTheme 0
 Start-App
 Menu '{DOWN} {RIGHT}' 'menu-dark'
@@ -151,11 +157,12 @@ Menu '{DOWN} {RIGHT}' 'menu-dark'
 Start-Sleep 1
 [System.Windows.Forms.SendKeys]::SendWait('San')
 Start-Sleep 4
+Check ([Desk]::FindWindowW('WXDynamicDesktopCity', 'Choose city') -ne 0) 'the city window opens again'
 Shot 'city-dark'
 # Quitting must work with the city window open.
 [void][Desk]::PostMessageW((Control), 0x10, 0, 0)
 Check ($app.WaitForExit(5000)) 'closes with the city window open'
-Check (Setting 'battery = slower') 'settings survive a restart'
+Check (Setting 'battery = still') 'settings survive a restart'
 Set-ItemProperty $theme AppsUseLightTheme 1
 
 Get-Content $log | Write-Host

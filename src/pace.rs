@@ -5,6 +5,7 @@
 //! anything else on this thread.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
@@ -36,6 +37,8 @@ thread_local! {
     static LOOK_NOW: Cell<bool> = const { Cell::new(true) };
     static NEXT_LOOK: Cell<Option<Instant>> = const { Cell::new(None) };
     static ASK_AGAIN: Cell<bool> = const { Cell::new(false) };
+    // Each monitor's current pace by its corner, only to log when it changes.
+    static PACES: RefCell<BTreeMap<(i32, i32), Pace>> = const { RefCell::new(BTreeMap::new()) };
     // Only touched in changed() and interval(), which the window procedure never calls
     // while they run.
     static SEEN: RefCell<Seen> = const {
@@ -57,7 +60,14 @@ pub fn interval(monitor: RECT, scene: &Scene, settings: &Settings) -> Option<Dur
     let covered = SEEN.with_borrow(|seen| {
         seen.monitors.iter().any(|&(place, covered)| place == area(monitor) && covered)
     });
-    Pace::choose(conditions(), covered, settings.battery).interval(rules::wanted(scene))
+    let pace = Pace::choose(conditions(), covered, settings.battery);
+    PACES.with_borrow_mut(|paces| {
+        let at = (monitor.left, monitor.top);
+        if paces.insert(at, pace) != Some(pace) {
+            crate::log::write(&format!("pace at {},{}: {pace:?}", at.0, at.1));
+        }
+    });
+    pace.interval(rules::wanted(scene))
 }
 
 /// True when something happened that may change the answers of [`interval`], so every
@@ -203,22 +213,26 @@ unsafe extern "system" fn windows_changed(
 /// A game in exclusive full screen, or any app in front that fills its whole monitor.
 fn full_screen_app() -> bool {
     unsafe {
-        match SHQueryUserNotificationState() {
-            Ok(QUNS_RUNNING_D3D_FULL_SCREEN) => true,
-            // Overlays can leave Windows saying "busy" for good, so check it is true.
-            Ok(QUNS_BUSY) => {
-                let front = GetForegroundWindow();
-                !front.is_invalid()
-                    && hides_what_is_behind(front)
-                    && frame(front).is_some_and(|f| {
-                        let monitor = MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST);
-                        let mut info = monitor_info();
-                        GetMonitorInfoW(monitor, &mut info).as_bool()
-                            && rules::covered(area(info.rcMonitor), &[f])
-                    })
-            }
-            _ => false,
+        let state = SHQueryUserNotificationState();
+        if state == Ok(QUNS_RUNNING_D3D_FULL_SCREEN) {
+            return true;
         }
+        // Not enough by itself: overlays can leave Windows saying "busy" for good.
+        let busy = state == Ok(QUNS_BUSY);
+        let front = GetForegroundWindow();
+        if front.is_invalid() || !hides_what_is_behind(front) {
+            return false;
+        }
+        // Windows doesn't call every borderless game busy. A title bar means it is only
+        // maximized, on a desktop whose taskbar hides itself.
+        let style = WINDOW_STYLE(GetWindowLongPtrW(front, GWL_STYLE) as u32);
+        if !busy && style.contains(WS_CAPTION) {
+            return false;
+        }
+        let mut info = monitor_info();
+        let monitor = MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(monitor, &mut info).as_bool()
+            && frame(front).is_some_and(|f| rules::covered(area(info.rcMonitor), &[f]))
     }
 }
 
