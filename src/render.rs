@@ -398,6 +398,11 @@ impl Renderer {
         }
     }
 
+    /// False once graphics cards or their drivers have come or gone since this was made.
+    pub fn is_current(&self) -> bool {
+        unsafe { self.factory.IsCurrent().as_bool() }
+    }
+
     /// Hands working memory back while nothing is being drawn. The next frame takes it again.
     pub fn rest(&self) {
         unsafe {
