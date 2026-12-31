@@ -1,0 +1,205 @@
+//! Decides how often each monitor's sky is redrawn. Only the decision: what is going on
+//! in Windows comes from pace.rs.
+
+use std::time::Duration;
+
+use crate::settings::Battery;
+use crate::state::Scene;
+
+/// How often a still sky is refreshed, so that it keeps following the time of day.
+const STILL: Duration = Duration::from_secs(60);
+
+/// How often this sky needs drawing to look right when nothing holds it back. If a part of
+/// the sky gains movement of its own, this is the place to ask for more frames.
+pub fn wanted(scene: &Scene) -> Duration {
+    let w = &scene.weather;
+    let any = |amounts: &[f32]| amounts.iter().any(|&a| a > 0.01);
+    if any(&[w.rain, w.snow, w.thunder]) {
+        Duration::from_millis(33)
+    } else if any(&[w.cloud_low, w.cloud_mid, w.cloud_high, w.fog])
+        || scene.celestial.sun_altitude < 5.0
+    {
+        // Drifting clouds, or stars twinkling from dusk on.
+        Duration::from_millis(66)
+    } else {
+        // A clear day: only the light changes.
+        Duration::from_secs(1)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pace {
+    /// Nobody is looking: draw nothing.
+    Stopped,
+    /// No movement, but the light still follows the day. Also used behind windows, so that
+    /// the sky is never hours old at the moment it comes back into view.
+    Still,
+    Slow,
+    Full,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Conditions {
+    /// Locked, display off, or another person's session is on screen.
+    pub away: bool,
+    /// A game or other full-screen app is in front, on any monitor.
+    pub full_screen: bool,
+    /// Paused from the tray menu.
+    pub paused: bool,
+    pub on_battery: bool,
+}
+
+impl Pace {
+    pub fn choose(now: Conditions, covered: bool, battery: Battery) -> Pace {
+        if now.away || now.full_screen {
+            Pace::Stopped
+        } else if covered || now.paused {
+            Pace::Still
+        } else if now.on_battery {
+            match battery {
+                Battery::Full => Pace::Full,
+                Battery::Slower => Pace::Slow,
+                Battery::Still => Pace::Still,
+            }
+        } else {
+            Pace::Full
+        }
+    }
+
+    /// Time between frames, given what the current sky asks for. None means do not draw.
+    pub fn interval(self, wanted: Duration) -> Option<Duration> {
+        match self {
+            Pace::Stopped => None,
+            Pace::Still => Some(wanted.max(STILL)),
+            // Half speed, but not below 10 frames a second, where drifting turns to stepping.
+            Pace::Slow => Some(wanted.max((wanted * 2).min(Duration::from_millis(100)))),
+            Pace::Full => Some(wanted),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Area {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl Area {
+    fn size(self) -> i64 {
+        (self.right - self.left) as i64 * (self.bottom - self.top) as i64
+    }
+
+    /// Adds what is left of `self` once `cover` is laid over it: up to four pieces.
+    fn cut(self, cover: Area, out: &mut Vec<Area>) {
+        let hole = Area {
+            left: self.left.max(cover.left),
+            top: self.top.max(cover.top),
+            right: self.right.min(cover.right),
+            bottom: self.bottom.min(cover.bottom),
+        };
+        if hole.left >= hole.right || hole.top >= hole.bottom {
+            out.push(self);
+            return;
+        }
+        let pieces = [
+            Area { bottom: hole.top, ..self },
+            Area { top: hole.bottom, ..self },
+            Area { top: hole.top, bottom: hole.bottom, right: hole.left, ..self },
+            Area { top: hole.top, bottom: hole.bottom, left: hole.right, ..self },
+        ];
+        out.extend(pieces.into_iter().filter(|p| p.left < p.right && p.top < p.bottom));
+    }
+}
+
+/// Whether the windows together hide the area. Windows snapped side by side can leave
+/// slivers between them, so up to 1% may show.
+pub fn covered(area: Area, windows: &[Area]) -> bool {
+    let limit = area.size() / 100;
+    let mut left = vec![area];
+    for &window in windows {
+        let mut next = Vec::with_capacity(left.len() + 3);
+        for piece in left {
+            piece.cut(window, &mut next);
+        }
+        left = next;
+        if left.iter().map(|p| p.size()).sum::<i64>() <= limit {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCREEN: Area = Area { left: 0, top: 0, right: 1920, bottom: 1040 };
+
+    fn area(left: i32, top: i32, right: i32, bottom: i32) -> Area {
+        Area { left, top, right, bottom }
+    }
+
+    #[test]
+    fn covered_by_one_window_or_several() {
+        assert!(!covered(SCREEN, &[]));
+        // Maximized windows reach a little past the edges.
+        assert!(covered(SCREEN, &[area(-8, -8, 1928, 1048)]));
+        assert!(covered(SCREEN, &[area(0, 0, 960, 1040), area(962, 0, 1920, 1040)]));
+        assert!(!covered(SCREEN, &[area(0, 0, 960, 1040), area(1000, 0, 1920, 1040)]));
+        // Overlaps must not be counted twice.
+        assert!(!covered(SCREEN, &[area(0, 0, 1200, 1040), area(100, 0, 1300, 1040)]));
+        // A window on the next monitor.
+        assert!(!covered(SCREEN, &[area(1920, 0, 3840, 1080)]));
+        // A window in the middle leaves a frame around it.
+        assert!(!covered(SCREEN, &[area(200, 200, 1700, 900)]));
+    }
+
+    #[test]
+    fn unseen_beats_paused_beats_battery() {
+        let battery = Conditions { on_battery: true, ..Default::default() };
+        let paused = Conditions { paused: true, ..battery };
+        assert_eq!(Pace::choose(Conditions::default(), false, Battery::Still), Pace::Full);
+        assert_eq!(Pace::choose(battery, false, Battery::Slower), Pace::Slow);
+        assert_eq!(Pace::choose(battery, false, Battery::Full), Pace::Full);
+        assert_eq!(Pace::choose(paused, false, Battery::Full), Pace::Still);
+        assert_eq!(Pace::choose(battery, true, Battery::Full), Pace::Still);
+        for unseen in [
+            Conditions { away: true, ..battery },
+            Conditions { full_screen: true, ..battery },
+        ] {
+            assert_eq!(Pace::choose(unseen, false, Battery::Full), Pace::Stopped);
+        }
+    }
+
+    #[test]
+    fn busier_skies_get_more_frames() {
+        let mut scene = Scene {
+            time: 0.0,
+            celestial: crate::astro::celestial(0.0, crate::state::Place {
+                latitude: 0.0,
+                longitude: 0.0,
+            }),
+            weather: Default::default(),
+            drift: [0.0; 2],
+        };
+        scene.celestial.sun_altitude = 40.0;
+        let clear = wanted(&scene);
+        scene.weather.cloud_high = 0.4;
+        let cloudy = wanted(&scene);
+        scene.weather.snow = 0.2;
+        assert!(clear > cloudy && cloudy > wanted(&scene));
+    }
+
+    #[test]
+    fn intervals() {
+        let ms = Duration::from_millis;
+        assert_eq!(Pace::Stopped.interval(ms(33)), None);
+        assert_eq!(Pace::Slow.interval(ms(33)), Some(ms(66)));
+        assert_eq!(Pace::Slow.interval(ms(66)), Some(ms(100)));
+        // A calm sky is already slower than that.
+        assert_eq!(Pace::Slow.interval(ms(3000)), Some(ms(3000)));
+        assert_eq!(Pace::Still.interval(ms(33)), Some(STILL));
+    }
+}

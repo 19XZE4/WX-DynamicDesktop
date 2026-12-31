@@ -3,7 +3,7 @@
 //! from the drawing loop and must return at once. Placeholder: fair weather, fixed place.
 
 use crate::settings::Settings;
-use crate::state::{Conditions, Place};
+use crate::state::Conditions;
 
 pub struct Live;
 
@@ -14,8 +14,8 @@ impl Live {
     }
 
     /// Best known location. Before there is one, a sensible guess.
-    pub fn place(&self) -> Place {
-        Place { latitude: 40.0, longitude: -75.0 }
+    pub fn place(&self) -> crate::state::Place {
+        crate::state::Place { latitude: 40.0, longitude: -75.0 }
     }
 
     /// The forecast for this moment, already interpolated between hours.
@@ -28,4 +28,16 @@ impl Live {
             ..Default::default()
         }
     }
+}
+
+/// Stand-in until the weather part lands.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    pub name: String,
+    pub latitude: f64,
+    pub longitude: f64,
+}
+
+pub fn search(query: &str) -> Result<Vec<Place>, String> {
+    Ok(vec![Place { name: format!("{query}, Test Country"), latitude: 51.0, longitude: 4.0 }])
 }
