@@ -13,7 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::live::{self, City, Problem};
 use crate::settings::{self, Battery, Location, Monitors, Settings};
-use crate::{city, pace, startup};
+use crate::{city, lockscreen, pace, startup};
 
 pub const MESSAGE: u32 = WM_APP + 1;
 
@@ -155,6 +155,11 @@ pub fn menu(window: HWND) -> Command {
         Item::MonitorsSpan => settings::update(|s| s.monitors = Monitors::Span),
         Item::MonitorsEach => settings::update(|s| s.monitors = Monitors::Each),
         Item::Lightning => settings::update(|s| s.lightning = !s.lightning),
+        Item::LockScreen => {
+            if settings.lock_screen || lockscreen::agreed(window) {
+                settings::update(|s| s.lock_screen = !settings.lock_screen);
+            }
+        }
     }
     if Settings::load() == settings {
         return Command::None;
@@ -192,13 +197,14 @@ enum Item {
     MonitorsEach,
     Lightning,
     Pause,
+    LockScreen,
     StartWithWindows,
     Preview,
     OpenLog,
     Quit,
 }
 
-const ITEMS: [Item; 15] = {
+const ITEMS: [Item; 16] = {
     use Item::*;
     [
         Automatic,
@@ -212,6 +218,7 @@ const ITEMS: [Item; 15] = {
         MonitorsEach,
         Lightning,
         Pause,
+        LockScreen,
         StartWithWindows,
         Preview,
         OpenLog,
@@ -282,6 +289,12 @@ unsafe fn fill(menu: HMENU, state: &State) -> Result<()> {
 
     add(menu, Item::Lightning, "L&ightning flashes", Mark::check(settings.lightning))?;
     add(menu, Item::Pause, "&Pause animation", Mark::check(state.paused))?;
+    let lock_screen = if lockscreen::refused() {
+        "Show on loc&k screen (Windows refused)"
+    } else {
+        "Show on loc&k screen"
+    };
+    add(menu, Item::LockScreen, lock_screen, Mark::check(settings.lock_screen))?;
     separator(menu)?;
     let start = Mark::check(state.start_with_windows);
     add(menu, Item::StartWithWindows, "&Start with Windows", start)?;
@@ -382,5 +395,55 @@ fn draw_icon(size: i32) -> Result<HICON> {
         let _ = DeleteObject(color.into());
         let _ = DeleteObject(mask.into());
         icon
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every item's text, menu by menu.
+    unsafe fn texts(menu: HMENU, out: &mut Vec<Vec<String>>) {
+        let mut here = Vec::new();
+        for i in 0..GetMenuItemCount(Some(menu)) {
+            let mut text = [0u16; 128];
+            let len = GetMenuStringW(menu, i as u32, Some(&mut text), MF_BYPOSITION);
+            if len > 0 {
+                here.push(String::from_utf16_lossy(&text[..len as usize]));
+            }
+            let sub = GetSubMenu(menu, i);
+            if !sub.is_invalid() {
+                texts(sub, out);
+            }
+        }
+        out.push(here);
+    }
+
+    #[test]
+    fn no_two_items_in_a_menu_share_a_key() {
+        for location_off in [false, true] {
+            let state = State {
+                location_off,
+                settings: Settings::default(),
+                paused: false,
+                start_with_windows: false,
+            };
+            let mut menus = Vec::new();
+            unsafe {
+                let menu = CreatePopupMenu().unwrap();
+                fill(menu, &state).unwrap();
+                texts(menu, &mut menus);
+                let _ = DestroyMenu(menu);
+            }
+            assert!(menus.iter().any(|m| m[0] == "F&reeze animation"));
+            for menu in menus {
+                let mut keys: Vec<_> =
+                    menu.iter().map(|t| t.split_once('&').unwrap().1[..1].to_lowercase()).collect();
+                keys.sort();
+                let all = keys.len();
+                keys.dedup();
+                assert_eq!(keys.len(), all, "{menu:?}");
+            }
+        }
     }
 }
