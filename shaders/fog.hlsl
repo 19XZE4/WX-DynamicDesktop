@@ -36,6 +36,8 @@ float4 wx_fog(float4 sum, float2 uv) {
     parts /= total;
     float down = uv.y / tall;
     float2 at = float2(sky_row(uv), uv.y);
+    // Each condition starts elsewhere, so that they do not share the same shapes.
+    at.x += dot(parts, float4(0.0, 1.1, 2.3, 3.4));
 
     // The even colour of the air. It stays bright until the sun is well down.
     float bright = pow(saturate(day), 0.6);
@@ -59,9 +61,10 @@ float4 wx_fog(float4 sum, float2 uv) {
     // Brighter tufts stand out more than darker gaps.
     far *= far > 0.0 ? 1.35 : 0.85;
     near *= near > 0.0 ? 1.35 : 0.85;
-    float hang = 0.56 + 0.40 * near;
-    float high = 1.0 - smoothstep(0.30, 0.62, down);
-    float low = smoothstep(0.02, 0.34, down) * (1.0 - smoothstep(hang - 0.12, hang + 0.10, down));
+    // No edge below: the near bank thins out over a third of the screen, unevenly.
+    float hang = 0.62 + 0.22 * far;
+    float high = 1.0 - smoothstep(0.25, 0.65, down);
+    float low = smoothstep(0.02, 0.34, down) * (1.0 - smoothstep(hang - 0.28, hang + 0.16, down));
     float bank = far * high * 0.8 + near * low;
     color *= 1.0 + bank * dot(parts, float4(0.50, 0.28, 0.40, 0.34)) * lerp(1.25, 1.0, bright);
 
@@ -73,8 +76,8 @@ float4 wx_fog(float4 sum, float2 uv) {
         // The lens gives the glare a few blunt points.
         float points = 1.0 + 0.09 * cos(7.0 * atan2(to_sun.y, to_sun.x + 1e-5) + 0.6);
         color = lerp(color, float3(0.86, 0.75, 0.66), shows * 0.45 * exp(-d * 18.0));
-        color = lerp(color, float3(0.95, 0.80, 0.65), shows * 0.70 * exp(-d * 110.0));
-        color = lerp(color, float3(1.00, 0.93, 0.84), shows * saturate(1.6 * exp(-d * 420.0 * points)));
+        color = lerp(color, float3(0.95, 0.80, 0.65), shows * 0.70 * exp(-d * 80.0));
+        color = lerp(color, float3(1.00, 0.93, 0.84), shows * saturate(1.6 * exp(-d * 340.0 * points)));
     }
 
     float a = smoothstep(0.0, 0.75, total);
