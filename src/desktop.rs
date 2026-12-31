@@ -87,15 +87,19 @@ impl Layer {
         }
     }
 
+    pub fn is_there(&self) -> bool {
+        unsafe { IsWindow(Some(self.parent())).as_bool() }
+    }
+
     /// Creates a hidden window covering `monitor` (screen coordinates) in this layer.
     pub fn create_window(&self, monitor: RECT) -> windows::core::Result<HWND> {
         unsafe {
             let parent = self.parent();
-            let mut corner = [POINT { x: monitor.left, y: monitor.top }];
-            MapWindowPoints(None, Some(parent), &mut corner);
+            let place = self.inside(monitor);
             // Otherwise making and removing a window waits for Explorer to hear of it, for
             // as long as it hangs.
-            let quiet = WS_EX_NOACTIVATE | WS_EX_NOPARENTNOTIFY;
+            // And never mirrored, as the desktop is in Arabic and Hebrew.
+            let quiet = WS_EX_NOACTIVATE | WS_EX_NOPARENTNOTIFY | WS_EX_NOINHERITLAYOUT;
             let ex = match self {
                 Layer::Classic { .. } => quiet,
                 Layer::Raised { .. } => quiet | WS_EX_LAYERED,
@@ -105,10 +109,10 @@ impl Layer {
                 LAYER_CLASS,
                 None,
                 WS_CHILD | WS_CLIPSIBLINGS,
-                corner[0].x,
-                corner[0].y,
-                monitor.right - monitor.left,
-                monitor.bottom - monitor.top,
+                place.left,
+                place.top,
+                place.right - place.left,
+                place.bottom - place.top,
                 Some(parent),
                 None,
                 Some(GetModuleHandleW(None)?.into()),
@@ -119,6 +123,34 @@ impl Layer {
             }
             self.place(hwnd);
             Ok(hwnd)
+        }
+    }
+
+    /// Screen coordinates as Explorer's window counts them. Both corners at once, because a
+    /// mirrored window counts from the right.
+    fn inside(&self, monitor: RECT) -> RECT {
+        let mut corners = [
+            POINT { x: monitor.left, y: monitor.top },
+            POINT { x: monitor.right, y: monitor.bottom },
+        ];
+        unsafe { MapWindowPoints(None, Some(self.parent()), &mut corners) };
+        let [a, b] = corners;
+        RECT { left: a.x.min(b.x), top: a.y.min(b.y), right: a.x.max(b.x), bottom: a.y.max(b.y) }
+    }
+
+    /// Puts a window back over its monitor after Explorer moved its own, and ours with it.
+    pub fn move_back(&self, hwnd: HWND, monitor: RECT) {
+        let place = self.inside(monitor);
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                place.left,
+                place.top,
+                place.right - place.left,
+                place.bottom - place.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
         }
     }
 
@@ -220,7 +252,11 @@ pub fn place_of(hwnd: HWND) -> Option<RECT> {
 
 pub fn monitors() -> Vec<RECT> {
     unsafe extern "system" fn add(_: HMONITOR, _: HDC, rect: *mut RECT, out: LPARAM) -> BOOL {
-        (*(out.0 as *mut Vec<RECT>)).push(*rect);
+        let (list, rect) = (&mut *(out.0 as *mut Vec<RECT>), *rect);
+        // Some remote control programs add a monitor that is empty or a copy of another.
+        if rect.right > rect.left && rect.bottom > rect.top && !list.contains(&rect) {
+            list.push(rect);
+        }
         true.into()
     }
     let mut list: Vec<RECT> = Vec::new();

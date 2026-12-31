@@ -152,10 +152,15 @@ impl Programs {
 
 impl Renderer {
     pub fn new() -> Result<Renderer> {
+        Renderer::on(false)
+    }
+
+    /// With `software`, leaves the graphics card alone.
+    pub fn on(software: bool) -> Result<Renderer> {
         // WARP is Windows' software renderer, for PCs without a usable graphics driver or
         // with one too old for the compressed cloud textures.
-        let (device, context) = create_device(D3D_DRIVER_TYPE_HARDWARE)
-            .or_else(|_| create_device(D3D_DRIVER_TYPE_WARP))?;
+        let card = if software { Err(E_FAIL.into()) } else { create_device(D3D_DRIVER_TYPE_HARDWARE) };
+        let (device, context) = card.or_else(|_| create_device(D3D_DRIVER_TYPE_WARP))?;
         unsafe {
             let dxgi: IDXGIDevice1 = device.cast()?;
             dxgi.SetMaximumFrameLatency(1)?;
