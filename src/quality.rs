@@ -10,7 +10,8 @@ use std::time::Duration;
 pub struct Quality {
     /// The picture's size, as a share of the monitor's. Windows enlarges it to fit.
     pub picture: f32,
-    /// The clouds are this many times smaller than the picture, each way.
+    /// The clouds are this many times smaller than the picture, each way, up to a screen of
+    /// `CLOUD_SCREEN` lines.
     pub clouds: u32,
 }
 
@@ -24,6 +25,10 @@ pub const STEPS: [Quality; 5] = [
     Quality { picture: 0.5, clouds: 2 },
 ];
 
+/// On taller screens than this the clouds stay as fine as they are here: the pictures they
+/// are made from have no more to show.
+const CLOUD_SCREEN: f32 = 1440.0;
+
 impl Quality {
     pub fn picture_size(&self, monitor: (u32, u32)) -> (u32, u32) {
         let scaled = |pixels: u32| ((pixels as f32 * self.picture).round() as u32).max(1);
@@ -31,7 +36,10 @@ impl Quality {
     }
 
     pub fn cloud_size(&self, picture: (u32, u32)) -> (u32, u32) {
-        (picture.0.div_ceil(self.clouds).max(1), picture.1.div_ceil(self.clouds).max(1))
+        let monitor = picture.0.min(picture.1) as f32 / self.picture;
+        let smaller = self.clouds as f32 * (monitor / CLOUD_SCREEN).max(1.0);
+        let scaled = |pixels: u32| ((pixels as f32 / smaller).ceil() as u32).max(1);
+        (scaled(picture.0), scaled(picture.1))
     }
 
     /// Pixels drawn per monitor pixel, for the picture and for the clouds.
@@ -137,6 +145,20 @@ mod tests {
                 governor.judge(Duration::from_secs_f32(ms * 150.0 / 1000.0), 150, TEN)
             })
             .collect()
+    }
+
+    #[test]
+    fn clouds_get_no_finer_past_1440_lines() {
+        let full = STEPS[0];
+        assert_eq!(full.cloud_size((1920, 1080)), (960, 540));
+        assert_eq!(full.cloud_size((3440, 1440)), (1720, 720));
+        assert_eq!(full.cloud_size((3840, 2160)), (1280, 720));
+        assert_eq!(full.cloud_size((2160, 3840)), (720, 1280));
+        // The softer steps shrink them as much as on any other screen.
+        for step in STEPS {
+            let size = |monitor| step.cloud_size(step.picture_size(monitor));
+            assert_eq!(size((3840, 2160)), size((2560, 1440)));
+        }
     }
 
     #[test]
