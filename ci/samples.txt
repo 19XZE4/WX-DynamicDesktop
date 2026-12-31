@@ -24,3 +24,13 @@ streaks sun=35 cloud_mid=0.7 cloud_high=0.4
 rain_night sun=-30 cloud_low=1 cloud_mid=1 rain=0.6
 snow_night sun=-30 cloud_low=1 snow=0.8
 strike sun=20 cloud_low=1 rain=0.8 thunder=1 time=3.45
+# Every scene on its own, in the order of the day.
+scene_night scene=0
+scene_dawn scene=1
+scene_sunrise scene=2
+scene_morning scene=3
+scene_midday scene=4
+scene_afternoon scene=5
+scene_golden scene=6
+scene_sunset scene=7
+scene_dusk scene=8
