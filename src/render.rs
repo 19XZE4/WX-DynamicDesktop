@@ -363,7 +363,7 @@ impl Renderer {
             let step = (scene.drift[0] - drift[0]).hypot(scene.drift[1] - drift[1]);
             at.elapsed() < CLOUDS_EVERY && step * (canvas.size.0 as f32) < CLOUDS_STEP
         });
-        if !fresh || weather::flashing(&scene.weather) {
+        if !fresh || crate::precipitation::flashing(&scene.weather) {
             unsafe {
                 // The finished clouds cannot be read while they are being drawn.
                 self.context.PSSetShaderResources(0, Some(&[None, Some(shapes)]));
@@ -427,7 +427,7 @@ impl Renderer {
 
     fn paint_all(&self, canvas: &Canvas, scene: &Scene) -> Result<()> {
         let light = crate::sky::paint(&scene.celestial, &scene.weather, scene.time);
-        let particles = weather::particles(&scene.weather, canvas.size);
+        let particles = crate::precipitation::particles(&scene.weather, canvas.size);
         let buffers = [Some(self.uniforms.clone()), Some(self.light.clone())];
         let c = &self.context;
         unsafe {
