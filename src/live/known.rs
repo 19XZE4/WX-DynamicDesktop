@@ -186,7 +186,7 @@ impl Known {
     }
 }
 
-fn nearby(a: Place, b: Place) -> bool {
+pub fn nearby(a: Place, b: Place) -> bool {
     // Degrees of longitude shrink towards the poles.
     let east = (a.longitude - b.longitude) * a.latitude.to_radians().cos();
     (a.latitude - b.latitude).hypot(east) < NEARBY
