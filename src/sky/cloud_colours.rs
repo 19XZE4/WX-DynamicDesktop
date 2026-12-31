@@ -13,12 +13,12 @@ type Pair = [u32; 2];
 /// Separate clouds, and a bank of cloud with blue sky under it, for every scene in the order
 /// of the day.
 const OPEN: [[Pair; 2]; COUNT] = [
-    [[0x3A3A62, 0x20203C], [0x40415F, 0x26263F]], // night
+    [[0x383658, 0x1C1B34], [0x363652, 0x191931]], // night
     [[0x7C729F, 0x3E3B60], [0x766C9D, 0x46426A]], // dawn
     [[0xDCA8B8, 0x7E6A8C], [0xCFA0B0, 0x7F6E90]], // sunrise
-    [[0xDCE3F2, 0x8894B2], [0xC0C7DA, 0x8790AC]], // morning
-    [[0xDCE3F2, 0x8894B2], [0xC0C7DA, 0x8790AC]], // midday
-    [[0xDCE3F2, 0x8894B2], [0xC0C7DA, 0x8790AC]], // afternoon
+    [[0xCED4E4, 0x7E88A4], [0xBEBCCC, 0x908FA6]], // morning
+    [[0xCED4E4, 0x7E88A4], [0xBEBCCC, 0x908FA6]], // midday
+    [[0xCED4E4, 0x7E88A4], [0xBEBCCC, 0x908FA6]], // afternoon
     [[0xE8D2C4, 0x8F8FA8], [0xD2C2BE, 0x8B8AA4]], // golden hour
     [[0xDCA6AE, 0x80708E], [0xCE9FA8, 0x7E7090]], // sunset
     [[0xBE8A9A, 0x544A70], [0xA88492, 0x565072]], // dusk
@@ -26,10 +26,11 @@ const OPEN: [[Pair; 2]; COUNT] = [
 
 /// Closed cloud by night, in low sun and by day.
 type Times = [Pair; 3];
-const DRY: Times = [[0x3E4252, 0x272B39], [0xA4AAB8, 0x828A9C], [0xB2BFCE, 0x98A5B7]];
-const RAIN: Times = [[0x555B6E, 0x303647], [0x555B6E, 0x303647], [0xA6B3C4, 0x6E7C91]];
-const HEAVY: Times = [[0x4A505E, 0x2C313C], [0x4A505E, 0x2C313C], [0x68778B, 0x4C5B6E]];
-const SNOW: Times = [[0x545F7A, 0x363F56], [0x8A9CBC, 0x6A7E9E], [0xCADAF4, 0xA6B8D6]];
+const DRY: Times = [[0x3E3E4E, 0x1C1D2C], [0xB4C2D2, 0x96A4B5], [0x808494, 0x505565]];
+const DRIZZLE: Times = [[0x3E4050, 0x181A29], [0x646B7C, 0x384052], [0xC4CCD8, 0x6A7589]];
+const RAIN: Times = [[0x363848, 0x161827], [0x545A6C, 0x2E3546], [0x9096AA, 0x5D677C]];
+const HEAVY: Times = [[0x565E69, 0x262C36], [0x565E6B, 0x2C323E], [0x5A6173, 0x3B4150]];
+const SNOW: Times = [[0x646980, 0x40455A], [0x8492AC, 0x64728C], [0xA6B4D0, 0x8392AE]];
 
 /// `scenes` as in `Celestial`, `heavy` as in `overcast`, `moonlight` from 0 to 1.
 pub fn pair(scenes: &[f32; COUNT], day: f32, w: &Conditions, heavy: f32, moonlight: f32) -> [Rgb; 2] {
@@ -51,7 +52,8 @@ pub fn pair(scenes: &[f32; COUNT], day: f32, w: &Conditions, heavy: f32, moonlig
         // The moon lifts the lit side a little.
         open = open.map(|v| v * (1.0 + 0.25 * moonlight * (1 - side) as f32));
         let at = |t: &Times| blend(blend(hex(t[0][side]), hex(t[1][side]), low), hex(t[2][side]), high);
-        let rain = blend(at(&RAIN), at(&HEAVY), heavy);
+        let rain = blend(at(&DRIZZLE), at(&RAIN), smooth(0.10, 0.35, w.rain.max(w.thunder)));
+        let rain = blend(rain, at(&HEAVY), heavy);
         blend(open, blend(blend(at(&DRY), at(&SNOW), snow), rain, wet), closed)
     })
 }
