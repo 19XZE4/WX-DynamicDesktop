@@ -29,5 +29,9 @@ Rules every part relies on:
 
 To draw one frame to a file: `wx-dynamicdesktop.exe --render out.bmp sun=-3 cloud_low=0.6`.
 `src/shot.rs` lists the keys.
-Wine does not run it everywhere. Every push also draws each line of `ci/samples.txt` on
-Windows and puts the pictures in the job log; `ci/shots.sh <job id>` fetches them.
+Wine does not run it everywhere.
+
+There are no automatic GitHub test runs: Nick does not want to pay for them, so do not add a
+workflow. Before pushing, run `cargo test` and the Windows build above. `ci/` holds the
+Windows checks, to be run by hand on a Windows PC: `desktop-test.ps1` for the desktop layer,
+`samples.ps1` to draw every line of `samples.txt`.
