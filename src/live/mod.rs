@@ -182,10 +182,10 @@ fn clock() -> f64 {
 }
 
 fn note(line: &str) {
-    #[cfg(windows)]
+    #[cfg(all(windows, not(test)))]
     crate::log::write(&format!("weather: {line}"));
-    #[cfg(not(windows))]
-    let _ = line;
+    #[cfg(any(test, not(windows)))]
+    println!("weather: {line}");
 }
 
 #[cfg(test)]

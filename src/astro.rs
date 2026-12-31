@@ -10,6 +10,7 @@ pub fn celestial(unix: f64, place: Place) -> Celestial {
     Celestial {
         sun,
         sun_altitude: sun[1].asin().to_degrees(),
+        morning: (0.5 - 2.0 * sun[0]).clamp(0.0, 1.0),
         moon: [-sun[0], -sun[1], 0.0],
         moon_phase: 0.5,
         star_angle: angle as f32,
