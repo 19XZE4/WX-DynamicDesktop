@@ -16,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::desktop::{self, Layer};
 use crate::live::Live;
 use crate::log;
+use crate::quality::{self, Governor};
 use crate::render::{Renderer, Surface};
 use crate::settings::Settings;
 use crate::state::{Blend, Conditions, Place, Scene};
@@ -69,6 +70,10 @@ struct Wallpaper {
     last_scene: Instant,
     frames: u64,
     meter: Meter,
+    /// Watches over the drawing time. Comes and goes with the renderer.
+    governor: Option<Governor>,
+    /// When it last looked, and the drawing time and frames up to then.
+    judged: (Instant, (Duration, u32)),
     next_usage: Instant,
     /// Rebuilds so far because windows were not where they belong.
     placed_again: u32,
@@ -93,7 +98,9 @@ impl Wallpaper {
             time: 0.0,
             last_scene: now,
             frames: 0,
-            meter: Meter::new(0),
+            meter: Meter::new(None, 0),
+            governor: None,
+            judged: (now, (Duration::ZERO, 0)),
             next_usage: now + FIRST_USAGE,
             placed_again: 0,
             resting: false,
@@ -130,6 +137,7 @@ impl Wallpaper {
                 }
             }
         }
+        self.keep_to_budget(now);
         if now >= self.next_usage {
             self.next_usage = now + USAGE;
             let over = self.meter.running().as_secs();
@@ -176,6 +184,25 @@ impl Wallpaper {
         true
     }
 
+    /// Makes the picture softer when drawing it takes too much of the graphics card's time.
+    fn keep_to_budget(&mut self, now: Instant) {
+        let (Some(renderer), Some(governor)) = (&self.renderer, &mut self.governor) else { return };
+        let (since, (busy, frames)) = self.judged;
+        let passed = now.duration_since(since);
+        if passed < Governor::EVERY {
+            return;
+        }
+        let total = renderer.time_drawing();
+        self.judged = (now, total);
+        if let Some(step) = governor.judge(total.0.saturating_sub(busy), total.1.saturating_sub(frames), passed) {
+            renderer.set_quality(step);
+            log::write(&format!("quality step {step}: {:?}", renderer.quality()));
+            if let Err(error) = std::fs::write(quality_file(), quality::to_remember(step, &renderer.adapter)) {
+                log::write(&format!("quality not saved: {error}"));
+            }
+        }
+    }
+
     /// The sky as it is now, `real` seconds after the last frame.
     fn scene(&mut self, real: f32) -> Scene {
         // A long gap means the picture was paused or held still: carry on from where the
@@ -213,7 +240,13 @@ impl Wallpaper {
         }
         if self.renderer.is_none() {
             let renderer = Renderer::new().map_err(|e| format!("Direct3D: {e}"))?;
-            log::write(&format!("graphics: {}", renderer.adapter));
+            let start = std::fs::read_to_string(quality_file()).unwrap_or_default();
+            let step = quality::remembered(&start, &renderer.adapter);
+            renderer.set_quality(step);
+            self.governor = Some(Governor::new(quality::budget(renderer.integrated), step));
+            self.judged = (Instant::now(), renderer.time_drawing());
+            let kind = if renderer.integrated { "integrated" } else { "own memory" };
+            log::write(&format!("graphics: {} ({kind}), quality step {step}", renderer.adapter));
             self.renderer = Some(renderer);
         }
         let scene = self.scene(0.0);
@@ -304,6 +337,10 @@ impl Wallpaper {
             attached.layer.repaint();
         }
     }
+}
+
+fn quality_file() -> std::path::PathBuf {
+    log::path().with_file_name("quality.txt")
 }
 
 fn tick() -> Duration {
