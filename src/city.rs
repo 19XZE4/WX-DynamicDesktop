@@ -13,7 +13,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::theme;
-use crate::live::{self, Place};
+use crate::live::{self, City};
 
 const CLASS: PCWSTR = w!("WXDynamicDesktopCity");
 const FOUND: u32 = WM_APP + 1;
@@ -27,7 +27,7 @@ const CANCEL: usize = 2;
 const EDIT: usize = 10;
 const LIST: usize = 11;
 
-type Found = std::result::Result<Vec<Place>, String>;
+type Found = std::result::Result<Vec<City>, String>;
 
 #[derive(Clone, Copy)]
 struct Window {
@@ -44,8 +44,8 @@ struct Window {
 
 thread_local! {
     static OPEN: Cell<Option<Window>> = const { Cell::new(None) };
-    static PLACES: RefCell<Vec<Place>> = const { RefCell::new(Vec::new()) };
-    static CHOSEN: RefCell<Option<Place>> = const { RefCell::new(None) };
+    static PLACES: RefCell<Vec<City>> = const { RefCell::new(Vec::new()) };
+    static CHOSEN: RefCell<Option<City>> = const { RefCell::new(None) };
     // Counts searches, so that a slow answer to an old one is ignored.
     static SEARCH: Cell<usize> = const { Cell::new(0) };
 }
@@ -53,7 +53,7 @@ thread_local! {
 /// Shows the window and waits for a city to be picked, or None if the person changes their
 /// mind. Everything else on this thread carries on meanwhile: `control` gets a timer
 /// message for each frame, like it does while the menu is open.
-pub fn pick(control: HWND) -> Option<Place> {
+pub fn pick(control: HWND) -> Option<City> {
     if let Some(window) = OPEN.get() {
         // Asked for again while it is still open.
         unsafe {
