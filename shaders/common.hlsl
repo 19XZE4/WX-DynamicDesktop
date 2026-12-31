@@ -25,7 +25,8 @@ cbuffer Scene : register(b0) {
     float2 wind;        // so that clouds do not jump when the wind changes. x = to the right
 
     float lightning;    // 0 when the person turned flashes off; the storm stays dark
-    float2 unused;
+    float ground;       // where rain and snow land, as a share of the height: the taskbar's top
+    float unused;
     float left;         // where this monitor starts in the row of sky, in the same units
 };
 
@@ -49,11 +50,6 @@ float sky_row(float2 uv) {
 // The wind is given in widths of a 16:9 picture, so that it is as fast on every monitor.
 float wind_carried() {
     return drift.x * (16.0 / 9.0);
-}
-
-// How far rain leans, sideways for each length down.
-float wind_slant() {
-    return clamp(wind.x * (16.0 / 9.0) * 12.0, -0.35, 0.35);
 }
 
 // Different for every pixel, 0 to 1. For dithering.

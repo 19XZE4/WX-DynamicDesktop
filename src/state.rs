@@ -91,6 +91,8 @@ pub struct Scene {
     pub lightning: bool,
     /// Which part of the sky the monitor shows.
     pub view: View,
+    /// Where rain and snow land, as a share of the height: the top of the taskbar, or 1.
+    pub ground: f32,
 }
 
 /// Where the clouds start: somewhere else on every launch, so that the first sky of the
