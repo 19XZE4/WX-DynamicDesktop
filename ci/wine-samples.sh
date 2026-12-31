@@ -19,7 +19,7 @@ cp "$root/target/x86_64-pc-windows-gnu/release/wx-dynamicdesktop.exe" "$work/"
 
 # A clean environment: Wine 9 crashes on some of the variables set in cloud containers.
 wine() {
-    env -i HOME="$HOME" PATH=/usr/bin:/bin DISPLAY="$DISPLAY" WINEPREFIX="$work/prefix" \
+    env -i HOME="$HOME" PATH=/usr/bin:/bin DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" WINEPREFIX="$work/prefix" \
         WINEDEBUG=-all WINEDLLOVERRIDES=d3dcompiler_47=n /usr/lib/wine/wine64 "$@"
 }
 if [ -z "$WXDD_XVFB" ]; then
