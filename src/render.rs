@@ -405,7 +405,9 @@ impl Renderer {
         };
         let clouds = if cloudy {
             let size = canvas.quality.cloud_size(canvas.size);
-            let slow = !crate::precipitation::flashing(w);
+            // Rain, snow and fog need more frames than the clouds behind them. Without those
+            // the pace is set by the clouds themselves.
+            let slow = (w.rain > 0.0 || w.snow > 0.0 || foggy) && !crate::precipitation::flashing(w);
             let program = &self.programs.ps_clouds;
             Some(self.draw_soft(&canvas.clouds, size, DXGI_FORMAT_B8G8R8A8_UNORM, program, slow, &shapes, canvas, scene)?)
         } else {

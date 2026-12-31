@@ -106,6 +106,7 @@ Section
   !insertmacro CloseApp "WXDynamicDesktop"
   StrCpy $4 $WasRunning
   !insertmacro CloseApp "WXPreview"
+  !insertmacro CloseApp "WXMeasure"
 
   SetOutPath $INSTDIR
   File "/oname=${FILE}" "${EXE}"
@@ -179,6 +180,7 @@ FunctionEnd
 Section Uninstall
   !insertmacro CloseApp "WXDynamicDesktop"
   !insertmacro CloseApp "WXPreview"
+  !insertmacro CloseApp "WXMeasure"
 
   ; Left alone if it starts a copy somewhere else.
   ReadRegStr $0 HKCU "${RUN}" "${NAME}"
