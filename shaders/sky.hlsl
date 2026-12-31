@@ -131,13 +131,13 @@ float3 draw_sun(float3 color, float2 at) {
 
     // A low sun stays out of the picture and only lights the air along the horizon.
     float low_light = sun_glow * sun_low;
-    if (low_light > 0.004)
+    [branch] if (low_light > 0.004)
         color = screen(color, sun_color * (0.50 * low_light * exp(-length(d * float2(0.55, 1)) * 2.7)));
     if (sun_disc <= 0) return color;
 
     float2 u = d / max(r, 1e-5);
     float2 u2 = turned(u, u), u3 = turned(u2, u), u6 = turned(u3, u3);
-    if (r < 0.7) {
+    [branch] if (r < 0.7) {
         // A blown-out core that melts into a warm haze. Six short, blurred rays push it
         // outwards, and a few of them run on further.
         // Never below 0, not even by a rounding error: pow() of that is no number at all.
@@ -154,7 +154,7 @@ float3 draw_sun(float3 color, float2 at) {
 
     // Straight, narrow shafts fan out from the sun. They stay where they are, and a mask
     // that wanders over them makes them come and go.
-    if (sun_beams > 0.004) {
+    [branch] if (sun_beams > 0.004) {
         float2 u4 = turned(u2, u2), u7 = turned(u6, u), u11 = turned(u7, u4);
         float shafts = pow(saturate(0.5 + 0.5 * dot(u7, float2(0.28, 0.96))), 12) * (0.5 + 0.5 * dot(u3, beam_phase.xy))
                      + pow(saturate(0.5 + 0.5 * dot(u11, float2(-0.70, 0.71))), 14) * (0.5 + 0.5 * dot(u2, beam_phase.zw));
@@ -170,7 +170,7 @@ float3 draw_sun(float3 color, float2 at) {
     // A wide rainbow, whose middle lies below the sun. The air inside it is a little mauve.
     float2 q = d - float2(0.08 * axis.x, 0.135);
     float o = length(q);
-    if (o < ring_radius + 0.12) {
+    [branch] if (o < ring_radius + 0.12) {
         float side = 0.75 + 0.25 * sin(ring_phase + dot(q, float2(5, 7)));
         float3 band = (o - ring_radius - float3(-0.016, 0.006, 0.026)) / float3(0.022, 0.025, 0.021);
         float3 violet = (o - ring_radius + 0.042) / 0.018;
@@ -182,7 +182,7 @@ float3 draw_sun(float3 color, float2 at) {
     // violet smudge right below it.
     float along = dot(d, axis) / max(dot(axis, axis), 1e-4);
     float2 off = d - axis * along;
-    if (dot(off, off) < 0.008 && along > 0) {
+    [branch] if (dot(off, off) < 0.008 && along > 0) {
         const float3 cold = float3(0.62, 0.80, 1.0);
         float2 e = (d - normalize(axis) * 0.115) / float2(0.026, 0.0075);
         flare += float3(0.36, 0.30, 0.65) * exp(-dot(e, e)) * ghost_light.w;
@@ -208,10 +208,10 @@ float3 sky(float2 uv) {
     float2 at = uv * float2(aspect, tall);
     float3 behind = sky_gradient(uv.y);
     float3 color = behind;
-    if (stars > 0.004) color = screen(color, star_field(uv, px) * stars);
-    if (moon_disc > 0.004) color = draw_moon(color, behind, at, px);
-    if (meteor_light > 0) color = screen(color, shooting_star(at));
-    if (sky_mist > 0.004 && uv.y > 0.35) color = horizon_mist(color, uv);
-    if (sun_glow > 0.004) color = draw_sun(color, at);
+    [branch] if (stars > 0.004) color = screen(color, star_field(uv, px) * stars);
+    [branch] if (moon_disc > 0.004) color = draw_moon(color, behind, at, px);
+    [branch] if (meteor_light > 0) color = screen(color, shooting_star(at));
+    [branch] if (sky_mist > 0.004 && uv.y > 0.35) color = horizon_mist(color, uv);
+    [branch] if (sun_glow > 0.004) color = draw_sun(color, at);
     return color;
 }
