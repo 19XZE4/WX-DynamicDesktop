@@ -207,8 +207,11 @@ const DRIFT_END: f32 = 100.0;
 pub fn screen_wind(c: &Conditions, south: bool) -> [f32; 2] {
     let from = c.wind_from.to_radians();
     // Facing south, east is on the left: wind from the west moves clouds to the left.
-    let speed = (0.0015 + 0.0006 * c.wind_speed) * if south { 1.0 } else { -1.0 };
-    [from.sin() * speed, from.cos() * speed * 0.3]
+    // Apple's clouds move at one speed in every weather. Ours hardly differ from that in a
+    // strong wind, and do not stop when it blows straight at the viewer.
+    let speed = (0.0030 + 0.0001 * c.wind_speed.min(15.0)) * if south { 1.0 } else { -1.0 };
+    let across = from.sin();
+    [across / (across * across + 0.03).sqrt() * speed, from.cos() * speed * 0.3]
 }
 
 #[cfg(test)]
