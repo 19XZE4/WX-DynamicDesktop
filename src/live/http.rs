@@ -32,14 +32,8 @@ pub fn get(host: &str, path: &str) -> Result<String, String> {
             let access = WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
             let session = Handle::new(WinHttpOpen(none, access, none, none, 0))?;
             WinHttpSetTimeouts(session.0, 10_000, 10_000, 10_000, 15_000)?;
-            // Compression only saves a little traffic, so carry on without it. Gzip alone:
-            // servers disagree on what "deflate" means, and WinHTTP gives up on some.
-            let gzip = 1u32.to_ne_bytes();
-            let _ = WinHttpSetOption(
-                Some(session.0),
-                WINHTTP_OPTION_DECOMPRESSION,
-                Some(&gzip),
-            );
+            // No compression: a forecast is only 10 KB, and WinHTTP looks unable to unpack
+            // the kind of "deflate" the forecast server prefers.
             let connection = Handle::new(WinHttpConnect(
                 session.0,
                 &HSTRING::from(host),
