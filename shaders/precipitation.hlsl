@@ -157,7 +157,7 @@ Drop wx_drop(float id, bool landed) {
     // nearly the same speed. The ones that splash are sharp.
     bool sharp = fmod(id, 2.0) < 0.5;
     float vary = wx_hash(id + 0.5);
-    d.len = sharp ? lerp(0.017, 0.031, vary) : lerp(0.013, 0.022, vary);
+    d.len = sharp ? lerp(0.022, 0.040, vary) : lerp(0.016, 0.028, vary);
     d.half_width = sharp ? lerp(0.0011, 0.0017, vary) : lerp(0.0021, 0.0036, vary);
     d.light = (sharp ? lerp(0.55, 1.0, wx_hash(id + 0.8)) : lerp(0.16, 0.34, wx_hash(id + 0.8)));
     d.trips = wx_trips(2.2 * lerp(0.85, 1.15, wx_hash(id + 0.7)), 1.08, wx_hash(id + 0.2));
@@ -215,6 +215,8 @@ Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) 
 
     uint bolt = thunder > 0.0 ? WX_BOLT : 0;
     uint drops = (uint)ceil(640.0 * pow(max(rain, 0.0), 0.7) * aspect / 1.78);
+    // Heavy rain also fills the air behind with long streaks, each barely visible.
+    uint streaks = (uint)ceil(1500.0 * saturate(rain * 2.0 - 1.0) * aspect / 1.78);
     uint dots = drops / WX_SPLASHING * WX_DOTS;
     uint flakes = (uint)ceil(1500.0 * pow(max(snow, 0.0), 0.7) * aspect / 1.78);
 
@@ -259,11 +261,24 @@ Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) 
         float above = (0.5 - corner.y * 0.5) * d.len;
         d.half_width = max(d.half_width, 0.7 * pixel);
         at = float2(d.column + slant * (foot - above), foot - above) + float2(corner.x * d.half_width, 0);
-        p.tint = float4(wx_wet_tint(), d.light * lerp(0.38, 0.74, day));
+        p.tint = float4(wx_wet_tint(), d.light * lerp(0.38, 0.64, day));
         p.kind = float4(0, d.half_width > 0.0019 ? 1 : 0, 0, 0);
-    } else if (instance < bolt + drops + dots) {
+    } else if (instance < bolt + drops + streaks) {
+        float id = instance - bolt - drops + 9000.0;
+        float vary = wx_hash(id + 0.5);
+        float len = lerp(0.035, 0.080, vary);
+        float4 trips = wx_trips(lerp(1.5, 2.0, wx_hash(id + 0.7)), 1.12, wx_hash(id + 0.2));
+        float foot = min(ground - (1.0 - trips.x) * 1.12 + len, ground);
+        float above = (0.5 - corner.y * 0.5) * len;
+        float column = wx_hash(id * 1.31 + trips.y * 0.173) * (aspect + 0.4) - 0.2;
+        at = float2(column + slant * (foot - above) + corner.x * max(lerp(0.0012, 0.0024, vary), 0.8 * pixel), foot - above);
+        // They stop at the ground, so they fade in and out rather than cut off there.
+        float fade = smoothstep(0.0, 0.1, trips.x) * (1.0 - smoothstep(0.88, 0.94, trips.x));
+        p.tint = float4(wx_wet_tint(), fade * lerp(0.03, 0.085, wx_hash(id + 0.8)) * lerp(0.7, 1.0, day));
+        p.kind = float4(0, 2, 0, 0);
+    } else if (instance < bolt + drops + streaks + dots) {
         // A drop that has landed throws up a few dots, which hop and are gone.
-        uint which = instance - bolt - drops;
+        uint which = instance - bolt - drops - streaks;
         Drop d = wx_drop(which / WX_DOTS * WX_SPLASHING, true);
         float dot_id = which + d.trips.y * 0.37;
         float age = d.trips.x * d.trips.w, life = lerp(0.13, 0.27, wx_hash(dot_id + 0.1));
@@ -277,7 +292,7 @@ Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) 
         p.tint = float4(wx_wet_tint(), (1.0 - age / life) * d.light * lerp(0.60, 0.80, day));
         p.kind = float4(1, 1, 1, 0.5);
     } else {
-        uint which = instance - bolt - drops - dots;
+        uint which = instance - bolt - drops - streaks - dots;
         bool lying = which >= flakes;
         float id = lying ? (which - flakes) * WX_SETTLING : which;
         bool settles = fmod(id, WX_SETTLING) < 0.5;
@@ -318,9 +333,11 @@ float4 ps_particles(Particle p) : SV_Target {
         float t = p.uv.y * 0.5 + 0.5;
         float wide = p.kind.y > 0.5 ? 1.0 : 0.30 + 0.70 * t;
         float x = p.uv.x / wide;
-        float end = p.kind.y > 0.5 ? smoothstep(1.0, 0.55, t) : smoothstep(1.0, 0.90, t);
-        a = saturate(1.0 - x * x) * t * end;
-        if (p.kind.y > 0.5) a *= 1.6 * saturate(1.0 - x * x);
+        float end = p.kind.y > 0.5 ? smoothstep(1.0, 0.55, t) : smoothstep(1.0, 0.80, t);
+        // See-through along its whole length, only a little brighter low down.
+        a = saturate(1.0 - x * x) * smoothstep(0.0, 0.45, t) * (0.45 + 0.45 * t) * end;
+        if (p.kind.y > 1.5) a = saturate(1.0 - x * x) * sin(3.1416 * t);
+        else if (p.kind.y > 0.5) a *= 1.6 * saturate(1.0 - x * x);
     } else if (p.kind.x < 1.5) {
         // A flake: an uneven, soft-edged chip in focus, a round blur out of focus.
         float r = length(p.uv);
