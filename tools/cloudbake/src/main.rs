@@ -75,6 +75,8 @@ struct Mass {
     /// How far wind has pulled the detail sideways.
     comb: f32,
     soft: f32,
+    /// How strong the finest lumps are.
+    grain: f32,
     /// Made of separate round heaps instead of clumps.
     round: bool,
     /// Where in the picture it hangs, from and to.
@@ -105,7 +107,10 @@ fn domes(seed: u32) -> Vec<Dome> {
             // From left to right along the bottom, then the body above it.
             let across = if i < 5 { (i as f32 - 2.0) / 2.0 } else { next() * 1.7 - 0.85 };
             let size = wide * (0.62 - 0.22 * across.abs()) * (0.8 + 0.4 * next());
-            let up = if i < 5 { size + 0.03 * next() + 0.03 * across * across } else { size + 0.02 + (0.15 - 0.08 * across.abs()) * next() };
+            let rise = next();
+            let up = size + if i < 5 { 0.02 * rise + 0.02 * across * across } else { 0.02 + (0.15 - 0.08 * across.abs()) * rise };
+            // Narrower towards the top, so that no heap looks like a box.
+            let across = if i < 5 { across } else { across * (1.0 - 0.6 * rise) };
             all.push(Dome { at: [x + across * wide * 0.72, low + up, 0.17 + 0.05 * (next() - 0.5)], size });
         }
     }
@@ -171,9 +176,9 @@ fn mass(width: usize, m: &Mass) -> Block {
                 let torn = fbm([q[0], q[1] * m.comb, q[2]], 16, 5, m.seed + 40);
                 let mut v = v + m.lumps * lump + m.torn * torn;
                 let mut soft = m.soft;
-                if m.round {
+                if m.grain > 0.0 {
                     // Fine grain all over, and a hazy underside.
-                    v += 1.7 * (billows(q, 34, 3, m.seed + 60) - 0.5) + 0.6 * fbm(q, 80, 2, m.seed + 70);
+                    v += m.grain * ( 1.7 * (billows(q, 34, 3, m.seed + 60) - 0.5) + 0.6 * fbm(q, 80, 2, m.seed + 70));
                     soft *= 1.0 + 1.2 * (1.0 - smooth(0.10, 0.19, y));
                 }
                 let d = smooth(0.0, soft, v);
@@ -188,11 +193,11 @@ fn mass(width: usize, m: &Mass) -> Block {
 fn masses() -> [(&'static str, Mass, f32, f32); 3] {
     [
         ("heaps", Mass { seed: 207, clumps: 8, flat: 1.3, cover: 0.10, clump: 1.8, lumps: 1.5, lump_size: 15,
-            torn: 1.2, comb: 1.2, soft: 0.80, round: true, low: [0.02, 0.06], high: [0.25, 0.32] }, 60.0, 0.12),
-        ("bank", Mass { seed: 11, clumps: 6, flat: 1.4, cover: 0.45, clump: 1.9, lumps: 1.3, lump_size: 20,
-            torn: 1.00, comb: 1.1, soft: 0.45, round: false, low: [0.03, 0.13], high: [0.25, 0.32] }, 60.0, 0.12),
+            torn: 1.2, comb: 1.2, soft: 0.80, grain: 1.0, round: true, low: [0.02, 0.06], high: [0.25, 0.32] }, 60.0, 0.12),
+        ("bank", Mass { seed: 11, clumps: 6, flat: 1.4, cover: 0.62, clump: 1.9, lumps: 1.3, lump_size: 16,
+            torn: 0.90, comb: 1.1, soft: 0.60, grain: 0.65, round: false, low: [0.03, 0.13], high: [0.25, 0.32] }, 60.0, 0.12),
         ("bands", Mass { seed: 640, clumps: 6, flat: 3.4, cover: 0.12, clump: 1.8, lumps: 0.6, lump_size: 16,
-            torn: 1.50, comb: 3.2, soft: 0.65, round: false, low: [0.03, 0.10], high: [0.40, 0.48] }, 50.0, 0.22),
+            torn: 1.50, comb: 3.2, soft: 0.65, grain: 0.0, round: false, low: [0.03, 0.10], high: [0.40, 0.48] }, 50.0, 0.22),
     ]
 }
 
