@@ -127,8 +127,16 @@ int main(int argc, char **argv) {
     make_desktop();
     run(2000);
     STARTUPINFOA s = { .cb = sizeof s };
-    if (!CreateProcessA(argv[1], NULL, NULL, NULL, FALSE, 0, NULL, NULL, &s, &app)) return 3;
-    run(5 * MINUTE);
+    /* Wine's own services can miss their sped-up deadlines while starting on a busy computer,
+     * and then making the app's first window can fail. The app gives up on that. */
+    for (int tries = 0; tries < 5; tries++) {
+        DWORD code;
+        if (!CreateProcessA(argv[1], NULL, NULL, NULL, FALSE, 0, NULL, NULL, &s, &app)) return 3;
+        run(5 * MINUTE);
+        GetExitCodeProcess(app.hProcess, &code);
+        if (code == STILL_ACTIVE) break;
+        say("the app stopped while starting, once more");
+    }
     ULONGLONG end = begun + (ULONGLONG)(days * 1440 * MINUTE), next = 0;
     while (GetTickCount64() < end) {
         if (GetTickCount64() >= next) {
