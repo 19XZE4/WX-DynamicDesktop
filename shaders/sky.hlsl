@@ -140,7 +140,8 @@ float3 draw_sun(float3 color, float2 at) {
     if (r < 0.7) {
         // A blown-out core that melts into a warm haze. Six short, blurred rays push it
         // outwards, and a few of them run on further.
-        float ray = 0.5 + 0.5 * dot(u6, glare_rays.xy);
+        // Never below 0, not even by a rounding error: pow() of that is no number at all.
+        float ray = saturate(0.5 + 0.5 * dot(u6, glare_rays.xy));
         float some = 0.5 + 0.5 * dot(u2, glare_rays.zw);
         float push = (0.010 * ray * ray + 0.012 * pow(ray, 4) * some * glare_strength.x)
                    * smoothstep(0.02, 0.07, r);
@@ -155,8 +156,8 @@ float3 draw_sun(float3 color, float2 at) {
     // that wanders over them makes them come and go.
     if (sun_beams > 0.004) {
         float2 u4 = turned(u2, u2), u7 = turned(u6, u), u11 = turned(u7, u4);
-        float shafts = pow(0.5 + 0.5 * dot(u7, float2(0.28, 0.96)), 12) * (0.5 + 0.5 * dot(u3, beam_phase.xy))
-                     + pow(0.5 + 0.5 * dot(u11, float2(-0.70, 0.71)), 14) * (0.5 + 0.5 * dot(u2, beam_phase.zw));
+        float shafts = pow(saturate(0.5 + 0.5 * dot(u7, float2(0.28, 0.96))), 12) * (0.5 + 0.5 * dot(u3, beam_phase.xy))
+                     + pow(saturate(0.5 + 0.5 * dot(u11, float2(-0.70, 0.71))), 14) * (0.5 + 0.5 * dot(u2, beam_phase.zw));
         float reach = smoothstep(0.06, 0.28, r) * exp(-r * 1.3);
         color = screen(color, float3(0.80, 0.90, 1.0) * (sun_disc * sun_beams * 0.10 * shafts * reach));
     }
