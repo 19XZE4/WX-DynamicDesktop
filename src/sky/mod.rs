@@ -70,15 +70,18 @@ fn cover(w: &Conditions) -> (f32, f32) {
 }
 
 /// How long a picture of this sky can stay up before a new one is worth drawing: smooth
-/// for a shooting star, a few frames a second for twinkling and the sun's slow shimmer.
+/// for a shooting star, twelve a second for twinkling and the sun's slow shimmer. Mist alone
+/// changes no pixel by more than one step out of 255 in a quarter of a second.
 pub fn frame_time(celestial: &Celestial, weather: &Conditions, time: f32) -> Duration {
     let p = paint(celestial, weather, time);
     // Looks a little ahead, so that the slow pace cannot sleep through a shooting star.
     let soon = meteor(time + 0.1).1 > 0.0 || p.meteor_light > 0.0;
     Duration::from_millis(if soon && p.stars > 0.6 {
         16
-    } else if p.stars > 0.02 || p.sun_disc > 0.02 || p.mist > 0.02 {
+    } else if p.stars > 0.02 || p.sun_disc > 0.02 {
         83
+    } else if p.mist > 0.02 {
+        250
     } else {
         1000
     })
@@ -360,6 +363,25 @@ mod tests {
         }
         assert_eq!(seen, 24, "in an hour");
         assert!(next_meteor(0.0) > 0.0 && next_meteor(3599.0) < 300.0);
+    }
+
+    #[test]
+    fn draws_only_as_often_as_the_sky_needs() {
+        let mut sky = celestial(1805889600.0, Place { latitude: 50.0, longitude: 0.0 });
+        let star = next_meteor(0.0);
+        for (scene, quiet, falling) in [
+            (scenes::NIGHT, 83, 16), (scenes::DUSK, 83, 83), (scenes::MIDDAY, 83, 83), (scenes::GOLDEN, 250, 250),
+        ] {
+            sky.scenes = std::array::from_fn(|i| (i == scene) as u8 as f32);
+            sky.moon = [0.0, -1.0, 0.0];
+            let pace = |time| frame_time(&sky, &Conditions::default(), time).as_millis();
+            assert_eq!(pace(0.0), quiet, "{}", scenes::NAMES[scene]);
+            // From just before a shooting star until it has gone.
+            for tenth in 0..9 {
+                assert_eq!(pace(star + tenth as f32 * 0.1), falling, "{} {tenth}", scenes::NAMES[scene]);
+            }
+            assert_eq!(pace(star + 1.1), quiet);
+        }
     }
 
     #[test]
