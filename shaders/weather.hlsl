@@ -158,7 +158,7 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
         float2 at = float2(x / (2.0 * scale) - drift.x * 0.64 + 0.13, uv.y / scale + 0.16);
         float patch = cloud_shapes.SampleLevel(linear_wrap_u, float3(x * 0.23 - drift.x * 0.42 + 0.2, at.y, 3), 3).b;
         float4 s = wx_boil(at, 2, swirl, 48.0, 0.016, wx_level(scale));
-        float a = s.a * smoothstep(0.0, 0.9, light.bands + 1.2 * (patch - 0.5));
+        float a = s.a * smoothstep(0.0, 0.9, light.bands + 1.2 * (patch - 0.5)) * smoothstep(0.004, 0.06, light.bands);
         a *= (1.0 - smoothstep(0.46, 0.66, uv.y)) * 0.92;
         float3 color = lerp(wx_lit(s, light, place), behind, 0.16);
         sum = wx_over(sum, float4(color * a, a));
@@ -172,7 +172,7 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
             float2 at = float2(x / (2.0 * scale) - drift.x * (k == 0 ? 0.89 : 0.82) + (k == 0 ? 0.37 : 0.62),
                 uv.y / scale + (k == 0 ? 0.17 : 0.20));
             float patch = cloud_shapes.SampleLevel(linear_wrap_u, float3(x * 0.19 - drift.x * 0.35 + 0.11 + 0.4 * k, at.y * 0.4, 3), 3).b;
-            float show = light.puffy * smoothstep(0.0, 0.6, (k == 0 ? 1.7 * light.full - 1.0 : 1.1 * light.full - 0.12) + 1.7 * (patch - 0.5));
+            float show = light.puffy * smoothstep(0.0, 0.15, light.full) * smoothstep(0.0, 0.6, (k == 0 ? 1.7 * light.full - 1.0 : 1.1 * light.full - 0.12) + 1.7 * (patch - 0.5));
             [branch] if (show > 0.004) {
                 float4 s = wx_boil(at, 4, swirl, 40.0 + 10.0 * k, 0.010, wx_level(scale));
                 float a = s.a * show * (1.0 - smoothstep(0.48, 0.66, uv.y)) * 0.97;
@@ -192,7 +192,7 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
             // The map of where clouds are repeats at a length of its own, so no two repeats
             // of the texture look the same.
             // Whole clouds come and go, softly: a cut through one would leave a cliff.
-            float show = smoothstep(-0.1, 0.7, (i == 0 ? 1.5 * light.patches - 0.6 : 1.3 * light.patches) + 1.1 * (patch - 0.5));
+            float show = smoothstep(0.004, 0.03, light.patches) * smoothstep(-0.1, 0.7, (i == 0 ? 1.5 * light.patches - 0.6 : 1.3 * light.patches) + 1.1 * (patch - 0.5));
             [branch] if (show > 0.004) {
                 float4 s = wx_boil(at, 0, swirl, 30.0 + 10.0 * i, 0.012, wx_level(scale));
                 float a = s.a * show * (1.0 - smoothstep(0.50, 0.72, uv.y)) * 0.96;
