@@ -93,6 +93,8 @@ fn open() -> Result<()> {
             lpfnWndProc: Some(window_proc),
             hInstance: instance,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
+            // Embedded by build.rs. For the taskbar and Alt+Tab.
+            hIcon: LoadIconW(Some(instance), PCWSTR(1 as *const u16)).unwrap_or_default(),
             lpszClassName: CLASS,
             ..Default::default()
         });
@@ -152,7 +154,7 @@ fn open() -> Result<()> {
         for control in [edit, list, ok] {
             theme::control(control, dark);
         }
-        let (back, field) = if dark { (0x202020, 0x2B2B2B) } else { (0xF3F3F3, 0xFFFFFF) };
+        let (back, field) = colors(dark);
         OPEN.set(Some(Window {
             main,
             edit,
@@ -160,8 +162,8 @@ fn open() -> Result<()> {
             note,
             ok,
             font: HFONT::default(),
-            back: CreateSolidBrush(COLORREF(back)),
-            field: CreateSolidBrush(COLORREF(field)),
+            back: CreateSolidBrush(back),
+            field: CreateSolidBrush(field),
             dark,
         }));
 
@@ -210,6 +212,12 @@ fn open() -> Result<()> {
     Ok(())
 }
 
+/// Behind the window, and behind the text box and the list.
+fn colors(dark: bool) -> (COLORREF, COLORREF) {
+    let (back, field) = if dark { (0x202020, 0x2B2B2B) } else { (0xF3F3F3, 0xFFFFFF) };
+    (COLORREF(back), COLORREF(field))
+}
+
 fn close() {
     if let Some(window) = OPEN.get() {
         unsafe {
@@ -254,11 +262,14 @@ unsafe fn lay_out() {
     let (margin, gap, row, button) = (px(16), px(10), px(24), px(110));
     let width = client.right - 2 * margin;
     let bottom = client.bottom - margin - px(28);
+    // The one about the internet connection takes two lines.
+    let two_lines = GetWindowTextLengthW(window.note) > 35;
+    let (note_top, note_height) = if two_lines { (-px(2), px(34)) } else { (px(6), px(20)) };
     let list_top = margin + row + gap;
     for (control, x, y, w, h) in [
         (window.edit, margin, margin, width, row),
         (window.list, margin, list_top, width, bottom - gap - list_top),
-        (window.note, margin, bottom + px(6), width - button - gap, px(20)),
+        (window.note, margin, bottom + note_top, width - button - gap, note_height),
         (window.ok, client.right - margin - button, bottom, button, px(28)),
     ] {
         SendMessageW(control, WM_SETFONT, Some(WPARAM(window.font.0 as usize)), Some(LPARAM(1)));
@@ -279,7 +290,7 @@ unsafe fn search(window: &Window) {
         show(window, Ok(Vec::new()), "");
         return;
     }
-    let _ = SetWindowTextW(window.note, w!("Searching…"));
+    say(window, "Searching…");
     let main = window.main.0 as isize;
     std::thread::spawn(move || {
         let found: *mut Found = Box::into_raw(Box::new(live::search(&text)));
@@ -305,8 +316,14 @@ unsafe fn show(window: &Window, found: Found, when_empty: &str) {
     // The best match is ready for Enter.
     SendMessageW(window.list, LB_SETCURSEL, Some(WPARAM(0)), None);
     let _ = EnableWindow(window.ok, !places.is_empty());
-    let _ = SetWindowTextW(window.note, &HSTRING::from(note));
+    say(window, &note);
     PLACES.set(places);
+}
+
+unsafe fn say(window: &Window, note: &str) {
+    let _ = SetWindowTextW(window.note, &HSTRING::from(note));
+    // Some notes take more room than others.
+    lay_out();
 }
 
 unsafe fn choose(window: &Window) {
@@ -341,6 +358,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             let _ = KillTimer(Some(hwnd), TYPING_TIMER);
             search(&window);
         }
+        // Coming back from another window, Windows gives the keyboard to this one as a whole.
+        WM_SETFOCUS => {
+            let _ = SetFocus(Some(window.edit));
+        }
         FOUND => {
             let found = Box::from_raw(lp.0 as *mut Found);
             if wp.0 == SEARCH.get() {
@@ -351,8 +372,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             let dc = HDC(wp.0 as *mut _);
             SetTextColor(dc, COLORREF(if window.dark { 0xFFFFFF } else { 0x1A1A1A }));
             SetBkMode(dc, TRANSPARENT);
-            let field = matches!(msg, WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX);
-            return LRESULT(if field { window.field } else { window.back }.0 as isize);
+            let (back, field) = colors(window.dark);
+            let (color, brush) = match msg {
+                WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => (field, window.field),
+                _ => (back, window.back),
+            };
+            // A list fills its rows with this color, not with the brush.
+            SetBkColor(dc, color);
+            return LRESULT(brush.0 as isize);
         }
         WM_ERASEBKGND => {
             let mut client = RECT::default();

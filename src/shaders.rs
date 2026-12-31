@@ -31,9 +31,10 @@ const SOURCE: &str = concat!(
 );
 
 /// Entry point and kind.
-const ENTRIES: [(PCSTR, PCSTR); 5] = [
+const ENTRIES: [(PCSTR, PCSTR); 6] = [
     (s!("vs_full"), s!("vs_4_0")),
     (s!("ps_clouds"), s!("ps_4_0")),
+    (s!("ps_fog"), s!("ps_4_0")),
     (s!("ps_compose"), s!("ps_4_0")),
     (s!("vs_particles"), s!("vs_4_0")),
     (s!("ps_particles"), s!("ps_4_0")),

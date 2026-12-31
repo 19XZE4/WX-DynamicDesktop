@@ -1,4 +1,5 @@
-// Fog, haze, smoke and dust, laid over the finished clouds. Owner: see PARTS.md.
+// Fog, haze, smoke and dust. Drawn into a small texture of its own, being soft, and laid
+// over the finished clouds. Owner: see PARTS.md.
 //
 // All four are one picture in different colours, as in Apple's: a gradient, with soft banks
 // over the upper two thirds that slide to the left, the lower ones faster. The colours and
@@ -26,10 +27,35 @@ static const float3 WX_AIR_NIGHT[4][4] = {
 float wx_bank(float2 at, float wide, float speed, float2 from) {
     float2 p = float2(at.x / wide + air * speed, at.y * 1.25 / wide) + from;
     p.y = 1.0 - abs(1.0 - 2.0 * frac(p.y * 0.5));   // back and forth: the texture ends there
-    return cloud_shapes.SampleLevel(linear_wrap_u, float3(p, 3), 0).g;
+    // The level whose texels are the size of the pixels drawn here.
+    float level = max(0.0, log2(1536.0 / (wide * size.y / tall)));
+    return cloud_shapes.SampleLevel(linear_wrap_u, float3(p, 3), level).g;
 }
 
-float4 wx_fog(float4 sum, float2 uv) {
+// The even colour of the air at the four heights, the same for every pixel.
+struct WxAir {
+    float3 top, upper, lower, bottom;
+};
+
+WxAir wx_air() {
+    float4 parts = float4(fog, haze, smoke, dust);
+    parts /= max(dot(parts, 1.0), 0.004);
+    // It stays bright until the sun is well down.
+    float bright = pow(saturate(day), 0.6);
+    float3 stops[4];
+    for (int s = 0; s < 4; s++) {
+        stops[s] = 0;
+        for (int k = 0; k < 4; k++) stops[s] += parts[k] * lerp(WX_AIR_NIGHT[k][s], WX_AIR_DAY[k][s], bright);
+    }
+    WxAir air_colors;
+    air_colors.top = stops[0];
+    air_colors.upper = stops[1];
+    air_colors.lower = stops[2];
+    air_colors.bottom = stops[3];
+    return air_colors;
+}
+
+float4 wx_fog(float4 sum, float2 uv, WxAir air_colors) {
     float4 parts = float4(fog, haze, smoke, dust);
     float total = dot(parts, 1.0);
     if (total <= 0.004) return sum;
@@ -39,16 +65,10 @@ float4 wx_fog(float4 sum, float2 uv) {
     // Each condition starts elsewhere, so that they do not share the same shapes.
     at.x += dot(parts, float4(0.0, 1.1, 2.3, 3.4));
 
-    // The even colour of the air. It stays bright until the sun is well down.
     float bright = pow(saturate(day), 0.6);
-    float3 stops[4];
-    for (int s = 0; s < 4; s++) {
-        stops[s] = 0;
-        for (int k = 0; k < 4; k++) stops[s] += parts[k] * lerp(WX_AIR_NIGHT[k][s], WX_AIR_DAY[k][s], bright);
-    }
-    float3 color = lerp(stops[0], stops[1], smoothstep(-0.05, WX_AIR_AT.y, down));
-    color = lerp(color, stops[2], smoothstep(WX_AIR_AT.y - 0.02, WX_AIR_AT.z + 0.05, down));
-    color = lerp(color, stops[3], smoothstep(WX_AIR_AT.z - 0.12, WX_AIR_AT.w + 0.1, down));
+    float3 color = lerp(air_colors.top, air_colors.upper, smoothstep(-0.05, WX_AIR_AT.y, down));
+    color = lerp(color, air_colors.lower, smoothstep(WX_AIR_AT.y - 0.02, WX_AIR_AT.z + 0.05, down));
+    color = lerp(color, air_colors.bottom, smoothstep(WX_AIR_AT.z - 0.12, WX_AIR_AT.w + 0.1, down));
 
     // Banks: a far one high up, and a near one that hangs lower and passes faster. The small
     // tufts on both ride along with them.

@@ -40,6 +40,7 @@ cbuffer Scene : register(b0) {
 
 Texture2D clouds_texture : register(t0);        // the finished half-resolution clouds
 Texture2DArray cloud_shapes : register(t1);     // from src/weather.rs
+Texture2D fog_texture : register(t2);           // the finished fog, haze, smoke and dust
 SamplerState linear_clamp : register(s0);
 SamplerState linear_wrap_u : register(s1);      // wraps sideways, clamps up and down
 

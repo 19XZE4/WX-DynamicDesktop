@@ -3,6 +3,7 @@
 //! Start with Windows is not here: Windows itself remembers that (see startup.rs).
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -84,7 +85,7 @@ fn path() -> PathBuf {
 
 fn load(path: &Path) -> Settings {
     // A missing file is a first run.
-    fs::read_to_string(path).map(|text| parse(&text)).unwrap_or_default()
+    fs::read(path).map(|text| parse(&String::from_utf8_lossy(&text))).unwrap_or_default()
 }
 
 fn save(path: &Path, settings: &Settings) -> std::io::Result<()> {
@@ -93,7 +94,11 @@ fn save(path: &Path, settings: &Settings) -> std::io::Result<()> {
     }
     // Written aside and swapped in, so a crash or power cut never leaves half a file.
     let new = path.with_extension("new");
-    fs::write(&new, format(settings))?;
+    let mut file = fs::File::create(&new)?;
+    file.write_all(format(settings).as_bytes())?;
+    // Without this the new name can reach the disk before the text does.
+    file.sync_all()?;
+    drop(file);
     fs::rename(&new, path)
 }
 
@@ -184,6 +189,10 @@ mod tests {
         save(&path, &Settings::default()).unwrap();
         save(&path, &changed).unwrap();
         assert_eq!(load(&path), changed);
+        // Saved by an editor that doesn't write UTF-8: only the name suffers.
+        fs::write(&path, b"location = -23.5, -46.6, S\xe3o Paulo\nbattery = still\n").unwrap();
+        assert_eq!(load(&path).battery, Battery::Still);
+        assert!(load(&path).place().is_some());
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
         assert_eq!(load(&path), Settings::default());
     }

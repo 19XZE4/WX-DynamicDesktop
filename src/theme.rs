@@ -65,3 +65,11 @@ pub fn control(control: HWND, dark: bool) {
         let _ = SetWindowTheme(control, name, None);
     }
 }
+
+/// Drop-down lists go dark under a name of their own.
+pub fn drop_down(control: HWND, dark: bool) {
+    unsafe {
+        let name = if dark { w!("DarkMode_CFD") } else { w!("Explorer") };
+        let _ = SetWindowTheme(control, name, None);
+    }
+}

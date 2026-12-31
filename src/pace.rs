@@ -130,8 +130,9 @@ fn start(control: HWND) {
         if let Err(error) = WTSRegisterSessionNotification(control, NOTIFY_FOR_THIS_SESSION) {
             crate::log::write(&format!("cannot tell when the PC is locked: {error}"));
         }
-        // Windows answers each of these at once with the current state.
-        for setting in [GUID_CONSOLE_DISPLAY_STATE, GUID_ACDC_POWER_SOURCE] {
+        // Windows answers each of these at once with the current state. The display is this
+        // session's own: the PC's screen can be off while someone looks on over Remote Desktop.
+        for setting in [GUID_SESSION_DISPLAY_STATUS, GUID_ACDC_POWER_SOURCE] {
             let _ = RegisterPowerSettingNotification(
                 HANDLE(control.0),
                 &setting,
@@ -177,7 +178,7 @@ pub unsafe fn on_message(control: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
             let setting = &*(lp.0 as *const POWERBROADCAST_SETTING);
             if setting.DataLength as usize >= size_of::<u32>() {
                 let value = (&raw const setting.Data).cast::<u32>().read_unaligned();
-                if setting.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
+                if setting.PowerSetting == GUID_SESSION_DISPLAY_STATUS {
                     // 0 is off, 1 on, 2 dimmed.
                     note(&DISPLAY_OFF, value == 0, "display off");
                 } else if setting.PowerSetting == GUID_ACDC_POWER_SOURCE {
