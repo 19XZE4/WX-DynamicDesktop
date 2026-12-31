@@ -20,17 +20,17 @@ Full vs_full(uint id : SV_VertexID) {
 }
 
 float4 ps_clouds(Full full) : SV_Target {
-    return clouds(full.pos.xy / size * float2(1, tall), full.light);
+    return clouds((full.pos.xy + corner) / size * float2(1, tall), full.light);
 }
 
 float4 ps_fog(Full full) : SV_Target {
-    return wx_strike_glow(wx_fog(0, full.pos.xy / size * float2(1, tall), full.air_colors));
+    return wx_strike_glow(wx_fog(0, (full.pos.xy + corner) / size * float2(1, tall), full.air_colors));
 }
 
 float4 ps_compose(Full full) : SV_Target {
-    float2 uv = full.pos.xy / size;
-    float4 c = clouds_texture.SampleLevel(linear_clamp, uv, 0);
-    float4 f = fog_texture.SampleLevel(linear_clamp, uv, 0);
+    float2 uv = (full.pos.xy + corner) / size;
+    float4 c = clouds_texture.SampleLevel(linear_clamp, full.pos.xy / part, 0);
+    float4 f = fog_texture.SampleLevel(linear_clamp, full.pos.xy / part, 0);
     float3 color = c.rgb * (1.0 - f.a) + f.rgb;
     // Nothing of the sky shows through thick fog.
     float open = (1.0 - c.a) * (1.0 - f.a);

@@ -27,11 +27,22 @@ pub enum Battery {
     Still,
 }
 
+/// How the sky uses several monitors.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum Monitors {
+    /// One picture across all of them.
+    #[default]
+    Span,
+    /// A whole sky on each.
+    Each,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub location: Location,
     pub battery: Battery,
     pub lightning: bool,
+    pub monitors: Monitors,
     pub lock_screen: bool,
 }
 
@@ -41,6 +52,7 @@ impl Default for Settings {
             location: Location::Automatic,
             battery: Battery::Still,
             lightning: true,
+            monitors: Monitors::Span,
             lock_screen: false,
         }
     }
@@ -110,6 +122,7 @@ impl Settings {
             battery: pick(self.battery, default.battery, saved.battery),
             lightning: pick(self.lightning, default.lightning, saved.lightning),
             lock_screen: pick(self.lock_screen, default.lock_screen, saved.lock_screen),
+            monitors: pick(self.monitors, default.monitors, saved.monitors),
         }
     }
 
@@ -188,6 +201,10 @@ fn format(settings: &Settings) -> String {
         Battery::Still => "unplugged = still\n",
     };
     text += if settings.lightning { "lightning = on\n" } else { "lightning = off\n" };
+    text += match settings.monitors {
+        Monitors::Span => "monitors = span\n",
+        Monitors::Each => "monitors = each\n",
+    };
     text += if settings.lock_screen { "lock_screen = on\n" } else { "lock_screen = off\n" };
     text
 }
@@ -205,6 +222,8 @@ fn parse(text: &str) -> Settings {
             ("unplugged", "still") => settings.battery = Battery::Still,
             ("lightning", "on") => settings.lightning = true,
             ("lightning", "off") => settings.lightning = false,
+            ("monitors", "span") => settings.monitors = Monitors::Span,
+            ("monitors", "each") => settings.monitors = Monitors::Each,
             ("lock_screen", "on") => settings.lock_screen = true,
             ("lock_screen", "off") => settings.lock_screen = false,
             _ => {}
@@ -236,6 +255,7 @@ mod tests {
             },
             battery: Battery::Full,
             lightning: false,
+            monitors: Monitors::Each,
             lock_screen: true,
         };
         assert_eq!(parse(&format(&settings)), settings);
