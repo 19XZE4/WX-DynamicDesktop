@@ -1,5 +1,5 @@
-//! `--preview`: an ordinary window that shows the sky at any moment of the year.
-//! Drag the time, or press Play to see a day go by in 40 seconds. Owner: stage 2.
+//! `--preview`: an ordinary window that shows each scene of the day.
+//! Pick one and it fades in and plays at its real speed. Owner: stage 2.
 //!
 //! Optional: `lat=51.5 lon=-0.1`. Without them, a place is guessed from the time zone.
 
@@ -16,15 +16,14 @@ use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::render::{Renderer, Surface};
-use crate::state::{Conditions, Place, Scene};
+use crate::sky::{self, scenes};
+use crate::state::{Celestial, Conditions, Place, Scene};
 use crate::{astro, log, state};
 
-const PLAY: usize = 1;
-const NOW: usize = 2;
+const SCENE: usize = 1;
 const TIMER: usize = 1;
-const TBM_GETPOS: u32 = WM_USER; // missing from the windows crate
-/// Minutes of sky per second while playing.
-const SPEED: f64 = 1440.0 / 40.0;
+/// How long a picked scene takes to fade in.
+const FADE: f64 = 4.0;
 const DAY: f64 = 86400.0;
 
 thread_local! {
@@ -33,10 +32,7 @@ thread_local! {
 
 struct Preview {
     window: HWND,
-    time: HWND,
-    date: HWND,
-    play: HWND,
-    now: HWND,
+    scene: HWND,
     text: HWND,
     font: HFONT,
     renderer: Renderer,
@@ -46,12 +42,13 @@ struct Preview {
     place: Place,
     /// Seconds to add to UTC for the clock shown.
     offset: f64,
-    /// 1 January of the year shown, in clock time.
-    year: f64,
-    /// Day of the year from 0, and minutes since midnight.
-    day: i32,
-    minutes: f64,
-    playing: bool,
+    /// The scene picked and the moment of today that stands for it, or None for the clock's.
+    picked: Option<(usize, f64)>,
+    /// What was showing when it was picked, and how long ago that was.
+    before: Celestial,
+    since: f64,
+    /// Turns the stars back when the animation skips ahead, so that they do not jump.
+    stars: f32,
     /// What the weather picker chose.
     weather: Conditions,
 
@@ -61,47 +58,43 @@ struct Preview {
 }
 
 impl Preview {
-    fn unix(&self) -> f64 {
-        self.year + self.day as f64 * DAY + self.minutes * 60.0 - self.offset
-    }
-
-    fn set_now(&mut self) {
-        let clock = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0.0, |d| d.as_secs_f64())
-            + self.offset;
-        let (year, _, _) = civil(clock);
-        self.year = days_before(year) as f64 * DAY;
-        self.day = ((clock - self.year) / DAY) as i32;
-        self.minutes = clock.rem_euclid(DAY) / 60.0;
-        self.show_position();
-    }
-
-    /// Moves the sliders to the moment shown.
-    fn show_position(&self) {
-        unsafe {
-            for (slider, value) in [(self.time, self.minutes as isize), (self.date, self.day as isize)] {
-                SendMessageW(slider, TBM_SETPOS, Some(WPARAM(1)), Some(LPARAM(value)));
-            }
+    /// Starts fading to line `line` of the list: the clock's scene, then each one by name.
+    fn pick(&mut self, line: usize) {
+        self.before = self.shown();
+        self.since = 0.0;
+        self.picked = line.checked_sub(1).filter(|&scene| scene < scenes::COUNT).map(|scene| {
+            let midnight = ((now() + self.offset) / DAY).floor() * DAY - self.offset;
+            (scene, astro::moment_of(scene, midnight, self.place))
+        });
+        if matches!(self.picked, Some((scenes::NIGHT, _))) {
+            // Nobody should have to wait minutes for the shooting star here.
+            let skip = (sky::next_meteor(self.clock()) as f64 - FADE - 3.0).max(0.0);
+            self.seconds += skip;
+            self.stars += (skip / 3600.0 * std::f64::consts::TAU) as f32;
         }
     }
 
-    fn slider_moved(&mut self, slider: HWND) {
-        let value = unsafe { SendMessageW(slider, TBM_GETPOS, None, None) }.0;
-        if slider == self.time {
-            self.minutes = value as f64;
-            self.set_playing(false);
-        } else if slider == self.date {
-            self.day = value as i32;
-        }
+    /// The animation clock, as the wallpaper runs it.
+    fn clock(&self) -> f32 {
+        self.seconds.rem_euclid(3600.0) as f32
     }
 
-    fn set_playing(&mut self, playing: bool) {
-        self.playing = playing;
-        let label = if playing { w!("Pause") } else { w!("Play day") };
-        unsafe {
-            let _ = SetWindowTextW(self.play, label);
+    /// The sky on the screen, part of the way into a fade.
+    fn shown(&self) -> Celestial {
+        let today = astro::celestial(now(), self.place);
+        let mut sky = today;
+        if let Some((scene, moment)) = self.picked {
+            sky = astro::celestial(moment, self.place);
+            sky.scenes = std::array::from_fn(|i| (i == scene) as i32 as f32);
         }
+        let t = (self.since / FADE).min(1.0) as f32;
+        let t = t * t * (3.0 - 2.0 * t);
+        let ease = |a: f32, b: f32| a + (b - a) * t;
+        sky.scenes = std::array::from_fn(|i| ease(self.before.scenes[i], sky.scenes[i]));
+        sky.sun = std::array::from_fn(|i| ease(self.before.sun[i], sky.sun[i]));
+        sky.moon = std::array::from_fn(|i| ease(self.before.moon[i], sky.moon[i]));
+        sky.star_angle = today.star_angle;
+        sky
     }
 
     fn tick(&mut self) {
@@ -109,14 +102,7 @@ impl Preview {
         let passed = (now - self.last).as_secs_f64().min(0.25);
         self.last = now;
         self.seconds += passed;
-        if self.playing {
-            self.minutes += passed * SPEED;
-            if self.minutes >= 1440.0 {
-                self.minutes -= 1440.0;
-                self.day = (self.day + 1) % 365;
-            }
-            self.show_position();
-        }
+        self.since += passed;
         let wind = state::screen_wind(&self.weather);
         self.drift[0] += wind[0] * passed as f32;
         self.drift[1] += wind[1] * passed as f32;
@@ -131,13 +117,13 @@ impl Preview {
     }
 
     fn draw(&mut self) -> Result<()> {
-        let celestial = astro::celestial(self.unix(), self.place);
-        let (_, month, day) = civil(self.year + self.day as f64 * DAY);
-        let minutes = self.minutes as i32;
-        let text = HSTRING::from(format!(
-            "{:02}:{:02}   {} {}   sun {:.0}\u{b0}",
-            minutes / 60, minutes % 60, day, MONTHS[month as usize - 1], celestial.sun_altitude
-        ));
+        let mut celestial = self.shown();
+        let text = HSTRING::from(if self.picked.is_none() && self.since > FADE {
+            let most = |a: &usize, b: &usize| celestial.scenes[*a].total_cmp(&celestial.scenes[*b]);
+            scenes::NAMES[(0..scenes::COUNT).max_by(most).unwrap_or(0)]
+        } else {
+            ""
+        });
         unsafe {
             // Only when it differs, because setting it repaints it.
             let mut shown = [0u16; 64];
@@ -168,8 +154,9 @@ impl Preview {
                 }
             }
         }
+        celestial.star_angle += self.stars;
         let scene = Scene {
-            time: self.seconds.rem_euclid(3600.0) as f32,
+            time: self.clock(),
             celestial,
             weather: self.weather,
             drift: self.drift,
@@ -202,24 +189,18 @@ impl Preview {
         (width, height - self.scale(BAR))
     }
 
-    /// Puts the controls in one row along the bottom. A weather picker goes between the
-    /// text and the date: add its width to `right` and place it like the others.
+    /// Puts the controls in one row along the bottom. A weather picker goes after the scene.
     fn lay_out(&mut self) {
-        let (width, height) = self.client();
+        let height = self.client().1;
         let s = |v| self.scale(v);
-        let (y, h) = (height - s(BAR) + s(8), s(28));
-        let right = s(210);
+        let y = height - s(BAR) + s(8);
         let mut x = s(8);
-        let mut put = |window: HWND, wide: i32| unsafe {
-            let _ = SetWindowPos(window, None, x, y, wide, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        let mut put = |window: HWND, wide: i32, tall: i32| unsafe {
+            let _ = SetWindowPos(window, None, x, y, wide, tall, SWP_NOZORDER | SWP_NOACTIVATE);
             x += wide + s(8);
         };
-        put(self.play, s(76));
-        put(self.now, s(52));
-        let sliders = (width - s(76 + 52 + 8 * 6) - right).max(s(160));
-        put(self.time, sliders * 2 / 3);
-        put(self.date, sliders / 3);
-        put(self.text, right);
+        put(self.scene, s(170), s(400)); // The height includes the open list.
+        put(self.text, s(210), s(28));
     }
 
     fn set_font(&mut self) {
@@ -231,7 +212,7 @@ impl Preview {
                 Some(&mut metrics as *mut _ as *mut _), 0, GetDpiForWindow(self.window),
             );
             let font = CreateFontIndirectW(&metrics.lfMessageFont);
-            for control in [self.play, self.now, self.text] {
+            for control in [self.scene, self.text] {
                 SendMessageW(control, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
             }
             let _ = DeleteObject(std::mem::replace(&mut self.font, font).into());
@@ -241,8 +222,6 @@ impl Preview {
 
 /// Height of the row of controls, before scaling.
 const BAR: i32 = 44;
-const MONTHS: [&str; 12] =
-    ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 pub fn run() {
     if let Err(error) = start() {
@@ -304,35 +283,31 @@ fn start() -> Result<()> {
             )
         };
         let tab = WS_TABSTOP.0;
-        let slider = |last: isize, page: isize| -> Result<HWND> {
-            let bar = control(TRACKBAR_CLASSW, PCWSTR::null(), tab | TBS_NOTICKS, 0)?;
-            SendMessageW(bar, TBM_SETRANGEMAX, Some(WPARAM(0)), Some(LPARAM(last)));
-            SendMessageW(bar, TBM_SETPAGESIZE, None, Some(LPARAM(page)));
-            Ok(bar)
-        };
+        let scene = control(w!("COMBOBOX"), PCWSTR::null(), tab | WS_VSCROLL.0 | CBS_DROPDOWNLIST as u32, SCENE)?;
+        for name in std::iter::once("By the clock").chain(scenes::NAMES) {
+            let name = HSTRING::from(name);
+            SendMessageW(scene, CB_ADDSTRING, None, Some(LPARAM(name.as_ptr() as isize)));
+        }
+        SendMessageW(scene, CB_SETCURSEL, Some(WPARAM(0)), None);
         let mut preview = Preview {
             window,
-            play: control(w!("BUTTON"), w!("Play day"), tab, PLAY)?,
-            now: control(w!("BUTTON"), w!("Now"), tab, NOW)?,
-            time: slider(1439, 60)?,
-            date: slider(364, 30)?,
+            scene,
             text: control(w!("STATIC"), PCWSTR::null(), 0x200, 0)?, // SS_CENTERIMAGE
             font: HFONT::default(),
             renderer: Renderer::new()?,
             picture: None,
             place,
             offset,
-            year: 0.0,
-            day: 0,
-            minutes: 0.0,
-            playing: false,
+            picked: None,
+            before: astro::celestial(now(), place),
+            since: FADE,
+            stars: 0.0,
             weather: Conditions::default(),
             seconds: 0.0,
             drift: [0.0; 2],
             last: Instant::now(),
         };
         log::write(&format!("preview: {} at {place:?}", preview.renderer.adapter));
-        preview.set_now();
         preview.set_font();
         preview.lay_out();
         PREVIEW.with(|p| *p.borrow_mut() = Some(preview));
@@ -370,15 +345,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             p.lay_out();
             p.tick();
         }),
-        WM_HSCROLL => with(|p| p.slider_moved(HWND(lp.0 as *mut _))),
-        WM_COMMAND => with(|p| match wp.0 & 0xFFFF {
-            PLAY => p.set_playing(!p.playing),
-            NOW => {
-                p.set_playing(false);
-                p.set_now();
-            }
-            _ => {}
-        }),
+        WM_COMMAND if wp.0 & 0xFFFF == SCENE && (wp.0 >> 16) as u32 == CBN_SELCHANGE => {
+            let line = SendMessageW(HWND(lp.0 as *mut _), CB_GETCURSEL, None, None).0;
+            with(|p| p.pick(line.max(0) as usize));
+        }
         WM_DPICHANGED => {
             let r = &*(lp.0 as *const RECT);
             let (width, height) = (r.right - r.left, r.bottom - r.top);
@@ -407,28 +377,7 @@ fn utc_offset() -> f64 {
     -((zone.Bias + extra) as f64) * 60.0
 }
 
-/// Days from 1970 to 1 January of a year.
-fn days_before(year: i64) -> i64 {
-    let y = year - 1;
-    y * 365 + y / 4 - y / 100 + y / 400 - 719162
-}
-
-/// Year, month and day of a clock time in seconds since 1970.
-fn civil(clock: f64) -> (i64, i64, i64) {
-    let days = (clock / DAY).floor() as i64;
-    let mut year = 1970 + days / 366;
-    while days_before(year + 1) <= days {
-        year += 1;
-    }
-    let leap = days_before(year + 1) - days_before(year) == 366;
-    let mut left = days - days_before(year);
-    let mut month = 1;
-    for length in [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] {
-        if left < length {
-            break;
-        }
-        left -= length;
-        month += 1;
-    }
-    (year, month, left + 1)
+/// Seconds since 1970, UTC.
+fn now() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }

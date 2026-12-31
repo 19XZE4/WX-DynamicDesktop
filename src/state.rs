@@ -52,8 +52,10 @@ pub struct Celestial {
     pub sun: [f32; 3],
     /// Degrees above the horizon.
     pub sun_altitude: f32,
-    /// 1 while the sun is in the east, 0 in the west, smooth in between.
-    pub morning: f32,
+    /// The share of each scene showing, in the order of `sky::scenes::NAMES`. Adds up to 1.
+    pub scenes: [f32; crate::sky::scenes::COUNT],
+    /// True north of the equator, where the view faces south.
+    pub morning_on_left: bool,
     pub moon: [f32; 3],
     /// 0 new, 0.5 full, 1 new again.
     pub moon_phase: f32,

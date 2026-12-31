@@ -1,5 +1,7 @@
 // The light of the sky, worked out once per frame. Must match `Paint` in src/sky/mod.rs.
 // Owner: stage 2. Weather may read all of it.
+// Every time of day is a scene that holds these values still; they move only while one
+// scene fades into the next. The real sun (sun_dir, sun_alt) keeps moving, so use these.
 // Colours are display (sRGB) values. Positions are fractions of the screen, y down, and
 // keep moving smoothly when they are off it.
 
@@ -22,7 +24,7 @@ cbuffer SkyLight : register(b1) {
     float stars;
     float4 meteor;         // shooting star: head, then the way back along its tail
     float meteor_light;
-    float sky_pad;
+    float sun_lens;        // rainbow ring and lens ghosts
     float2 star_turn;      // cosine and sine of the star field's angle
     // Slow movements of the sun's glare, for sky.hlsl only.
     float4 glare_rays;     // cosine and minus sine of the phases of two sets of rays
@@ -34,7 +36,11 @@ cbuffer SkyLight : register(b1) {
     float4 ghost_light;
     float ring_phase;
     float glare_shaft;
-    float2 sky_pad2;
+    float2 sky_pad;
+    float sun_beams;       // broad shafts of light round a low sun
+    float sky_mist;        // light drifting along the horizon
+    float2 mist_at;
+    float4 beam_phase;
 };
 
 float2 sun_screen() { return sun_pos; }

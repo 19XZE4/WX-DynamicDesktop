@@ -2,7 +2,7 @@
 //! For checking the picture from scripts. Owner: the skeleton.
 //!
 //! Keys: width, height, time, unix, lat, lon, sun (altitude in degrees, overrides the
-//! clock), and every field of `Conditions`.
+//! clock), scene (0 night to 8 dusk, shows only that one), and every field of `Conditions`.
 
 use crate::render::Renderer;
 use crate::state::{Conditions, Place, Scene};
@@ -12,6 +12,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let (mut width, mut height) = (1280u32, 720u32);
     let (mut time, mut unix, mut sun) = (10.0f32, 1_782_057_600.0f64, None);
     let mut place = Place { latitude: 40.0, longitude: -75.0 };
+    let mut scene_only = None;
     let mut c = Conditions::default();
     for option in options {
         let (key, value) = option.split_once('=').ok_or(format!("expected key=value: {option}"))?;
@@ -25,6 +26,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "lat" => place.latitude = v,
             "lon" => place.longitude = v,
             "sun" => sun = Some(f),
+            "scene" => scene_only = Some(v as usize),
             "cloud_low" => c.cloud_low = f,
             "cloud_mid" => c.cloud_mid = f,
             "cloud_high" => c.cloud_high = f,
@@ -42,6 +44,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let r = altitude.to_radians();
         celestial.sun_altitude = altitude;
         celestial.sun = [0.35 * r.cos(), r.sin(), 0.937 * r.cos()];
+        celestial.scenes = crate::sky::scenes::shares(altitude, -0.35 * r.cos());
+    }
+    if let Some(only) = scene_only {
+        celestial.scenes = std::array::from_fn(|i| (i == only) as u8 as f32);
     }
     let wind = crate::state::screen_wind(&c);
     let scene = Scene { time, celestial, weather: c, drift: [wind[0] * time, wind[1] * time], lightning: true };

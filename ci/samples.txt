@@ -17,3 +17,13 @@ sky_late unix=1782079200
 sky_sunset unix=1782088100
 sky_dusk unix=1782089800
 sky_full_moon unix=1782705600
+# Every scene on its own, in the order of the day.
+scene_night scene=0
+scene_dawn scene=1
+scene_sunrise scene=2
+scene_morning scene=3
+scene_midday scene=4
+scene_afternoon scene=5
+scene_golden scene=6
+scene_sunset scene=7
+scene_dusk scene=8
