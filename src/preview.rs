@@ -173,7 +173,7 @@ impl Preview {
             weather: self.weather,
             drift: self.drift,
             air: self.air,
-            lightning: true,
+            lightning: crate::settings::Settings::load().lightning,
             view: Default::default(),
             ground: 1.0,
         };
@@ -390,7 +390,7 @@ fn start() -> Result<()> {
         PREVIEW.with(|p| *p.borrow_mut() = Some(preview));
         let _ = ShowWindow(window, SW_SHOWNORMAL);
         // A timer rather than a loop, so that it keeps going while the window is dragged.
-        SetTimer(Some(window), TIMER, 15, None);
+        SetTimer(Some(window), TIMER, 33, None);
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
