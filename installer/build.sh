@@ -6,7 +6,9 @@ set -e
 cd "$(dirname "$0")/.."
 out=$(mkdir -p "${1:-target/installer}" && cd "${1:-target/installer}" && pwd)
 target=x86_64-pc-windows-gnu
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+# The last number counts the commits, so that setup and the log can tell builds apart.
+version=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\)\..*/\1/p' Cargo.toml | head -1).$(git rev-list --count HEAD)
+export WXDD_VERSION=$version
 cargo build --release --target $target
 setup=$out/WX-DynamicDesktop-setup.exe
 makensis -V2 -WX -DVERSION="$version" -DOUT="$setup" \
