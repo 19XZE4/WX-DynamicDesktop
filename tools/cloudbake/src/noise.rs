@@ -90,14 +90,3 @@ pub fn billows(p: [f32; 3], freq: i32, octaves: u32, seed: u32) -> f32 {
     }
     sum / total
 }
-
-pub struct Rng(pub u32);
-impl Rng {
-    pub fn next(&mut self) -> f32 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9);
-        unit(hash(self.0 as i32, 17, 91, 0x1234_5678))
-    }
-    pub fn range(&mut self, a: f32, b: f32) -> f32 {
-        a + (b - a) * self.next()
-    }
-}

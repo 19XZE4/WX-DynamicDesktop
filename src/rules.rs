@@ -17,7 +17,7 @@ pub fn wanted(scene: &Scene) -> Duration {
     // Falling drops need every frame down to the very last one.
     let weather = if w.rain > 0.0 || w.snow > 0.0 || w.thunder > 0.0 {
         Duration::from_millis(33)
-    } else if any(&[w.cloud_low, w.cloud_mid, w.cloud_high, w.fog]) {
+    } else if any(&[w.cloud_low, w.cloud_mid, w.cloud_high, w.fog, w.haze, w.smoke, w.dust]) {
         Duration::from_millis(66)
     } else {
         Duration::MAX
@@ -182,6 +182,7 @@ mod tests {
             weather: Default::default(),
             drift: [0.0; 2],
             lightning: true,
+            ground: 1.0,
         };
         scene.celestial.sun_altitude = 40.0;
         let clear = wanted(&scene);

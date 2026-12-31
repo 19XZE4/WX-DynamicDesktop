@@ -2,7 +2,8 @@
 //! For checking the picture from scripts. Owner: the skeleton.
 //!
 //! Keys: width, height, time, unix, lat, lon, sun (altitude in degrees, overrides the
-//! clock), quality (0 full to 4 softest, see quality.rs), scene (0 night to 8 dusk, shows only that one), and every field of `Conditions`.
+//! clock), quality (0 full to 4 softest, see quality.rs), scene (0 night to 8 dusk, shows
+//! only that one), ground (0 to 1), and every field of `Conditions`.
 
 use crate::render::Renderer;
 use crate::state::{Conditions, Place, Scene};
@@ -13,6 +14,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let (mut time, mut unix, mut sun) = (10.0f32, 1_782_057_600.0f64, None);
     let mut place = Place { latitude: 40.0, longitude: -75.0 };
     let (mut scene_only, mut quality) = (None, 0);
+    let mut ground = 1.0f32;
     let mut c = Conditions::default();
     for option in options {
         let (key, value) = option.split_once('=').ok_or(format!("expected key=value: {option}"))?;
@@ -27,11 +29,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "lon" => place.longitude = v,
             "sun" => sun = Some(f),
             "quality" => quality = v as usize,
+            "ground" => ground = f,
             "scene" => scene_only = Some(v as usize),
             "cloud_low" => c.cloud_low = f,
             "cloud_mid" => c.cloud_mid = f,
             "cloud_high" => c.cloud_high = f,
             "fog" => c.fog = f,
+            "haze" => c.haze = f,
+            "smoke" => c.smoke = f,
+            "dust" => c.dust = f,
             "rain" => c.rain = f,
             "snow" => c.snow = f,
             "thunder" => c.thunder = f,
@@ -51,7 +57,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         celestial.scenes = std::array::from_fn(|i| (i == only) as u8 as f32);
     }
     let wind = crate::state::screen_wind(&c);
-    let scene = Scene { time, celestial, weather: c, drift: [wind[0] * time, wind[1] * time], lightning: true };
+    let scene = Scene { time, celestial, weather: c, drift: [wind[0] * time, wind[1] * time], lightning: true, ground };
 
     let renderer = Renderer::new().map_err(|e| e.to_string())?;
     renderer.set_quality(quality);

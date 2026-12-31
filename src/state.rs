@@ -16,6 +16,11 @@ pub struct Conditions {
     pub cloud_mid: f32,
     pub cloud_high: f32,
     pub fog: f32,
+    /// Dry air that hides the distance: pale grey haze, smoke with the sun showing through,
+    /// and brown dust. At most one of these and `fog` is strong at a time.
+    pub haze: f32,
+    pub smoke: f32,
+    pub dust: f32,
     pub rain: f32,
     pub snow: f32,
     pub thunder: f32,
@@ -36,6 +41,9 @@ impl Conditions {
             cloud_mid: m(self.cloud_mid, to.cloud_mid),
             cloud_high: m(self.cloud_high, to.cloud_high),
             fog: m(self.fog, to.fog),
+            haze: m(self.haze, to.haze),
+            smoke: m(self.smoke, to.smoke),
+            dust: m(self.dust, to.dust),
             rain: m(self.rain, to.rain),
             snow: m(self.snow, to.snow),
             thunder: m(self.thunder, to.thunder),
@@ -53,6 +61,9 @@ impl Conditions {
         close(&mut self.cloud_mid, to.cloud_mid);
         close(&mut self.cloud_high, to.cloud_high);
         close(&mut self.fog, to.fog);
+        close(&mut self.haze, to.haze);
+        close(&mut self.smoke, to.smoke);
+        close(&mut self.dust, to.dust);
         close(&mut self.rain, to.rain);
         close(&mut self.snow, to.snow);
         close(&mut self.thunder, to.thunder);
@@ -87,6 +98,8 @@ pub struct Scene {
     pub drift: [f32; 2],
     /// Whether storms may flash.
     pub lightning: bool,
+    /// Where rain and snow land, as a share of the height: the top of the taskbar, or 1.
+    pub ground: f32,
 }
 
 /// Where the clouds start: somewhere else on every launch, so that the first sky of the
@@ -129,11 +142,18 @@ impl Blend {
         };
         self.shown = Some(shown);
         let wind = screen_wind(&shown);
-        self.drift[0] += wind[0] * moving;
-        self.drift[1] += wind[1] * moving;
+        self.drift = drifted(self.drift, wind, moving);
         shown
     }
 }
+
+/// Moves the clouds on. Starting over at `DRIFT_END` keeps the numbers small: without it the
+/// clouds would move in steps after some days, and then stop. The shaders hide the jump.
+pub fn drifted(drift: [f32; 2], wind: [f32; 2], seconds: f32) -> [f32; 2] {
+    let on = |i: usize| (drift[i] + wind[i] * seconds).rem_euclid(DRIFT_END);
+    [on(0), on(1)]
+}
+const DRIFT_END: f32 = 100.0;
 
 /// Wind as cloud movement across the picture, in picture widths per second. The view
 /// faces the equator side, so wind from the west moves clouds one way all day.
@@ -153,6 +173,20 @@ mod tests {
         let a = Conditions { wind_from: 350.0, ..Default::default() };
         let b = Conditions { wind_from: 10.0, ..Default::default() };
         assert!(a.mix(&b, 0.5).wind_from.min(360.0 - a.mix(&b, 0.5).wind_from) < 0.01);
+    }
+
+    #[test]
+    fn clouds_still_move_after_weeks() {
+        let wind = screen_wind(&Conditions { wind_speed: 3.0, wind_from: 270.0, ..Default::default() });
+        for start in [0.001, 50.0, 99.999] {
+            let mut drift = [start, 0.0];
+            for _ in 0..3000 {
+                drift = drifted(drift, wind, 1.0 / 30.0);
+                assert!((0.0..=DRIFT_END).contains(&drift[0]));
+            }
+            let moved = (drift[0] - start + 1.5 * DRIFT_END).rem_euclid(DRIFT_END) - 0.5 * DRIFT_END;
+            assert!((moved / (wind[0] * 100.0) - 1.0).abs() < 0.05, "{start}: {moved}");
+        }
     }
 
     #[test]
