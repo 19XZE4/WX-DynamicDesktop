@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::clouds;
+use super::{air, clouds};
 use crate::state::{Conditions, Place};
 
 pub const HOST: &str = "api.open-meteo.com";
@@ -12,7 +12,7 @@ pub fn path(place: &Place) -> String {
     format!(
         "/v1/forecast?latitude={:.2}&longitude={:.2}&timeformat=unixtime&forecast_days=7\
          &wind_speed_unit=ms&hourly=weather_code,cloud_cover,cloud_cover_low,cloud_cover_mid,\
-         cloud_cover_high,rain,showers,snowfall,visibility,wind_speed_10m,wind_direction_10m",
+         cloud_cover_high,rain,showers,snowfall,visibility,relative_humidity_2m,wind_speed_10m,wind_direction_10m",
         place.latitude, place.longitude
     )
 }
@@ -48,7 +48,10 @@ impl Forecast {
         let hours = (0..times.len())
             .map(|i| {
                 // Some models leave gaps, which arrive as null.
-                let get = |name: &str| hourly[name][i].as_f64().map(|v| v as f32);
+                let get = |name: &str| match name {
+                    "pm10" | "pm2_5" | "dust" => air::reading(json, name, start + i as f64 * HOUR),
+                    _ => hourly[name][i].as_f64().map(|v| v as f32),
+                };
                 hour(&get)
             })
             .collect();
@@ -120,23 +123,20 @@ fn hour(get: &dyn Fn(&str) -> Option<f32>) -> Hour {
         snow = 0.1;
     }
 
-    let mut fog = get("visibility").map_or(0.0, |metres| {
-        1.0 - (metres.max(1.0) / 200.0).ln() / (5000.0f32 / 200.0).ln()
-    });
-    if matches!(code, 45 | 48) {
-        fog = fog.max(0.5);
-    }
+    let falls = rain + snow > 0.0;
+    let (rain, snow) = (strength(rain, 0.5, 12.0), strength(snow, 0.2, 2.5));
+    let air = air::air(get, code, rain.max(snow));
 
     let weather = Conditions {
         cloud_low: sky.layers[0],
         cloud_mid: sky.layers[1],
         cloud_high: sky.layers[2],
-        fog: fog.clamp(0.0, 1.0),
-        haze: 0.0,
-        smoke: 0.0,
-        dust: 0.0,
-        rain: strength(rain, 0.5, 12.0),
-        snow: strength(snow, 0.2, 2.5),
+        fog: air.fog,
+        haze: air.haze,
+        smoke: air.smoke,
+        dust: air.dust,
+        rain,
+        snow,
         thunder: match code {
             95 | 96 => 0.7,
             97 | 99 => 1.0,
@@ -145,7 +145,7 @@ fn hour(get: &dyn Fn(&str) -> Option<f32>) -> Hour {
         wind_speed: get("wind_speed_10m").unwrap_or(0.0).max(0.0),
         wind_from: get("wind_direction_10m").unwrap_or(270.0).rem_euclid(360.0),
     };
-    let falls = rain + snow > 0.0 || weather.thunder > 0.0;
+    let falls = falls || weather.thunder > 0.0;
     Hour { weather, shower_cloud: if falls { clouds::for_showers(code, sky.total) } else { 0.0 } }
 }
 
