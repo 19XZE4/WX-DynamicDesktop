@@ -8,7 +8,7 @@ Every file has one owner, the thread named here.
 
 | Part | Files | Owner |
 | --- | --- | --- |
-| Skeleton, merging to main | `app.rs` `render.rs` `shaders.rs` `usage.rs` `measure.rs` `state.rs` `shot.rs` `main.rs` `log.rs` `shaders/common.hlsl` `shaders/compose.hlsl` `ci/` `PARTS.md` `Cargo.toml` | Plan live weather wallpaper app |
+| Skeleton, merging to main | `app.rs` `render.rs` `shaders.rs` `usage.rs` `quality.rs` `measure.rs` `state.rs` `shot.rs` `main.rs` `log.rs` `shaders/common.hlsl` `shaders/compose.hlsl` `ci/` `PARTS.md` `Cargo.toml` | Plan live weather wallpaper app |
 | Desktop layer, monitors | `desktop.rs` `span.rs` | Fit the sky to every monitor |
 | Sky, sun, moon, stars, preview | `astro.rs` `sky/` `preview.rs` `shaders/sky.hlsl` `shaders/sky_light.hlsl` | Build day and night sky |
 | Clouds, weather picker | `shaders/weather.hlsl` `weather.rs` `assets/clouds.bin` `tools/cloudbake/` | Build animated clouds, rain and snow |
@@ -44,6 +44,10 @@ under Wine there is no graphics card, and the cloud pass looks many times dearer
 - In rain and snow the clouds are redrawn about 15 times a second, not on every frame. In
   thunder, and when they move fast, on every frame.
 - Compiled shaders are kept in `shaders.bin` next to the log. It renews itself when they change.
+
+- Slow graphics: `quality.rs` watches the graphics time and makes the picture softer in steps,
+  aiming for 5% on integrated graphics. A card with its own memory keeps the full look unless
+  drawing takes over 20%. `--render out.bmp quality=4` and `--measure quality=4` show a step.
 
 ## Building and looking at it on Linux
 

@@ -19,6 +19,8 @@ mod state;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod precipitation;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod quality;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod weather;
 
 #[cfg(windows)]
@@ -64,7 +66,7 @@ fn main() {
         }
         Some("--measure") => {
             log::init("measure-log.txt");
-            measure::run();
+            measure::run(&args[1..]);
         }
         _ => app::run(),
     }
