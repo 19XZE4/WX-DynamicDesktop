@@ -74,8 +74,10 @@ float4 wx_curtains(float4 sum, float2 uv) {
 float4 wx_strike_glow(float4 sum) {
     float3 strike = wx_strike();
     // A strike lays an even white over the whole sky, half see-through at its brightest.
-    if (strike.x > 0.0) {
-        float a = strike.x * 0.50;
+    // Some strikes are weaker. While the bolt is still on its way down there is only a glow.
+    if (strike.y >= 0.0) {
+        float a = strike.x * lerp(0.42, 0.53, wx_hash(strike.z * 1.7 + 4.4));
+        a = max(a, 0.03 * saturate(strike.y / WX_LEADER) * step(strike.y, WX_LEADER));
         sum = wx_over(sum, float4(float3(0.965, 0.965, 0.98) * a, a));
     }
     return sum;
@@ -200,7 +202,10 @@ Drop wx_drop(uint id, bool landed) {
     d.len = lerp(0.029, 0.042, vary) * lerp(0.55, 1.0, smoothstep(0.10, 0.45, rain));
     d.half_width = lerp(0.0019, 0.0027, vary);
     d.light = lerp(0.30, 0.62, wx_random(id, 0, 8));
-    d.trips = wx_trips(lerp(2.15, 2.65, wx_random(id, 0, 7)), tall + 0.08, wx_random(id, 0, 2));
+    // The drops that heavier rain adds are slower ones. A speed that followed the rain itself
+    // would make every drop jump whenever it changes.
+    float speed = lerp(2.55, 2.15, smoothstep(0.30, 0.50, id / (400.0 * min(aspect * tall, WX_MOST_AREA) / 1.78)));
+    d.trips = wx_trips(speed * lerp(0.95, 1.05, wx_random(id, 0, 7)), tall + 0.08, wx_random(id, 0, 2));
     d.column = wx_column(wx_random(id, landed ? d.trips.z : d.trips.y, 1));
     return d;
 }
@@ -212,7 +217,7 @@ float3 wx_wet_tint() {
 
 // How clearly drops show by day. The dark of a heavy shower takes the light off them.
 float wx_day_rain() {
-    return lerp(0.80, 0.20, smoothstep(0.55, 0.92, rain));
+    return lerp(0.80, 0.29, smoothstep(0.55, 0.92, rain));
 }
 
 struct Flake {
@@ -317,7 +322,7 @@ Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) 
         float thin = min(d.half_width / (0.7 * pixel), 1.0);
         d.half_width /= thin;
         at = float2(d.column + slant * (foot - above), foot - above) + float2(corner.x * d.half_width, 0);
-        p.tint = float4(wx_wet_tint(), thin * d.light * lerp(0.52, wx_day_rain(), day));
+        p.tint = float4(wx_wet_tint(), thin * d.light * lerp(0.52, 0.60 * wx_day_rain(), day));
         p.kind = float4(0, 0, 0, 0);
     } else if (instance < bolt + drops + far) {
         uint id = instance - bolt - drops + 100000;
