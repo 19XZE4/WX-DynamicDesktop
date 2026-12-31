@@ -1,6 +1,6 @@
 # How the app fits together
 
-`app.rs` `guard.rs` runs one loop. For each monitor that is due a frame it builds a `Scene` from the
+`app.rs` runs one loop, and `guard.rs` starts the app again if that hangs or crashes. For each monitor that is due a frame it builds a `Scene` from the
 clock, the place and the weather, and hands it to `render.rs`, which draws it into a window
 that `desktop.rs` placed behind the icons.
 
@@ -61,6 +61,7 @@ under Wine there is no graphics card, and the cloud pass looks many times dearer
 To draw one frame to a file: `wx-dynamicdesktop.exe --render out.bmp sun=-3 cloud_low=0.6`.
 `src/shot.rs` lists the keys.
 To draw every line of `ci/samples.txt` to pictures with Wine: `ci/wine-samples.sh [folder]`.
+To hang and crash the app on purpose with Wine: `ci/guard-test.sh`.
 
 `installer/build.sh [folder]` builds the app and its installer, and zips the installer.
 `installer/wine-test.sh` then installs, upgrades and uninstalls it with Wine. The installer
