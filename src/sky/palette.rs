@@ -1,5 +1,6 @@
 //! The colours of the sky by the height of the sun, matched to pixels sampled from
-//! recordings of Apple's Weather backgrounds (iOS 15, 17 and iPadOS 27).
+//! recordings of Apple's Weather backgrounds (iOS 15, 17 and iPadOS 27). They are in the recordings'
+//! brightness: `as_on_screen` in shaders/common.hlsl turns them into what a screen shows.
 
 pub type Rgb = [f32; 3];
 
@@ -22,10 +23,10 @@ pub fn overcast(day: f32, wet: f32, heavy: f32, storm: f32, snow: f32) -> [Rgb; 
         [0x2E3646, 0x293446, 0x273245, 0x202F45],
         [0x5D6D82, 0x57677C, 0x48586D, 0x354355],
     ];
-    // The one in low sun is halfway between the others: no recording was found.
+    // The one in low sun is from a slide of Apple's: Paris, 45 minutes after sunset in June.
     const HEAVY: Times = [
         [0x1E272F, 0x10171D, 0x0A1016, 0x181E28],
-        [0x303B45, 0x222B33, 0x181F27, 0x212833],
+        [0x262A37, 0x21232E, 0x20222E, 0x262935],
         [0x3E4A56, 0x303A44, 0x232B34, 0x28313C],
     ];
     const STORM_BY_DAY: [u32; 4] = [0x4E5D6B, 0x344150, 0x23303F, 0x273645];

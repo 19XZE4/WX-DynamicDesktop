@@ -6,6 +6,27 @@ Measurements and notes only: the pictures themselves are Apple's and are not in 
 
 Apple draws its clouds at the top because panels fill the rest. The app has no panels, so copying the exact cloud-base height is a choice, not a given.
 
+## Brightness: recordings against stills
+
+Frames of screen recordings, read from a canvas, are darker than what the screen showed: they hold
+brightness as television does (BT.709), and nothing turns that back into a screen's (sRGB). The stills
+here do not have that. Skies below the clouds, seven heights each, the app fitted to recordings against stills:
+
+| Still | Average miss of 255 before | After `as_on_screen` |
+| --- | --- | --- |
+| Clear night, iPhone | 16.0 | 1.4 |
+| Clear night, Mac | 14.6 | 1.3 |
+| Mostly cloudy night, Mac | 14.4 | 1.5 |
+| Cloudy night, iPhone | 12.7 | 3.2 |
+| Cloudy day, Mac | 13.2 | 0.9 |
+| Rain by day, iPhone | 15.4 | 1.4 |
+| Snow by day, slide | 20.6 | 8.0 |
+
+The curve is the standard one, with nothing fitted. So: **colours in the code are in the recordings'
+brightness**, and the last step of drawing (`as_on_screen` in `shaders/common.hlsl`) converts them.
+A colour read from a still or a screenshot must be converted the other way before it goes into the code.
+Compare finished pictures of the app with stills, not with frames of recordings.
+
 ## References
 
 ### clear_midday__9to5mac_macos13.png

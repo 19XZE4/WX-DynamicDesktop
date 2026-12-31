@@ -71,6 +71,14 @@ float wx_hash(float n) {
     return frac(sin(n * 12.9898) * 43758.5453);
 }
 
+// Every colour in the app was measured in frames of screen recordings. Those hold brightness as
+// television does (BT.709), which is darker than the same colour on a screen (sRGB). This turns
+// one into the other, as the last step. Checked in docs/APPLE-REFERENCE.md.
+float3 as_on_screen(float3 c) {
+    float3 dark = c < 0.0141 ? c * 2.871 : 1.055 * pow(max(c, 0.001) / 4.5, 0.41667) - 0.055;
+    return c < 0.081 ? dark : 1.055 * pow((max(c, 0.081) + 0.099) / 1.099, 0.92593) - 0.055;
+}
+
 // Lays `top` over `under`; both premultiplied.
 float4 wx_over(float4 under, float4 top) {
     return top + under * (1.0 - top.a);

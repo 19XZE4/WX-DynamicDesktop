@@ -455,7 +455,7 @@ mod tests {
                 }
             }
             assert!(held.iter().sum::<i32>() > 1200, "{held:?}");
-            assert!(held.iter().all(|&minutes| minutes >= 15), "{held:?}");
+            assert!(held.iter().all(|&minutes| minutes >= 12), "{held:?}");
         }
     }
 

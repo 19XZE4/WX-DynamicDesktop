@@ -34,6 +34,7 @@ float4 ps_compose(Full full) : SV_Target {
     float open = (1.0 - c.a) * (1.0 - f.a);
     [branch] if (open > 0.0) color += sky(uv, full.ramp) * open;
     color = precipitation(color, uv * float2(1, tall));
+    color = as_on_screen(saturate(color));
     // Under one 8-bit step of noise, so slow gradients show no bands.
     color += (dither_noise(full.pos.xy) - 0.5) / 255.0;
     return float4(saturate(color), 1);

@@ -33,7 +33,8 @@ pub fn shares(altitude: f32, hour: f32) -> [f32; COUNT] {
     // Apple's dawn begins earlier than its dusk ends.
     let dawn = 2.5 * before_noon;
     let dark = 1.0 - smooth(-13.0 - dawn, -10.5 - dawn, altitude);
-    let below = 1.0 - smooth(-5.6, -3.1, altitude);
+    // Apple's evening has begun to darken with the sun 3.4° down, seen in one picture.
+    let below = 1.0 - smooth(-5.8, -2.5, altitude);
     let high_morning = smooth(5.0, 7.5, altitude);
     let past_sunset = smooth(0.0, 2.0, altitude);
     // In Apple's the last hour before sunset turns warm, not the hours before it.
@@ -107,7 +108,7 @@ const DESIGNS: [Design; COUNT] = [
     },
     // Dawn: still nearly night, the last stars over a band of aubergine.
     Design {
-        stops: [0x0F1736, 0x212A4B, 0x3D3C5F, 0x60507B],
+        stops: [0x050A26, 0x111A3C, 0x2D2C50, 0x51416E],
         sun_color: 0x9A70A8, day: 0.06,
         sun: [0.24, 1.14], disc: 0.0, glow: 0.0, low: 1.0,
         stars: 0.55, lens: 0.0, beams: 0.0,
