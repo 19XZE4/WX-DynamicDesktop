@@ -52,7 +52,7 @@ pub struct Celestial {
     pub sun: [f32; 3],
     /// Degrees above the horizon.
     pub sun_altitude: f32,
-    /// 1 while the sun is in the east, 0 in the west. Dawn and dusk differ in colour.
+    /// 1 while the sun is in the east, 0 in the west, smooth in between.
     pub morning: f32,
     pub moon: [f32; 3],
     /// 0 new, 0.5 full, 1 new again.
@@ -69,6 +69,8 @@ pub struct Scene {
     pub celestial: Celestial,
     pub weather: Conditions,
     pub drift: [f32; 2],
+    /// Whether storms may flash.
+    pub lightning: bool,
 }
 
 /// Keeps what is shown moving smoothly towards what is reported.
