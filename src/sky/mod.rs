@@ -97,14 +97,16 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
 
     let mut stops = look.stops;
     let high_sun = sky.scenes[scenes::MORNING] + sky.scenes[scenes::MIDDAY] + sky.scenes[scenes::AFTERNOON];
+    // An hour or two from sunset, partly cloudy is as pale as mostly cloudy.
+    let late = 1.0 - smooth(9.0, 18.0, sky.sun_altitude);
     let [partly, mostly] = palette::broken();
     for (i, stop) in stops.iter_mut().enumerate() {
-        let below = mix(partly[i], mostly[i], smooth(0.45, 0.76, covered));
+        let below = mix(partly[i], mostly[i], smooth(0.45, 0.76, covered).max(late));
         *stop = mix(*stop, below, high_sun * smooth(0.10, 0.45, covered));
     }
     let falls = |amount: f32| (4.0 * amount).min(1.0);
     let wet = falls(weather.rain.max(weather.thunder));
-    for (stop, closed) in stops.iter_mut().zip(palette::overcast(day, wet, heavy, falls(weather.snow))) {
+    for (stop, closed) in stops.iter_mut().zip(palette::overcast(day, wet, heavy, falls(weather.thunder), falls(weather.snow))) {
         *stop = mix(*stop, closed, closing);
     }
 
