@@ -262,7 +262,7 @@ Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) 
     // Many more fall further away: small, faint, and slower for being far.
     uint far = (uint)ceil(2700.0 * pow(raining, 0.7) * area);
     uint dots = drops / WX_SPLASHING * WX_DOTS;
-    float sleeting = 4500.0 * pow(icy, 0.7) * area;
+    float sleeting = 5500.0 * pow(icy, 0.7) * area;
     uint pellets = (uint)ceil(sleeting);
     float hailing = 2000.0 * pow(saturate(hail), 0.7) * area;
     uint balls = (uint)ceil(hailing);
@@ -352,20 +352,20 @@ Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) 
         float foot = land - (1.0 - trips.x) * (tall + 0.05);
         float above = (0.5 - corner.y * 0.5) * len;
         float column = wx_column(wx_random(id, trips.y, 1));
-        float half_width = lerp(0.0010, 0.0019, near), wide = max(half_width, 0.7 * pixel);
+        float half_width = lerp(0.0014, 0.0019, near), wide = max(half_width, 0.7 * pixel);
         at = float2(column + slant * (foot - above) + corner.x * wide, foot - above);
-        float light = (0.045 + 0.33 * pow(near, 5.0)) * saturate((sleeting - (float)n) / 12.0);
+        float light = (0.060 + 0.34 * pow(near, 9.0)) * saturate((sleeting - (float)n) / 12.0);
         p.tint = float4(lerp(wx_wet_tint(), 1.0, 0.3), light * half_width / wide * lerp(0.52, 1.0, day));
         p.kind = float4(0, 0, 0, 0);
     } else if (instance < bolt + drops + far + dots + pellets + balls) {
         // Hail: round and white; the near ones are larger, brighter and quicker.
         uint n = instance - bolt - drops - far - dots - pellets, id = n + 300000;
         float near = wx_random(id, 0, 5);
-        float radius = lerp(0.0016, 0.0040, near) * lerp(0.85, 1.15, wx_random(id, 0, 6)), wide = max(radius, 0.9 * pixel);
+        float radius = lerp(0.0014, 0.0036, near) * lerp(0.85, 1.15, wx_random(id, 0, 6)), wide = max(radius, 0.9 * pixel);
         float4 trips = wx_trips(lerp(0.35, 1.05, near) * lerp(0.9, 1.1, wx_random(id, 0, 7)), tall + 0.02, wx_random(id, 0, 2));
         float y = land - (1.0 - trips.x) * (tall + 0.02) - radius;
         at = float2(wx_column(wx_random(id, trips.y, 1)) + slant * y, y) + corner * wide;
-        float light = lerp(0.09, 0.72, near * near) * saturate((hailing - (float)n) / 12.0);
+        float light = lerp(0.08, 0.78, pow(near, 1.4)) * saturate((hailing - (float)n) / 12.0);
         p.tint = float4(lerp(sky_gradient(0.4), 1.0, max(0.70 + 0.25 * day, wx_strike().x)), light * radius * radius / (wide * wide));
         p.kind = float4(3, 0, 0, 0);
     } else {
