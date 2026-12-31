@@ -1,5 +1,7 @@
 //! The tray icon and its menu: the whole user interface. Owner: stage 5.
 
+use std::cell::Cell;
+
 use windows::core::{w, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
@@ -21,6 +23,51 @@ pub enum Command {
     Quit,
 }
 
+/// On the control window, where the menu's timer is 1 and the city window's is 2.
+const RETRY_TIMER: usize = 3;
+const RETRY_MS: u32 = 2000;
+
+thread_local! {
+    /// The icon the retry timer should add.
+    static ICON: Cell<HICON> = const { Cell::new(HICON(std::ptr::null_mut())) };
+}
+
+/// Adds the icon, or replaces it if Explorer has it already.
+fn add_icon(window: HWND, icon: HICON) -> bool {
+    let mut data = data(window);
+    data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
+    data.uCallbackMessage = MESSAGE;
+    data.hIcon = icon;
+    for (to, from) in data.szTip.iter_mut().zip("WX-DynamicDesktop".encode_utf16()) {
+        *to = from;
+    }
+    data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+    unsafe {
+        // Adding fails when the icon is there already, for example because an earlier try
+        // timed out but still got through.
+        let there = Shell_NotifyIconW(NIM_ADD, &data).as_bool()
+            || Shell_NotifyIconW(NIM_MODIFY, &data).as_bool();
+        there && Shell_NotifyIconW(NIM_SETVERSION, &data).as_bool()
+    }
+}
+
+fn data(window: HWND) -> NOTIFYICONDATAW {
+    NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: window,
+        uID: 1,
+        ..Default::default()
+    }
+}
+
+unsafe extern "system" fn retry(window: HWND, _: u32, timer: usize, _: u32) {
+    let icon = ICON.get();
+    if icon.is_invalid() || add_icon(window, icon) {
+        let _ = KillTimer(Some(window), timer);
+        crate::log::write("tray icon added after all");
+    }
+}
+
 pub struct Tray {
     window: HWND,
     icon: HICON,
@@ -36,28 +83,14 @@ impl Tray {
 
     /// Also called again when Explorer restarts, because the old icon goes with it.
     pub fn show(&self) {
-        let mut data = self.data();
-        data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
-        data.uCallbackMessage = MESSAGE;
-        data.hIcon = self.icon;
-        for (to, from) in data.szTip.iter_mut().zip("WX-DynamicDesktop".encode_utf16()) {
-            *to = from;
-        }
-        data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
-        unsafe {
-            if !Shell_NotifyIconW(NIM_ADD, &data).as_bool() {
-                crate::log::write("tray icon could not be added yet");
+        ICON.set(self.icon);
+        if !add_icon(self.window, self.icon) {
+            // Explorer can be too busy just after signing in. Without the icon there would
+            // be no way to reach the app, so keep trying.
+            crate::log::write("tray icon could not be added yet, will keep trying");
+            unsafe {
+                SetTimer(Some(self.window), RETRY_TIMER, RETRY_MS, Some(retry));
             }
-            let _ = Shell_NotifyIconW(NIM_SETVERSION, &data);
-        }
-    }
-
-    fn data(&self) -> NOTIFYICONDATAW {
-        NOTIFYICONDATAW {
-            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: self.window,
-            uID: 1,
-            ..Default::default()
         }
     }
 }
@@ -65,7 +98,9 @@ impl Tray {
 impl Drop for Tray {
     fn drop(&mut self) {
         unsafe {
-            let _ = Shell_NotifyIconW(NIM_DELETE, &self.data());
+            let _ = KillTimer(Some(self.window), RETRY_TIMER);
+            ICON.set(HICON::default());
+            let _ = Shell_NotifyIconW(NIM_DELETE, &data(self.window));
             let _ = DestroyIcon(self.icon);
         }
     }

@@ -10,6 +10,8 @@ use crate::state::{Conditions, Place};
 const REFRESH: f64 = 30.0 * 60.0;
 /// A PC rarely moves, and Windows shows an icon each time its location is read.
 const RELOCATE: f64 = 3.0 * 3600.0;
+/// Within this many degrees of latitude, about 20 km, the forecast at hand still holds.
+const NEARBY: f64 = 0.2;
 
 /// What a fetch needs to know before it starts.
 #[derive(Clone, Debug, PartialEq)]
@@ -141,10 +143,12 @@ impl Known {
         if outcome.located {
             self.located_at = unix;
         }
-        if self.place != Some(place) {
+        // The same desk can be found a kilometre away from last time. That must not cost the
+        // forecast, because the next one may not come through.
+        if !self.place.is_some_and(|old| nearby(old, place)) {
             self.forget();
-            self.place = Some(place);
         }
+        self.place = Some(place);
         let Some((reply, forecast)) = outcome.forecast else {
             self.problem = Some(Problem::Offline);
             self.retry(unix);
@@ -176,6 +180,12 @@ impl Known {
         self.next = unix + (60.0 * f64::from(1u32 << self.failures.min(5))).min(REFRESH);
         self.failures += 1;
     }
+}
+
+fn nearby(a: Place, b: Place) -> bool {
+    // Degrees of longitude shrink towards the poles.
+    let east = (a.longitude - b.longitude) * a.latitude.to_radians().cos();
+    (a.latitude - b.latitude).hypot(east) < NEARBY
 }
 
 #[cfg(test)]
@@ -261,6 +271,18 @@ mod tests {
         let status = Status { updated: None, problem: Some(Problem::LocationOff) };
         assert_eq!(known.status(), status);
         assert_eq!((known.place(), known.conditions(T)), (GUESS, Conditions::default()));
+    }
+
+    #[test]
+    fn keeps_the_forecast_after_a_small_move_offline() {
+        for (latitude, cloud) in [(53.81, 1.0), (54.8, 0.0)] {
+            let mut known = Known::new(None, GUESS, None);
+            known.due(T);
+            known.finish(fetched(LEEDS, 100), T);
+            let place = Place { latitude, longitude: -1.55 };
+            known.finish(Outcome { place: Ok(place), located: true, forecast: None }, T + 11_000.0);
+            assert_eq!((known.place(), known.conditions(T + 11_000.0).cloud_low), (place, cloud));
+        }
     }
 
     #[test]
