@@ -68,9 +68,9 @@ WxLight wx_light() {
     float some = smoothstep(0.08, 0.34, cloud_low);
     light.puffs = some * (1.0 - joined) * (1.0 - drizzle);
     light.bank = joined * (1.0 - drizzle);
-    light.puffs_low = lerp(0.440 - 0.018 * day, 0.395, closed);
+    light.puffs_low = lerp(0.385 - 0.025 * day, 0.405, closed);
     light.heavy = closed * smoothstep(0.55, 0.90, rain) * (1.0 - thunder);
-    light.bank_low = 0.33 + 0.065 * closed + 0.07 * light.heavy - 0.02 * saturate(3.0 * snow) + 0.06 * thunder + (0.065 - 0.030 * day) * (1.0 - closed);
+    light.bank_low = 0.33 + 0.065 * closed + 0.07 * light.heavy - 0.02 * saturate(3.0 * snow) + 0.06 * thunder + (0.080 - 0.042 * day) * (1.0 - closed);
     // Behind them a second bank.
     light.far_bank = lerp(smoothstep(0.42, 0.62, cloud_low), 1.0, closed) * (1.0 - 0.65 * drizzle);
     light.far_low = lerp(0.24, lerp(0.36, 0.26, falls), closed) + 0.08 * light.heavy;
@@ -130,11 +130,14 @@ float wx_uneven(float2 at, float scale, float reach) {
 // between two of them, so that each heap shows as a whole or not at all.
 // x: how far it is to the middle of the heap at `u`, in widths of the texture. One reading of the
 // patchiness there decides over the whole heap. y: 1 in the two largest heaps, 0 in the others.
-float2 wx_heap(float u) {
+// z: 0 in the middle of a step, 1 away from them.
+float3 wx_heap(float u) {
     u = frac(u);
-    float4 past = smoothstep(float4(0.220, 0.375, 0.574, 0.818), float4(0.245, 0.400, 0.600, 0.844), u);
-    float again = smoothstep(0.972, 1.0, u);
-    return float2(0.10 + dot(past, float4(0.205, 0.18, 0.225, 0.19)) + 0.20 * again - u, 1.0 - past.x + past.z - past.w + again);
+    float4 past = smoothstep(float4(0.211, 0.373, 0.580, 0.806), float4(0.236, 0.393, 0.597, 0.829), u);
+    float again = smoothstep(0.967, 0.996, u);
+    float4 step4 = 4.0 * past * (1.0 - past);
+    float middle = max(max(max(step4.x, step4.y), max(step4.z, step4.w)), 4.0 * again * (1.0 - again));
+    return float3(0.10 + dot(past, float4(0.205, 0.18, 0.225, 0.19)) + 0.20 * again - u, 1.0 - past.x + past.z - past.w + again, 1.0 - smoothstep(0.0, 0.7, middle));
 }
 
 // The texture ends just below its clouds. What is left there must not be drawn out downwards.
@@ -182,6 +185,9 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
     // What the far bank fades to: its shaded side, and the sky where it melts.
     float3 far = lerp(behind, light.shade * 0.96, saturate(1.6 * melts - 0.6));
 
+    // Closed cloud that rain or snow falls from shows most light and shade right overhead.
+    float firm = light.closed * (1.0 - light.gaps) * (1.0 - smoothstep(0.04, 0.17, uv.y / light.large));
+
     // The far bank first, then the heaps, then the near one.
     for (int j = 0; j < 2; j++) {
         float show = j == 0 ? light.far_bank : light.bank;
@@ -189,9 +195,10 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
             float scale = j == 0 ? 0.72 : 0.92;
             float2 at = wx_at(x, uv.y, light, scale, j == 0 ? light.far_low : light.bank_low, 0.93, j == 0 ? 1.05 : 1.78, j == 0 ? 0.43 : 0.18);
             at.y += wx_uneven(at, scale, (j == 0 ? 0.03 : 0.065) * (1.0 - light.closed));
-            float4 s = wx_boil(at, 1, swirl, 90.0, 0.010, wx_level(scale * light.large));
+            // Far behind the bright domes it is only a soft mass.
+            float4 s = wx_boil(at, 1, swirl, 90.0, 0.010, wx_level(scale * light.large) + (j == 0 ? 2.0 * light.huge : 0.0));
             float a = s.a * show * wx_end(at) * melts;
-            float3 color = lerp(wx_lit(s, light, place), far, j == 0 ? 0.55 : 0.0);
+            float3 color = lerp(wx_lit(s, light, place, 0.10 + 0.17 * firm, 0.90 - 0.17 * firm), far, j == 0 ? 0.55 : 0.0);
             color += flash * (0.25 + s.b);
             sum = wx_over(sum, float4(color * a, a));
         }
@@ -200,18 +207,22 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
         // through one would leave a cliff.
         [branch] if (j == 0 && light.puffs > 0.004) {
             for (int k = 0; k < 3; k++) {
-                float scale = k == 0 ? 1.10 : k == 1 ? 1.20 : 0.90;
-                float2 at = wx_at(x, uv.y, light, scale, k == 0 ? 0.38 : k == 1 ? light.puffs_low : 0.33, 0.86, k == 0 ? 0.69 : k == 1 ? 1.36 : 1.80, 0.37 + 0.25 * k);
-                float2 heap = wx_heap(at.x);
+                float scale = k == 0 ? 1.10 : k == 1 ? 1.35 : 1.00;
+                float2 at = wx_at(x, uv.y, light, scale, k == 0 ? 0.38 : k == 1 ? light.puffs_low : lerp(0.390 - 0.030 * day, 0.33, light.closed), 0.86, k == 0 ? 0.69 : k == 1 ? 1.21 : 1.63, 0.37 + 0.25 * k);
+                float3 heap = wx_heap(at.x);
                 float patch = cloud_shapes.SampleLevel(linear_wrap_u, float3((x + heap.x * 2.0 * scale * light.large) * 0.19 - drift.x * (k == 0 ? 0.29 : 0.62) + 0.11 + 0.4 * k, 0.2 + 0.3 * k, 3), 3).b;
-                float show = smoothstep(0.0, 0.15, light.puffs) * (k == 0 ? 1.0 - light.far_bank : k == 1 ? 1.0 - light.huge : light.huge) * smoothstep(0.0, 0.5, 1.2 * light.puffs - light.gaps * (k == 0 ? 1.35 - 1.15 * day : k == 1 ? 0.62 - 0.52 * day * (1.0 - light.closed) : 0.25) + 2.6 * light.gaps * (patch - 0.5));
+                float show = smoothstep(0.0, 0.15, light.puffs) * (k == 0 ? 1.0 - light.far_bank : k == 1 ? 1.0 - light.huge : max(light.huge, 1.0 - light.closed)) * smoothstep(0.0, 0.5, 1.2 * light.puffs - light.gaps * (k == 0 ? 1.35 - 1.15 * day : k == 1 ? 0.62 - 0.52 * day * (1.0 - light.closed) : lerp(0.86 - 0.36 * day, 0.25, light.closed)) + 2.6 * light.gaps * (patch - 0.5));
                 [branch] if (show > 0.004) {
+                    // Under an open sky each hangs at a height of its own.
+                    at.y += (k == 2 ? 0.70 : 0.40) * clamp(0.50 - patch, -0.12, 0.25) * (1.0 - light.closed);
                     at.y += wx_uneven(at, scale, k == 0 ? 0.0 : 0.035 * (1.0 - 0.5 * light.closed));
                     float4 s = wx_boil(at, 0, swirl, 90.0, 0.010, wx_level(scale * light.large));
-                    float a = s.a * show * wx_end(at);
+                    float a = s.a * show * wx_end(at) * lerp(heap.z, 1.0, light.closed);
                     // The domes of a dry closed sky stand out bright, all the way down.
-                    a *= k == 2 ? heap.y * (1.0 - 0.45 * smoothstep(0.14, 0.32, uv.y / light.large)) : melts;
-                    float3 color = lerp(k == 2 ? wx_lit(s, light, place, -0.45, 1.15) : wx_lit(s, light, place), behind, k == 0 ? 0.16 : 0.02);
+                    // Under an open sky they are a nearer row of smaller heaps, which overlaps the other.
+                    a *= k == 2 ? lerp(1.0, heap.y * (1.0 - 0.45 * smoothstep(0.14, 0.32, uv.y / light.large)), light.closed) : melts;
+                    float back = k == 1 ? 0.12 * (1.0 - light.closed) : 0.0;
+                    float3 color = lerp(k == 2 ? wx_lit(s, light, place, lerp(0.02, -0.45, light.closed), lerp(0.84 + 0.10 * day, 1.15, light.closed)) : wx_lit(s, light, place, 0.10 + back, 0.90 + back), behind, k == 0 ? 0.16 : 0.02);
                     color += flash * (0.25 + s.b);
                     sum = wx_over(sum, float4(color * a, a));
                 }
@@ -220,8 +231,8 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
     }
     [branch] if (light.wisps > 0.004) sum = wx_bands(sum, float2(x, uv.y), light, place, swirl, behind, 0.17 * light.wisps, 0.44, 0.80, 0.0, 0.75, 0.57);
     // The clouds are darkest right overhead, except in drizzle and snow.
-    float open_top = lerp(0.60 - 0.52 * light.bank, 0.13, saturate(4.0 * day));
-    float closed_top = max(max(0.20 * light.heavy, max(0.28 * light.wisps, 0.10 * smoothstep(0.2, 0.5, rain)) * day), 0.28 * thunder * (1.0 - day));
+    float open_top = lerp(0.60 - 0.36 * light.bank, 0.06 + 0.10 * light.bank, saturate(4.0 * day));
+    float closed_top = max(max(0.20 * light.heavy, max(0.28 * light.wisps, 0.04 * smoothstep(0.2, 0.5, rain)) * day), 0.38 * thunder * (1.0 - day));
     sum.rgb *= 1.0 - float3(1.0, 0.97, 0.85) * lerp(open_top, closed_top, light.closed) * (1.0 - smoothstep(0.0, lerp(0.17, 0.11, max(day, light.closed)), uv.y / light.large));
     return sum;
 }
