@@ -26,6 +26,9 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+/// Going from window to window can go round forever when they are restacked meanwhile.
+const MOST_WINDOWS: usize = 2000;
+
 pub const LAYER_CLASS: windows::core::PCWSTR = w!("WXDynamicDesktopLayer");
 
 #[derive(Clone, Copy, Debug)]
@@ -43,13 +46,18 @@ impl Layer {
             // the message and have nothing to split off.
             if !has_icons(progman) {
                 let mut worker = FindWindowExW(None, None, w!("WorkerW"), None);
-                while let Ok(top) = worker.clone() {
-                    if has_icons(top) {
+                let mut found = false;
+                for _ in 0..MOST_WINDOWS {
+                    let Ok(top) = worker else { break };
+                    found = has_icons(top);
+                    if found {
                         break;
                     }
                     worker = FindWindowExW(None, Some(top), w!("WorkerW"), None);
                 }
-                worker.map_err(|_| "Explorer's icons are not there yet".to_string())?;
+                if !found {
+                    return Err("Explorer's icons are not there yet".into());
+                }
             }
             // Once with each parameter pair: older builds react to the first, newer to the second.
             for (wp, lp) in [(0, 0), (0xD, 0x1)] {
@@ -196,7 +204,8 @@ impl Layer {
     /// Icons somewhere above `hwnd`, and no wallpaper window above it.
     unsafe fn is_between(&self, hwnd: HWND, icons: HWND) -> bool {
         let mut above = GetWindow(hwnd, GW_HWNDPREV);
-        while let Ok(w) = above {
+        for _ in 0..MOST_WINDOWS {
+            let Ok(w) = above else { break };
             if w == icons {
                 return true;
             }
@@ -250,6 +259,7 @@ pub fn place_of(hwnd: HWND) -> Option<RECT> {
     Some(rect)
 }
 
+/// From left to right. None for the moment when there are none, such as while docking.
 pub fn monitors() -> Vec<RECT> {
     unsafe extern "system" fn add(_: HMONITOR, _: HDC, rect: *mut RECT, out: LPARAM) -> BOOL {
         let (list, rect) = (&mut *(out.0 as *mut Vec<RECT>), *rect);
@@ -263,5 +273,6 @@ pub fn monitors() -> Vec<RECT> {
     unsafe {
         let _ = EnumDisplayMonitors(None, None, Some(add), LPARAM(&mut list as *mut _ as isize));
     }
+    list.sort_by_key(|m| (m.left, m.top, m.right, m.bottom));
     list
 }
