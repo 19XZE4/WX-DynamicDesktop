@@ -87,6 +87,8 @@ pub struct Scene {
     pub drift: [f32; 2],
     /// Whether storms may flash.
     pub lightning: bool,
+    /// Where rain and snow land, as a share of the height: the top of the taskbar, or 1.
+    pub ground: f32,
 }
 
 /// Where the clouds start: somewhere else on every launch, so that the first sky of the
