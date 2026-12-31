@@ -8,7 +8,7 @@ pub struct Place {
     pub longitude: f64,
 }
 
-/// The weather at one moment. Made by `live`, drawn by shaders/weather.hlsl.
+/// The weather at one moment. Made by `live`, drawn by the shaders.
 /// Amounts run from 0 (none) to 1 (as much as there gets).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Conditions {
@@ -180,6 +180,6 @@ mod tests {
         }
         let dry = blend.step(Conditions::default(), 1.0 / 30.0, 1.0 / 30.0);
         assert_eq!((dry.rain, dry.snow, dry.thunder), (0.0, 0.0, 0.0));
-        assert_eq!(crate::weather::particles(&dry, (1920, 1080)), 0);
+        assert_eq!(crate::precipitation::particles(&dry, (1920, 1080)), 0);
     }
 }

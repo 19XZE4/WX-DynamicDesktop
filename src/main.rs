@@ -16,6 +16,8 @@ mod sky;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod state;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod precipitation;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod weather;
 
 #[cfg(windows)]
