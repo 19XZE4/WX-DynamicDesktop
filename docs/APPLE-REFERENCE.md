@@ -27,6 +27,25 @@ brightness**, and the last step of drawing (`as_on_screen` in `shaders/common.hl
 A colour read from a still or a screenshot must be converted the other way before it goes into the code.
 Compare finished pictures of the app with stills, not with frames of recordings.
 
+## The blue sky by the height of the sun
+
+Broken cloud does not change Apple's sky. One iOS 15 recording (youtube K2FORcmweMM, 198 to 243 s) shows clear,
+partly cloudy and mostly cloudy at the same moment, and below the clouds they agree within 1 or 2 of 255 from half
+the height down. What makes it paler is a lower sun, and in the evening the bottom turns almost to cream. The app
+measured on screen, below the clouds, with the sun's height worked out from the place and clock (dates partly guessed):
+
+| Picture | Sun | Average miss of 255 |
+| --- | --- | --- |
+| Partly cloudy still, iPadOS 16, Raleigh, June | about 75° | 2.8 |
+| Mostly cloudy still, iOS 16, June noon | about 60° | 3.4 |
+| Mostly cloudy still, iOS 15, Viterbo, September | about 49° | 7.1 (all but the lowest height within 5) |
+| Partly cloudy recording, Perisher Valley, winter noon | about 38° | 3.2 |
+| Partly cloudy recording, iPad, Scotland, 9:15 | about 30° | 1.6 |
+| Mostly sunny recording, Oklahoma, 8 am | about 22° | 2.3 |
+| Clear still, Mac, London, January noon | about 17° | 4.8 (14 at the very bottom) |
+| Partly cloudy recording, Ontario, 80 minutes before sunset | about 9° | 8.9 |
+| Mostly cloudy recording, iPad, Scotland, 69 minutes before sunset | about 8° | 1.2 |
+
 ## References
 
 ### clear_midday__9to5mac_macos13.png

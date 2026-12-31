@@ -45,12 +45,20 @@ pub fn overcast(day: f32, wet: f32, heavy: f32, storm: f32, snow: f32) -> [Rgb; 
     })
 }
 
-/// The daytime sky below partly cloudy and mostly cloudy weather. More cloud makes Apple's
-/// paler, and in the end warm at the bottom. At night and in low sun cloud changes nothing.
-pub fn broken() -> [[Rgb; 4]; 2] {
-    const PARTLY: [u32; 4] = [0x2D6599, 0x386EA8, 0x4C84C1, 0x6FA4DE];
-    const MOSTLY: [u32; 4] = [0x20579D, 0x3D6FAE, 0x7B9AC1, 0xD7CDC3];
-    [PARTLY.map(hex), MOSTLY.map(hex)]
+/// The blue sky by the height of the sun, in degrees. It is deep blue under a high sun and
+/// paler below as the sun sinks, in the last two hours before sunset (`evening` 1) almost to
+/// cream. Broken cloud changes nothing: in one recording clear, partly cloudy and mostly cloudy
+/// are within 1 of 255 of each other. Fitted at 37 degrees and more, at 30, about 15, and 8.
+pub fn daylight(altitude: f32, evening: f32) -> [Rgb; 4] {
+    const HIGH: [u32; 4] = [0x054486, 0x1C5EA6, 0x387CC5, 0x5398E2];
+    const HALF: [u32; 4] = [0x05448A, 0x2466A9, 0x4C84C1, 0x6FA4DE];
+    const LOW: [u32; 4] = [0x06448A, 0x2365A7, 0x5890C6, 0x9BBFE2];
+    const LATE: [u32; 4] = [0x20579D, 0x3D6FAE, 0x7B9AC1, 0xD7CDC3];
+    let up = |from: f32, to: f32| ((altitude - from) / (to - from)).clamp(0.0, 1.0);
+    std::array::from_fn(|i| {
+        let low = blend(hex(LOW[i]), hex(LATE[i]), evening * (1.0 - up(9.0, 18.0)));
+        blend(blend(low, hex(HALF[i]), up(15.0, 30.0)), hex(HIGH[i]), up(30.0, 38.0))
+    })
 }
 
 pub fn hex(c: u32) -> Rgb {
