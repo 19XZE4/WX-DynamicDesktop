@@ -39,7 +39,7 @@ struct WxLight {
     float closed;       // 1 when no sky is left between the clouds
     float3 shade;       // the side turned away from it
     float glow;         // of a closed sky where the sun is behind it
-    float huge;         // 1 when the separate heaps are the large ones of a dry closed sky
+    float huge;         // 1 when the separate heaps are the few bright domes of a dry closed sky
     float heavy;        // 1 in heavy rain, whose clouds hang lowest
     float gaps;         // between separate heaps: open sky, or darker cloud farther up
     float shafts;       // of light that fall from drizzling cloud
@@ -77,7 +77,7 @@ WxLight wx_light() {
     // Flat torn bands: all there is of a lightly clouded sky, and what drizzle falls from.
     light.bands = max(cloud_mid, smoothstep(0.0, 0.35, cloud_low)) * (1.0 - 0.75 * light.puffs) * (1.0 - closed) * (1.0 - joined);
     light.bands = max(light.bands, drizzle);
-    light.bands_low = lerp(0.34, 0.23, drizzle);
+    light.bands_low = lerp(0.34, 0.205, drizzle);
     light.huge = closed * (1.0 - falls);
     light.gaps = 1.0 - closed * (0.15 + 0.85 * falls);
     light.wisps = smoothstep(0.5, 1.0, light.huge) * (1.0 - drizzle);
@@ -124,6 +124,12 @@ float2 wx_at(float x, float y, WxLight light, float scale, float low, float ends
 // Lets some clouds of a layer hang lower than others. It travels with the layer.
 float wx_uneven(float2 at, float scale, float reach) {
     return reach * (sin(6.2831853 * (at.x + 0.1)) + 0.6 * sin(6.2831853 * (3.0 * at.x + 0.4))) / scale;
+}
+
+// The two largest heaps of the texture, whole, and nothing of the others. See HEAPS in tools/cloudbake.
+float wx_domes(float u) {
+    float2 off = abs(frac(u - float2(0.10, 0.71) + 0.5) - 0.5) / float2(0.115, 0.122);
+    return 1.0 - smoothstep(0.92, 1.18, min(off.x, off.y));
 }
 
 // The texture ends just below its clouds. What is left there must not be drawn out downwards.
@@ -189,26 +195,27 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
         // through one would leave a cliff.
         [branch] if (j == 0 && light.puffs > 0.004) {
             for (int k = 0; k < 3; k++) {
-                float scale = k == 0 ? 0.80 : k == 1 ? 1.05 : 1.60;
-                float2 at = wx_at(x, uv.y, light, scale, k == 0 ? 0.22 : light.puffs_low, 0.93, k == 0 ? 0.95 : k == 1 ? 1.56 : 1.02, 0.37 + 0.25 * k);
+                float scale = k == 0 ? 0.80 : k == 1 ? 1.05 : 0.90;
+                float2 at = wx_at(x, uv.y, light, scale, k == 0 ? 0.27 : k == 1 ? light.puffs_low : 0.33, 0.86, k == 0 ? 0.95 : k == 1 ? 1.56 : 1.80, 0.37 + 0.25 * k);
                 float patch = cloud_shapes.SampleLevel(linear_wrap_u, float3(x * 0.19 - drift.x * (k == 0 ? 0.29 : 0.62) + 0.11 + 0.4 * k, 0.2 + 0.3 * k, 3), 3).b;
-                float show = smoothstep(0.0, 0.15, light.puffs) * (k == 0 ? 1.0 - light.far_bank : k == 1 ? 1.0 - light.huge : light.huge) * smoothstep(0.0, 0.5, 1.2 * light.puffs - light.gaps * (k == 0 ? 1.35 - 0.85 * day : k == 1 ? 0.92 - 0.39 * day * (1.0 - light.closed) - 0.14 * light.closed : 1.12) + 2.6 * light.gaps * (patch - 0.5));
+                float show = smoothstep(0.0, 0.15, light.puffs) * (k == 0 ? 1.0 - light.far_bank : k == 1 ? 1.0 - light.huge : light.huge) * smoothstep(0.0, 0.5, 1.2 * light.puffs - light.gaps * (k == 0 ? 1.35 - 1.15 * day : k == 1 ? 0.62 - 0.40 * day * (1.0 - light.closed) : 0.25) + 2.6 * light.gaps * (patch - 0.5));
                 [branch] if (show > 0.004) {
                     at.y += wx_uneven(at, scale, k == 0 ? 0.0 : 0.035 * (1.0 - 0.5 * light.closed));
                     float4 s = wx_boil(at, 0, swirl, 90.0, 0.010, wx_level(scale * light.large));
                     float a = s.a * show * wx_end(at);
-                    a *= melts;
-                    float3 color = lerp(wx_lit(s, light, place), behind, k == 0 ? 0.16 : 0.02);
+                    // The domes of a dry closed sky stand out bright, all the way down.
+                    a *= k == 2 ? wx_domes(at.x) * (1.0 - 0.45 * smoothstep(0.14, 0.32, uv.y / light.large)) : melts;
+                    float3 color = lerp(k == 2 ? wx_lit(s, light, place, -0.45, 1.15) : wx_lit(s, light, place), behind, k == 0 ? 0.16 : 0.02);
                     color += flash * (0.25 + s.b);
                     sum = wx_over(sum, float4(color * a, a));
                 }
             }
         }
     }
-    [branch] if (light.wisps > 0.004) sum = wx_bands(sum, float2(x, uv.y), light, place, swirl, behind, 0.42 * light.wisps, 0.33, 0.80, 0.0, 0.75, 0.57);
-    // The clouds are darkest right overhead, except in a closed sky without heavy rain or storm.
-    float open_top = lerp(0.45 - 0.37 * light.bank, 0.13, saturate(4.0 * day));
-    float closed_top = max(0.20 * light.heavy, 0.28 * thunder * (1.0 - day));
+    [branch] if (light.wisps > 0.004) sum = wx_bands(sum, float2(x, uv.y), light, place, swirl, behind, 0.24 * light.wisps, 0.33, 0.80, 0.0, 0.75, 0.57);
+    // The clouds are darkest right overhead, except in drizzle and snow.
+    float open_top = lerp(0.60 - 0.52 * light.bank, 0.13, saturate(4.0 * day));
+    float closed_top = max(max(0.20 * light.heavy, max(0.28 * light.wisps, 0.10 * smoothstep(0.2, 0.5, rain)) * day), 0.28 * thunder * (1.0 - day));
     sum.rgb *= 1.0 - float3(1.0, 0.97, 0.85) * lerp(open_top, closed_top, light.closed) * (1.0 - smoothstep(0.0, lerp(0.17, 0.11, max(day, light.closed)), uv.y / light.large));
     return sum;
 }
