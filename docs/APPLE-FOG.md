@@ -10,8 +10,8 @@ from screenshots, which are too red. Heights are fractions of the screen; speeds
 1. A gradient, brightest at 35 to 45% of the height by day.
 2. Banks that slide left, slower at the top. They end at 65 to 70% of the height in every recording.
 3. A thinner sheet at the same heights as the lower banks, about three times as fast.
-4. Banks add the same amount to red, green and blue, as pale cloud over a gradient does. By night about
-   half as much as by day.
+4. Banks add the same amount to red, green and blue, as pale cloud over a gradient does. By night less
+   than by day: ours uses 0.60 for fog, 0.36 for haze, 0.80 for dust, from a second reading of narrow areas.
 5. In haze and smoke by day, a sun whose red reaches farther out than its blue: excess over the air
    falls as exp(-(d/s)^2), s in screen heights for red, green, blue: haze .095 .072 .057, smoke .110 .082 .050.
 
@@ -39,6 +39,8 @@ Drawn with Wine, landscape, cut to a phone's width, at three moments (contrast: 
   top of fog is about 20% fast and of smoke and dust within 20%, because all share one ratio.
 - Contrast (15%): passes at most heights. Outside it: haze and smoke high up (Apple's is one moment, with
   the sun in it), single heights of the others.
+- How much of the picture the fast sheet makes up was lowered for haze and fog after an independent check
+  (PASS-FAIL.md): it stood out up to twice as much as in Apple's.
 - Feature size (10%): half-widths across are 0.04 to 0.06 of the height at ours and mostly 0.03 to 0.06 at
   Apple's; fog's banks near the middle are twice as broad in the one recording there is. Not settled.
 
@@ -69,5 +71,5 @@ Drawn with Wine, landscape, cut to a phone's width, at three moments (contrast: 
 The sun holds the top of haze and smoke still.
 
 ## Left
-- Independent check by "Compare every scene with Apple's", moving, and Nick's verdict.
+- Nick's verdict, moving.
 - A second recording of fog, smoke and dust by day, to tell what is Apple's from what is one moment.
