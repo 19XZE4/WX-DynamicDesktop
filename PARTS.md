@@ -1,6 +1,6 @@
 # How the app fits together
 
-`app.rs` runs one loop. For each monitor that is due a frame it builds a `Scene` from the
+`app.rs` `guard.rs` runs one loop. For each monitor that is due a frame it builds a `Scene` from the
 clock, the place and the weather, and hands it to `render.rs`, which draws it into a window
 that `desktop.rs` placed behind the icons.
 
@@ -8,7 +8,7 @@ Every file has one owner, the thread named here.
 
 | Part | Files | Owner |
 | --- | --- | --- |
-| Skeleton, merging to main | `app.rs` `render.rs` `shaders.rs` `usage.rs` `quality.rs` `measure.rs` `state.rs` `shot.rs` `main.rs` `compat.rs` `log.rs` `shaders/common.hlsl` `shaders/compose.hlsl` `ci/` `PARTS.md` `Cargo.toml` | Plan live weather wallpaper app |
+| Skeleton, merging to main | `app.rs` `guard.rs` `render.rs` `shaders.rs` `usage.rs` `quality.rs` `measure.rs` `state.rs` `shot.rs` `main.rs` `compat.rs` `log.rs` `shaders/common.hlsl` `shaders/compose.hlsl` `ci/` `PARTS.md` `Cargo.toml` | Plan live weather wallpaper app |
 | Desktop layer, monitors | `desktop.rs` `span.rs` | Fit the sky to every monitor |
 | Sky, sun, moon, stars, preview | `astro.rs` `sky/` `preview.rs` `shaders/sky.hlsl` `shaders/sky_light.hlsl` | Build day and night sky |
 | Clouds, weather picker | `shaders/weather.hlsl` `weather.rs` `assets/clouds.bin` `tools/cloudbake/` | Build animated clouds, rain and snow |
