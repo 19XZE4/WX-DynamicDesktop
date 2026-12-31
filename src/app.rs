@@ -617,7 +617,10 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             let _ = EndMenu();
             PostQuitMessage(0)
         }
-        WM_ENDSESSION if wp.0 != 0 => PostQuitMessage(0),
+        WM_ENDSESSION if wp.0 != 0 => {
+            let _ = EndMenu();
+            PostQuitMessage(0)
+        }
         _ if msg != 0 && msg == TASKBAR_CREATED.get() => {
             log::write("Explorer restarted");
             TRAY.with(|t| {

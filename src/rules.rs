@@ -52,6 +52,8 @@ pub struct Conditions {
     pub full_screen: bool,
     /// Paused from the tray menu.
     pub paused: bool,
+    /// Shown over Remote Desktop, where every frame is sent through the network.
+    pub remote: bool,
     pub on_battery: bool,
 }
 
@@ -59,7 +61,7 @@ impl Pace {
     pub fn choose(now: Conditions, covered: bool, battery: Battery) -> Pace {
         if now.away || now.full_screen {
             Pace::Stopped
-        } else if covered || now.paused {
+        } else if covered || now.paused || now.remote {
             Pace::Still
         } else if now.on_battery {
             match battery {
@@ -183,6 +185,9 @@ mod tests {
         assert_eq!(Pace::choose(battery, false, Battery::Still), Pace::Still);
         assert_eq!(Pace::choose(paused, false, Battery::Full), Pace::Still);
         assert_eq!(Pace::choose(battery, true, Battery::Full), Pace::Still);
+        let remote = Conditions { remote: true, ..Default::default() };
+        assert_eq!(Pace::choose(remote, false, Battery::Full), Pace::Still);
+        assert_eq!(Pace::choose(Conditions { on_battery: true, ..remote }, false, Battery::Full), Pace::Still);
         for unseen in [
             Conditions { away: true, ..battery },
             Conditions { full_screen: true, ..battery },
