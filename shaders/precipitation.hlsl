@@ -31,7 +31,7 @@ float3 wx_strike() {
 
 // Which bolt it is, and how far across the picture it sets out, 0 to 1.
 float wx_bolt_seed(float turn) {
-    return turn * 0.731 + 1.0;
+    return turn * 0.731 + 1.0 + left * 3.7;
 }
 
 float wx_bolt_start(float seed) {
@@ -267,7 +267,7 @@ Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) 
         float3 strike = wx_strike();
         float age = strike.y, struck = age - WX_LEADER;
         if (age < 0.0 || struck > WX_HOLD + WX_DIM) return wx_nothing();
-        float seed = wx_bolt_seed(strike.z) + left * 3.7;
+        float seed = wx_bolt_seed(strike.z);
         float twig = instance < WX_TRUNK ? -1.0 : floor((instance - WX_TRUNK) / (float)WX_TWIG);
         float n = twig < 0 ? WX_TRUNK : WX_TWIG;
         float k = twig < 0 ? instance : (instance - WX_TRUNK) % WX_TWIG;
