@@ -1,33 +1,37 @@
+# Windows minutes cost double, so: one machine per push, only when the app changed, and a
+# newer push cancels an older run.
 name: build
-on: [push]
+on:
+  push:
+    paths: ['src/**', 'shaders/**', 'assets/**', 'ci/**', 'Cargo.*', 'build.rs', '.cargo/**']
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      os: { type: string, required: true }
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   windows:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Server 2022 has the older desktop layout, Server 2025 the 24H2 one.
-          - { os: windows-2022, desktop: classic }
-          - { os: windows-2025, desktop: raised }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # Server 2025 has the 24H2 desktop layout; classic.yml asks for Server 2022.
+    runs-on: ${{ inputs.os || 'windows-2025' }}
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ inputs.os || 'windows-2025' }}-${{ hashFiles('Cargo.lock') }}
       - run: cargo build --release --locked
       - run: cargo test --release --locked
       - name: Try it on this desktop
         shell: pwsh
         run: ./ci/desktop-test.ps1 -Exe target/release/wx-dynamicdesktop.exe -Out shots
       - name: Draw the sample skies
-        if: always() && matrix.desktop == 'raised'
+        if: always() && !inputs.os
         shell: pwsh
         run: ./ci/samples.ps1 -Exe target/release/wx-dynamicdesktop.exe
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: ${{ matrix.desktop }}
-          path: |
-            shots
-            target/release/wx-dynamicdesktop.exe
