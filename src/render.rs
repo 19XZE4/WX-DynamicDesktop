@@ -28,6 +28,8 @@ const _: () = assert!(size_of::<Uniforms>() % 16 == 0 && size_of::<Paint>() % 16
 const CLOUDS_EVERY: Duration = Duration::from_millis(50);
 /// ...unless they would jump by more than this many pixels.
 const CLOUDS_STEP: f32 = 1.5;
+/// Fog is so soft that it is drawn only this many pixels high, or wide on a vertical monitor.
+const FOG_SIZE: u32 = 270;
 /// How long everything to do with clouds is kept once the sky is clear. Long enough that
 /// changeable weather does not load it over and over.
 const KEEP_CLOUDS: Duration = Duration::from_secs(300);
@@ -94,10 +96,11 @@ struct Canvas {
     quality: Quality,
     target: ID3D11RenderTargetView,
     clouds: RefCell<Option<Clouds>>,
+    fog: RefCell<Option<Clouds>>,
     started: Cell<bool>,
 }
 
-/// The finished clouds of one canvas, at a lower resolution.
+/// The finished clouds or fog of one canvas, at a lower resolution.
 struct Clouds {
     target: ID3D11RenderTargetView,
     view: ID3D11ShaderResourceView,
@@ -117,6 +120,7 @@ pub struct Surface {
 struct Programs {
     vs: ID3D11VertexShader,
     ps_clouds: ID3D11PixelShader,
+    ps_fog: ID3D11PixelShader,
     ps_compose: ID3D11PixelShader,
     vs_particles: ID3D11VertexShader,
     ps_particles: ID3D11PixelShader,
@@ -134,10 +138,11 @@ impl Programs {
             unsafe { device.CreatePixelShader(code, None, Some(&mut made))? };
             Ok(made.unwrap())
         };
-        let [vs, ps_clouds, ps_compose, vs_particles, ps_particles] = code;
+        let [vs, ps_clouds, ps_fog, ps_compose, vs_particles, ps_particles] = code;
         Ok(Programs {
             vs: vertex(vs)?,
             ps_clouds: pixel(ps_clouds)?,
+            ps_fog: pixel(ps_fog)?,
             ps_compose: pixel(ps_compose)?,
             vs_particles: vertex(vs_particles)?,
             ps_particles: pixel(ps_particles)?,
@@ -270,9 +275,9 @@ impl Renderer {
     pub fn image(&self, width: u32, height: u32, scene: &Scene) -> Result<Vec<u8>> {
         let size = (width, height);
         let texture =
-            self.texture(size, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET.0 as u32, 0)?;
+            self.texture(size, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET.0 as u32, 0, DXGI_FORMAT_B8G8R8A8_UNORM)?;
         self.paint(&self.canvas(&texture, size)?, scene)?;
-        let copy = self.texture(size, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32)?;
+        let copy = self.texture(size, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32, DXGI_FORMAT_B8G8R8A8_UNORM)?;
         let mut out = Vec::with_capacity((width * height * 4) as usize);
         unsafe {
             self.context.CopyResource(&copy, &texture);
@@ -293,6 +298,7 @@ impl Renderer {
         usage: D3D11_USAGE,
         bind: u32,
         cpu: u32,
+        format: DXGI_FORMAT,
     ) -> Result<ID3D11Texture2D> {
         let mut texture = None;
         unsafe {
@@ -302,7 +308,7 @@ impl Renderer {
                     Height: size.1,
                     MipLevels: 1,
                     ArraySize: 1,
-                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    Format: format,
                     SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
                     Usage: usage,
                     BindFlags: bind,
@@ -324,14 +330,15 @@ impl Renderer {
             quality: self.quality(),
             target: target.unwrap(),
             clouds: RefCell::new(None),
+            fog: RefCell::new(None),
             started: Cell::new(false),
         })
     }
 
-    /// Somewhere to draw clouds, of this size.
-    fn clouds(&self, size: (u32, u32)) -> Result<Clouds> {
+    /// Somewhere to draw clouds or fog, of this size.
+    fn clouds(&self, size: (u32, u32), format: DXGI_FORMAT) -> Result<Clouds> {
         let bind = D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0;
-        let texture = self.texture(size, D3D11_USAGE_DEFAULT, bind as u32, 0)?;
+        let texture = self.texture(size, D3D11_USAGE_DEFAULT, bind as u32, 0, format)?;
         let (mut target, mut view) = (None, None);
         unsafe {
             self.device.CreateRenderTargetView(&texture, None, Some(&mut target))?;
@@ -377,28 +384,66 @@ impl Renderer {
         Ok(Some(view.clone()))
     }
 
-    /// Brings the canvas's clouds up to date. None when there are none to show.
-    fn draw_clouds(&self, canvas: &Canvas, scene: &Scene) -> Result<Option<ID3D11ShaderResourceView>> {
-        let mut kept = canvas.clouds.borrow_mut();
+    /// Brings the canvas's clouds and fog up to date. None for what there is none of.
+    fn draw_clouds(&self, canvas: &Canvas, scene: &Scene) -> Result<[Option<ID3D11ShaderResourceView>; 2]> {
+        let w = &scene.weather;
+        let (cloudy, foggy) = (weather::clouds_showing(w), weather::air(w) > weather::AIR_NONE);
         // The first picture must be complete; after that, clouds fade in, so they can wait.
-        let shapes = if weather::clouds_showing(&scene.weather) {
-            self.shapes(!canvas.started.get())?
-        } else {
-            None
-        };
-        let Some(shapes) = shapes else {
+        let shapes = if cloudy || foggy { self.shapes(!canvas.started.get())? } else { None };
+        for kept in [&canvas.clouds, &canvas.fog] {
+            let mut kept = kept.borrow_mut();
             if kept.as_ref().is_some_and(|c| c.used.elapsed() > KEEP_CLOUDS) {
                 *kept = None;
             }
+        }
+        let Some(shapes) = shapes else {
             let mut shapes = self.shapes.borrow_mut();
             if matches!(&*shapes, Shapes::Ready { used, .. } if used.elapsed() > KEEP_CLOUDS) {
                 *shapes = Shapes::Absent;
             }
-            return Ok(None);
+            return Ok([None, None]);
         };
-        let size = canvas.quality.cloud_size(canvas.size);
+        let clouds = if cloudy {
+            let size = canvas.quality.cloud_size(canvas.size);
+            // Rain, snow and fog need more frames than the clouds behind them. Without those
+            // the pace is set by the clouds themselves.
+            let slow = (w.rain > 0.0 || w.snow > 0.0 || foggy) && !crate::precipitation::flashing(w);
+            let program = &self.programs.ps_clouds;
+            Some(self.draw_soft(&canvas.clouds, size, DXGI_FORMAT_B8G8R8A8_UNORM, program, slow, &shapes, canvas, scene)?)
+        } else {
+            None
+        };
+        let fog = if foggy {
+            let (width, height) = canvas.size;
+            let short = width.min(height);
+            let least = FOG_SIZE.min(short);
+            let small = |side: u32| ((side as u64 * least as u64 + short as u64 / 2) / short as u64) as u32;
+            // Finer than 8 bits: it is enlarged a lot, which would show as bands.
+            let format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            let size = (small(width), small(height));
+            Some(self.draw_soft(&canvas.fog, size, format, &self.programs.ps_fog, false, &shapes, canvas, scene)?)
+        } else {
+            None
+        };
+        Ok([clouds, fog])
+    }
+
+    /// Draws clouds or fog, or with `slow` leaves them as they are while hardly anything moved.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_soft(
+        &self,
+        kept: &RefCell<Option<Clouds>>,
+        size: (u32, u32),
+        format: DXGI_FORMAT,
+        program: &ID3D11PixelShader,
+        slow: bool,
+        shapes: &ID3D11ShaderResourceView,
+        canvas: &Canvas,
+        scene: &Scene,
+    ) -> Result<ID3D11ShaderResourceView> {
+        let mut kept = kept.borrow_mut();
         if kept.is_none() {
-            *kept = Some(self.clouds(size)?);
+            *kept = Some(self.clouds(size, format)?);
         }
         let clouds = kept.as_mut().unwrap();
         clouds.used = Instant::now();
@@ -406,19 +451,17 @@ impl Renderer {
             let step = (scene.drift[0] - drift[0]).hypot(scene.drift[1] - drift[1]);
             at.elapsed() < CLOUDS_EVERY && step * canvas.size.0.min(canvas.size.1) as f32 * 16.0 / 9.0 < CLOUDS_STEP
         });
-        let w = &scene.weather;
-        let foggy = w.fog + w.haze + w.smoke + w.dust > 0.01;
-        if !fresh || foggy || crate::precipitation::flashing(w) {
+        if !fresh || !slow {
             unsafe {
-                // The finished clouds cannot be read while they are being drawn.
-                self.context.PSSetShaderResources(0, Some(&[None, Some(shapes)]));
-                self.pass(&clouds.target, size, &self.programs.ps_clouds, scene);
+                // Neither can be read while it is being drawn.
+                self.context.PSSetShaderResources(0, Some(&[None, Some(shapes.clone()), None]));
+                self.pass(&clouds.target, size, program, scene);
                 // Direct3D silently refuses a texture that is still the target, so let go.
                 self.context.OMSetRenderTargets(None, None);
             }
             clouds.drawn = Some((Instant::now(), scene.drift));
         }
-        Ok(Some(clouds.view.clone()))
+        Ok(clouds.view.clone())
     }
 
     /// The time the graphics card has spent drawing so far, and on how many frames.
@@ -485,9 +528,9 @@ impl Renderer {
             c.VSSetConstantBuffers(0, Some(&buffers));
             c.PSSetConstantBuffers(0, Some(&buffers));
             c.PSSetSamplers(0, Some(&[Some(self.clamp.clone()), Some(self.wrap_u.clone())]));
-            // With nothing bound the shader reads zeros, which is a sky without clouds.
-            let clouds = self.draw_clouds(canvas, scene)?;
-            c.PSSetShaderResources(0, Some(&[clouds, None]));
+            // With nothing bound the shader reads zeros, which is a sky without clouds or fog.
+            let [clouds, fog] = self.draw_clouds(canvas, scene)?;
+            c.PSSetShaderResources(0, Some(&[clouds, None, fog]));
             self.pass(&canvas.target, canvas.size, &self.programs.ps_compose, scene);
             if particles > 0 {
                 c.OMSetBlendState(&self.premultiplied, None, u32::MAX);
@@ -523,7 +566,7 @@ impl Renderer {
             thunder: weather.thunder,
             star_angle: sky.star_angle,
             drift: scene.drift,
-            wind: crate::state::screen_wind(weather),
+            wind: crate::state::screen_wind(weather, sky.morning_on_left),
             lightning: scene.lightning as u32 as f32,
             ground: scene.ground,
             unused: 0.0,

@@ -130,8 +130,9 @@ fn start(control: HWND) {
         if let Err(error) = WTSRegisterSessionNotification(control, NOTIFY_FOR_THIS_SESSION) {
             crate::log::write(&format!("cannot tell when the PC is locked: {error}"));
         }
-        // Windows answers each of these at once with the current state.
-        for setting in [GUID_CONSOLE_DISPLAY_STATE, GUID_ACDC_POWER_SOURCE] {
+        // Windows answers each of these at once with the current state. The display is this
+        // session's own: the PC's screen can be off while someone looks on over Remote Desktop.
+        for setting in [GUID_SESSION_DISPLAY_STATUS, GUID_ACDC_POWER_SOURCE] {
             let _ = RegisterPowerSettingNotification(
                 HANDLE(control.0),
                 &setting,
@@ -177,13 +178,23 @@ pub unsafe fn on_message(control: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
             let setting = &*(lp.0 as *const POWERBROADCAST_SETTING);
             if setting.DataLength as usize >= size_of::<u32>() {
                 let value = (&raw const setting.Data).cast::<u32>().read_unaligned();
-                if setting.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
+                if setting.PowerSetting == GUID_SESSION_DISPLAY_STATUS {
                     // 0 is off, 1 on, 2 dimmed.
                     note(&DISPLAY_OFF, value == 0, "display off");
                 } else if setting.PowerSetting == GUID_ACDC_POWER_SOURCE {
                     // 0 is mains, 1 battery, 2 a short-lived source such as a UPS.
                     note(&ON_BATTERY, value != 0, "on battery");
                 }
+            }
+        }
+        // The plug can change while the PC sleeps, when nobody is told.
+        WM_POWERBROADCAST
+            if matches!(wp.0 as u32, PBT_APMPOWERSTATUSCHANGE | PBT_APMRESUMEAUTOMATIC) =>
+        {
+            let mut power = SYSTEM_POWER_STATUS::default();
+            // 0 is unplugged, 1 plugged in, 255 unknown.
+            if GetSystemPowerStatus(&mut power).is_ok() && power.ACLineStatus <= 1 {
+                note(&ON_BATTERY, power.ACLineStatus == 0, "on battery");
             }
         }
         _ => {}
@@ -330,4 +341,34 @@ fn monitor_info() -> MONITORINFO {
 
 fn area(r: RECT) -> Area {
     Area { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What Windows sends when the power source changes.
+    fn plug(source: u32) {
+        #[repr(C)]
+        struct Message(windows::core::GUID, u32, u32);
+        let message = Message(GUID_ACDC_POWER_SOURCE, 4, source);
+        let lp = LPARAM(&message as *const Message as isize);
+        let wp = WPARAM(PBT_POWERSETTINGCHANGE as usize);
+        unsafe { on_message(HWND::default(), WM_POWERBROADCAST, wp, lp) };
+    }
+
+    #[test]
+    fn unplugging_freezes_and_plugging_in_resumes_at_once() {
+        let settings = Settings::default();
+        let pace = || Pace::choose(conditions(), false, settings.battery);
+        changed();
+        assert_eq!(pace(), Pace::Full);
+        plug(1);
+        assert!(changed(), "every monitor is asked again in the next turn of the loop");
+        assert_eq!(pace(), Pace::Still);
+        assert!(!changed());
+        plug(0);
+        assert!(changed());
+        assert_eq!(pace(), Pace::Full);
+    }
 }

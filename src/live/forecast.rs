@@ -103,6 +103,21 @@ fn strength(amount: f32, scale: f32, most: f32) -> f32 {
     ((amount / scale).ln_1p() / (most / scale).ln_1p()).min(1.0)
 }
 
+/// The least rain and snow, in mm of water per hour, that a weather code stands for.
+fn least(code: u32) -> (f32, f32) {
+    match code {
+        51 | 56 | 61 | 66 | 80 => (0.1, 0.0),
+        53 | 95 | 96 => (0.5, 0.0),
+        55 | 57 => (1.0, 0.0),
+        63 | 67 | 81 | 97 | 99 => (2.0, 0.0),
+        65 | 82 => (5.0, 0.0),
+        71 | 77 | 85 => (0.0, 0.1),
+        73 => (0.0, 0.3),
+        75 | 86 => (0.0, 1.1),
+        _ => (0.0, 0.0),
+    }
+}
+
 fn hour(get: &dyn Fn(&str) -> Option<f32>) -> Hour {
     let code = get("weather_code").unwrap_or(0.0) as u32;
     let cover = |name| get(name).map(|v| (v / 100.0).clamp(0.0, 1.0));
@@ -115,13 +130,13 @@ fn hour(get: &dyn Fn(&str) -> Option<f32>) -> Hour {
     let mut rain = (get("rain").unwrap_or(0.0) + get("showers").unwrap_or(0.0)).max(0.0);
     // Snowfall is given as cm of fresh snow; 7 cm of it is 10 mm of water.
     let mut snow = (get("snowfall").unwrap_or(0.0) * 10.0 / 7.0).max(0.0);
-    // Amounts are rounded, so the lightest rain and snow can read as none at all.
-    if matches!(code, 51..=67 | 80..=82) && rain + snow < 0.1 {
-        rain = 0.1;
+    // Amounts are rounded, and some models leave them out, so what the code promises can
+    // read as next to nothing. A storm that comes with snow needs no rain as well.
+    let (least_rain, least_snow) = least(code);
+    if !(code >= 95 && snow > 0.0) {
+        rain = rain.max(least_rain);
     }
-    if matches!(code, 71..=77 | 85..=86) && snow < 0.1 {
-        snow = 0.1;
-    }
+    snow = snow.max(least_snow);
 
     let falls = rain + snow > 0.0;
     let (rain, snow) = (strength(rain, 0.5, 12.0), strength(snow, 0.2, 2.5));
@@ -246,5 +261,157 @@ mod tests {
             json!({"hourly": {"time": [0, 5], "weather_code": [0, 0]}})] {
             assert!(Forecast::parse(&bad).is_err());
         }
+    }
+
+    /// What a person expects to see for every code in Open-Meteo's list, first with figures
+    /// that belong to it, then with the amounts missing, as some models send them.
+    #[test]
+    fn every_weather_code_looks_like_its_name() {
+        // Code, cover %, low, middle, high, rain mm, showers mm, snowfall cm, visibility m, humidity %
+        let codes: [(u32, [f32; 9]); 28] = [
+            (0, [5., 5., 0., 0., 0., 0., 0., 30000., 60.]),
+            (1, [30., 25., 5., 0., 0., 0., 0., 25000., 65.]),
+            (2, [60., 55., 10., 5., 0., 0., 0., 24000., 70.]),
+            (3, [100., 80., 90., 50., 0., 0., 0., 20000., 75.]),
+            (45, [100., 100., 0., 0., 0., 0., 0., 24000., 99.]),
+            (48, [30., 30., 0., 0., 0., 0., 0., 300., 99.]),
+            (51, [100., 90., 60., 0., 0.2, 0., 0., 12000., 92.]),
+            (53, [100., 95., 80., 0., 0.7, 0., 0., 8000., 94.]),
+            (55, [100., 100., 90., 0., 1.1, 0., 0., 5000., 96.]),
+            (56, [100., 90., 60., 0., 0.2, 0., 0., 9000., 95.]),
+            (57, [100., 100., 90., 0., 1.1, 0., 0., 4000., 97.]),
+            (61, [100., 80., 100., 90., 1.6, 0., 0., 11000., 92.]),
+            (63, [100., 90., 100., 90., 4.0, 0., 0., 7000., 95.]),
+            (65, [100., 100., 100., 90., 9.0, 0., 0., 3000., 97.]),
+            (66, [100., 90., 100., 90., 1.6, 0., 0., 7000., 95.]),
+            (67, [100., 100., 100., 90., 8.0, 0., 0., 3000., 97.]),
+            (71, [100., 80., 100., 90., 0., 0., 0.14, 6000., 92.]),
+            (73, [100., 90., 100., 90., 0., 0., 0.5, 2000., 94.]),
+            (75, [100., 100., 100., 90., 0., 0., 1.4, 400., 96.]),
+            (77, [100., 100., 20., 0., 0., 0., 0.07, 5000., 92.]),
+            (80, [45., 40., 20., 0., 0., 0.8, 0., 20000., 80.]),
+            (81, [65., 60., 30., 10., 0., 4.0, 0., 12000., 85.]),
+            (82, [95., 80., 70., 60., 0., 12.0, 0., 5000., 92.]),
+            (85, [45., 40., 20., 0., 0., 0., 0.14, 9000., 85.]),
+            (86, [90., 80., 60., 0., 0., 0., 1.4, 900., 93.]),
+            (95, [60., 40., 50., 60., 0., 3.0, 0., 15000., 85.]),
+            (96, [80., 60., 60., 80., 0., 4.0, 0., 12000., 88.]),
+            (99, [100., 90., 90., 100., 0., 12.0, 0., 6000., 93.]),
+        ];
+        // Heavy storms without hail come as 97; everything else about them is like 99.
+        let heavy_storm = (97, codes[27].1);
+        let mut strengths = std::collections::HashMap::new();
+        for amounts in [true, false] {
+            for (code, v) in codes.into_iter().chain([heavy_storm]) {
+                let amount = |i: usize| if amounts { json!([v[i], v[i]]) } else { json!(null) };
+                let both = |i: usize| json!([v[i], v[i]]);
+                let now = made(json!({
+                    "time": [0, 3600], "weather_code": [code, code], "cloud_cover": both(0),
+                    "cloud_cover_low": both(1), "cloud_cover_mid": both(2), "cloud_cover_high": both(3),
+                    "rain": amount(4), "showers": amount(5), "snowfall": amount(6),
+                    "visibility": both(7), "relative_humidity_2m": both(8),
+                })).at(1800.0).unwrap();
+                let seen = format!("code {code}, amounts {amounts}: {now:?}");
+                let wet = matches!(code, 51..=67 | 80..=82 | 95..=99);
+                let white = matches!(code, 71..=77 | 85 | 86);
+                assert_eq!((now.rain > 0.0, now.snow > 0.0), (wet, white), "{seen}");
+                assert_eq!(now.thunder > 0.0, code >= 95, "{seen}");
+                assert_eq!(now.fog >= 0.6, matches!(code, 45 | 48), "{seen}");
+                assert!(now.haze + now.smoke + now.dust < 0.3, "{seen}");
+                let low = match code {
+                    0 => 0.0..0.05,
+                    1 => 0.1..0.4,
+                    2 => 0.4..0.7,
+                    48 => 0.2..0.4, // Fog under an open sky.
+                    80 | 81 | 85 => 0.6..0.85, // Showers leave some blue.
+                    _ => 0.8..1.01,
+                };
+                assert!(low.contains(&now.cloud_low), "{seen}");
+                strengths.insert((amounts, code), now.rain.max(now.snow));
+            }
+            let steps = [
+                [51, 53, 55], [51, 56, 57], [61, 63, 65], [61, 66, 67], [71, 73, 75], [77, 73, 75],
+                [80, 81, 82], [71, 85, 86], [80, 95, 97], [80, 96, 99],
+            ];
+            for [light, more, most] in steps {
+                let of = |code| strengths[&(amounts, code)];
+                assert!(of(light) <= of(more) && of(more) < of(most), "{light} {more} {most}: {amounts}");
+            }
+            // As heavy as the picker's "Rain", "Heavy rain" and "Snow" at least look.
+            for (code, least) in [(63, 0.45), (65, 0.7), (82, 0.7), (75, 0.6), (86, 0.6), (99, 0.45)] {
+                assert!(strengths[&(amounts, code)] >= least, "{code}: {:?}", strengths[&(amounts, code)]);
+            }
+        }
+    }
+
+    #[test]
+    fn no_code_rains_from_an_open_sky() {
+        for code in 0..=99 {
+            for (rain, snowfall) in [(0.0, 0.0), (0.3, 0.0), (0.0, 0.2), (20.0, 5.0)] {
+                let now = made(json!({
+                    "time": [0, 3600], "weather_code": [code, code], "cloud_cover": [10, 10],
+                    "rain": [rain, rain], "snowfall": [snowfall, snowfall],
+                })).at(1800.0).unwrap();
+                let falls = now.rain.max(now.snow).max(now.thunder);
+                assert!(falls == 0.0 || now.cloud_low > 0.7, "code {code}: {now:?}");
+                assert!(now.rain <= 1.0 && now.snow <= 1.0 && now.cloud_low <= 1.0, "code {code}: {now:?}");
+            }
+        }
+    }
+
+    /// What reaches the screen, second by second, through every hour, midnight and the end
+    /// of the forecast.
+    #[test]
+    fn the_picture_never_jumps() {
+        let real: Value = serde_json::from_str(include_str!("testdata/forecast.json")).unwrap();
+        let wild = json!({ "hourly": {
+            "time": (0..12).map(|h| h * 3600).collect::<Vec<_>>(),
+            "weather_code": [0, 97, 0, 45, 75, 3, 80, 65, 0, 48, 86, 95],
+            "cloud_cover": [0, 100, 0, 100, 100, 100, 40, 100, 0, 0, 100, 60],
+            "visibility": [40000, 5000, 40000, 100, 300, 20000, 20000, 4000, 40000, 100, 800, 9000],
+            "relative_humidity_2m": [40, 95, 40, 99, 95, 80, 80, 95, 40, 99, 90, 90],
+        }});
+        for json in [real, wild] {
+            let forecast = Forecast::parse(&json).unwrap();
+            let mut blend = crate::state::Blend::default();
+            let mut before = None;
+            for second in 0..(forecast.hours.len() + 1) * 3600 {
+                let target = forecast.at(forecast.start + second as f64).unwrap_or_default();
+                let now = blend.step(target, true, 1.0, 1.0);
+                let values = |c: &Conditions| [
+                    c.cloud_low, c.cloud_mid, c.cloud_high, c.fog, c.haze, c.rain, c.snow, c.thunder,
+                ];
+                let last = values(&before.replace(now).unwrap_or(now));
+                for (old, new) in last.into_iter().zip(values(&now)) {
+                    assert!((new - old).abs() < 0.012, "second {second}: {old} to {new}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn refuses_replies_that_are_not_a_forecast() {
+        let read = |body: &str| Forecast::parse(&serde_json::from_str(body).ok()?).ok();
+        for bad in [
+            "", "null", "[]", "\"ok\"",
+            "<!DOCTYPE html><html><body>Sign in to the hotel Wi-Fi</body></html>",
+            r#"{"error":true,"reason":"Minutely API request limit exceeded. Please try again in one minute."}"#,
+        ] {
+            assert!(read(bad).is_none(), "{bad}");
+        }
+        let whole = include_str!("testdata/forecast.json").trim_end();
+        assert!(read(whole).is_some());
+        for end in (0..whole.len()).step_by(7).filter(|&end| whole.is_char_boundary(end)) {
+            assert!(read(&whole[..end]).is_none(), "cut off after {end}");
+        }
+    }
+
+    #[test]
+    fn asks_for_a_place_to_within_a_kilometre() {
+        let asked = path(&Place { latitude: 45.52345, longitude: -122.67621 });
+        assert!(asked.starts_with("/v1/forecast?latitude=45.52&longitude=-122.68&"), "{asked}");
+        assert!(!asked.contains(' ') && asked.contains("&timeformat=unixtime&"));
+        let asked = air::path(&Place { latitude: 45.52345, longitude: -122.67621 });
+        assert!(asked.contains("latitude=45.52&longitude=-122.68&"), "{asked}");
     }
 }

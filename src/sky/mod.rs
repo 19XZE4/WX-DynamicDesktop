@@ -70,17 +70,18 @@ fn cover(w: &Conditions) -> (f32, f32) {
 }
 
 /// How long a picture of this sky can stay up before a new one is worth drawing: smooth
-/// for a shooting star, a few frames a second for twinkling and the sun's slow shimmer.
+/// for a shooting star, a few frames a second for twinkling and the sun's slow shimmer. The
+/// mist is so soft that in a second nothing changes by more than 1 of the 255 levels.
 pub fn frame_time(celestial: &Celestial, weather: &Conditions, time: f32) -> Duration {
     let p = paint(celestial, weather, time);
     // Looks a little ahead, so that the slow pace cannot sleep through a shooting star.
     let soon = meteor(time + 0.1).1 > 0.0 || p.meteor_light > 0.0;
-    Duration::from_millis(if soon && p.stars > 0.6 {
-        16
-    } else if p.stars > 0.02 || p.sun_disc > 0.02 || p.mist > 0.02 {
-        83
+    Duration::from_micros(if soon && p.stars > 0.6 {
+        16_667
+    } else if p.stars > 0.02 || p.sun_disc > 0.02 {
+        83_333
     } else {
-        1000
+        1_000_000
     })
 }
 
@@ -125,7 +126,8 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
         sun_pos: look.sun,
         moon_pos: moon_place(sky.moon),
         sun_color: look.sun_color,
-        sun_disc: look.disc * clear,
+        // It rises and sinks out of sight, and shows once it is near its place.
+        sun_disc: smooth(0.55, 1.0, look.disc) * clear,
         moon_lit: moon_lit(sky.sun, sky.moon),
         // No moon by day, as in Apple's. It fades out between sunrise and morning.
         moon_disc: moon_up * clear * (1.0 - 0.62 * day) * (1.0 - smooth(0.45, 0.80, day)),
@@ -219,10 +221,14 @@ fn glare(time: f32) -> Glare {
 fn moon_lit(sun: [f32; 3], m: [f32; 3]) -> [f32; 3] {
     let along = dot(sun, m);
     let across: [f32; 3] = std::array::from_fn(|i| sun[i] - along * m[i]);
-    // Rightwards seen while facing the moon. Straight overhead that has no meaning, so the
-    // screen's own right is used there.
-    let length = (m[0] * m[0] + m[2] * m[2]).sqrt();
-    let right = if length < 0.05 { [1.0, 0.0, 0.0] } else { [m[2] / length, 0.0, -m[0] / length] };
+    // Rightwards seen while facing the moon. A moon that passes nearly overhead would turn over
+    // in a moment there, so high up it is taken to stay a little in front of the viewer.
+    let high = smooth(0.50, 0.86, m[1]);
+    let ahead = m[2] + (m[2].max(0.15) - m[2]) * high;
+    let tilt = m[0] * (ahead - m[2]);
+    let right = [ahead - tilt * m[0], -tilt * m[1], -m[0] - tilt * m[2]];
+    let length = dot(right, right).sqrt().max(1e-6);
+    let right = right.map(|v| v / length);
     let up = [
         m[1] * right[2] - m[2] * right[1],
         m[2] * right[0] - m[0] * right[2],
@@ -278,9 +284,9 @@ mod tests {
     #[test]
     fn scenes_change_smoothly() {
         for (latitude, longitude) in
-            [(51.5, 0.0), (40.7, -74.0), (-33.9, 151.2), (69.6, 18.9), (1.3, 103.8)]
+            [(51.5, 0.0), (40.7, -74.0), (-33.9, 151.2), (69.6, 18.9), (1.3, 103.8), (62.5, 17.0), (78.2, 180.0), (-90.0, 0.0)]
         {
-            for start in [1798700000.0, 1782000000.0, 1790000000.0] {
+            for start in [1798700000.0, 1782000000.0, 1790000000.0, 1777000000.0] {
                 let day: Vec<Paint> = (0..4320)
                     .map(|step| clear(start + step as f64 * 20.0, latitude, longitude))
                     .collect();
@@ -295,7 +301,7 @@ mod tests {
                     let strengths = |p: &Paint| {
                         [p.stars, p.sun_disc, p.sun_glow, p.moon_disc, p.moonlight, p.sun_low, p.beams, p.lens, p.mist]
                     };
-                    assert!(far(&strengths(a), &strengths(b)) < 0.004, "strengths {at}");
+                    assert!(far(&strengths(a), &strengths(b)) < 0.008, "strengths {at}");
                     assert!(far(&a.sun_pos, &b.sun_pos) < 0.004, "sun {at}");
                 }
             }
@@ -359,12 +365,52 @@ mod tests {
     }
 
     #[test]
+    fn draws_only_as_often_as_the_sky_needs() {
+        let mut sky = celestial(1805889600.0, Place { latitude: 50.0, longitude: 0.0 });
+        let star = next_meteor(0.0);
+        for (scene, quiet, falling) in [
+            (scenes::NIGHT, 83, 16), (scenes::DUSK, 83, 83), (scenes::MIDDAY, 83, 83), (scenes::GOLDEN, 1000, 1000),
+        ] {
+            sky.scenes = std::array::from_fn(|i| (i == scene) as u8 as f32);
+            sky.moon = [0.0, -1.0, 0.0];
+            let pace = |time| frame_time(&sky, &Conditions::default(), time).as_millis();
+            assert_eq!(pace(0.0), quiet, "{}", scenes::NAMES[scene]);
+            // From just before a shooting star until it has gone.
+            for tenth in 0..9 {
+                assert_eq!(pace(star + tenth as f32 * 0.1), falling, "{} {tenth}", scenes::NAMES[scene]);
+            }
+            assert_eq!(pace(star + 1.1), quiet);
+        }
+    }
+
+    #[test]
     fn the_moon_is_lit_from_the_side_the_sun_is_on() {
         // First quarter over the north, 2027-01-15, evening: lit on the right.
         let p = clear(1800039600.0, 50.0, 0.0);
         assert!(p.moon_lit[0] > 0.6 && p.moon_lit[2].abs() < 0.4, "{:?}", p.moon_lit);
         // The same evening from the south it is lit on the left.
         assert!(clear(1800039600.0, -50.0, 0.0).moon_lit[0] < -0.4);
+    }
+
+    /// A moon that goes through the zenith turns there, but takes its time.
+    #[test]
+    fn the_moon_turns_slowly_overhead() {
+        let mut highest = 0.0f32;
+        for (latitude, longitude) in [(21.3, -157.8), (25.8, -80.2), (1.3, 103.8), (-12.0, -77.0)] {
+            let mut before = [0.0; 3];
+            for step in 0..30 * 1440 {
+                let sky = celestial(1798761600.0 + step as f64 * 60.0, Place { latitude, longitude });
+                let lit = moon_lit(sky.sun, sky.moon);
+                assert!((dot(lit, lit) - 1.0).abs() < 1e-3);
+                let far = lit.iter().zip(before).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+                if step > 0 && sky.moon[1] > 0.0 {
+                    assert!(far < 0.05, "{latitude} minute {step}: {before:?} {lit:?}");
+                }
+                highest = highest.max(sky.moon[1]);
+                before = lit;
+            }
+        }
+        assert!(highest > 0.999);
     }
 
     #[test]
@@ -376,6 +422,17 @@ mod tests {
         assert!(paint(&noon, &overcast, 0.0).sun_disc < 0.01);
         assert!(paint(&midnight, &Conditions::default(), 0.0).stars > 0.6);
         assert!(paint(&midnight, &overcast, 0.0).stars < 0.01);
+    }
+
+    #[test]
+    fn only_stars_and_the_sun_need_more_than_a_frame_a_second() {
+        let mut sky = celestial(0.0, Place { latitude: 40.0, longitude: 0.0 });
+        for scene in 0..scenes::COUNT {
+            sky.scenes = std::array::from_fn(|i| (i == scene) as u8 as f32);
+            let calm = frame_time(&sky, &Conditions::default(), 0.0) >= Duration::from_secs(1);
+            let expected = [scenes::SUNRISE, scenes::GOLDEN, scenes::SUNSET].contains(&scene);
+            assert_eq!(calm, expected, "{}", scenes::NAMES[scene]);
+        }
     }
 
     #[test]

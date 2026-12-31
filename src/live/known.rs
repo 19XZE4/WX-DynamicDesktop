@@ -119,6 +119,10 @@ impl Known {
         if self.running || waiting {
             return None;
         }
+        if unix - self.next > REFRESH {
+            // The PC slept or was paused. Its Wi-Fi may need a minute, not another half hour.
+            self.failures = 0;
+        }
         self.running = true;
         let fresh = (0.0..RELOCATE).contains(&(unix - self.located_at));
         let locate = self.city.is_none() && (self.place.is_none() || !fresh);
@@ -291,5 +295,28 @@ mod tests {
         known.due(T);
         known.finish(fetched(LEEDS, 10), T);
         assert!(known.due(T - 86_400.0).is_some());
+    }
+
+    #[test]
+    fn asks_twice_an_hour_at_most_and_soon_after_sleep() {
+        let fetches = |online: bool| {
+            let mut known = Known::new(Some(LEEDS), GUESS, None);
+            let mut count = 0;
+            for second in 0..86_400 {
+                let now = T + second as f64;
+                if known.due(now).is_some() {
+                    count += 1;
+                    known.finish(if online { fetched(LEEDS, 50) } else { offline() }, now);
+                }
+            }
+            // Asleep for eight hours, and the Wi-Fi takes a moment to come back.
+            let wake = T + 86_400.0 + 8.0 * 3600.0;
+            assert!(known.due(wake).is_some());
+            known.finish(offline(), wake);
+            assert!(known.due(wake + 59.0).is_none() && known.due(wake + 60.0).is_some());
+            count
+        };
+        assert_eq!(fetches(true), 48);
+        assert!((48..=53).contains(&fetches(false)), "{}", fetches(false));
     }
 }
