@@ -1,22 +1,46 @@
-# Fog, haze, smoke and dust: Apple's measured, for the exact match
+# Fog, haze, smoke and dust: Apple's measured, and ours fitted to it
 
-Paused on 2026-12-31 at Nick's request, until their usage resets. The app's version is a close
-match in colour, made before these finer measurements.
+Sources, all on YouTube: `K2FORcmweMM` (iPhone, day, nothing on top; smoke 316-325 s, haze 331-342 s, fog
+347-359 s, dust 364-388 s), `MA6SOC-2rZs` (iPhone; night: dust 6-10 s, fog 90-96 s, haze 98-103 s; day: fog
+49-53 s, haze 84-88 s) and `IVPH75zAhNI` (iPad, haze at night, 27 s). Smoke at night: no recording, so ours
+is a guess. The video's frames were drawn to a canvas from page JavaScript and measured there, never taken
+from screenshots, which are too red. Heights are fractions of the screen; speeds are screen heights a second.
 
-Sources, both on YouTube: `K2FORcmweMM` (day, nothing on top; smoke 316-325 s, haze 331-342 s, fog
-347-359 s, dust 364-388 s) and `MA6SOC-2rZs` (night: dust 6-10 s, fog 90-96 s, haze 97-103 s).
-Smoke at night: no recording. The video's frames can be drawn to a canvas from page JavaScript and
-measured there. Heights are fractions of the phone's screen; speeds are screen heights a second.
+## How Apple's is built, and ours
+1. A gradient, brightest at 35 to 45% of the height by day.
+2. Banks that slide left, slower at the top. They end at 65 to 70% of the height in every recording.
+3. A thinner sheet at the same heights as the lower banks, about three times as fast.
+4. Banks add the same amount to red, green and blue, as pale cloud over a gradient does. By night about
+   half as much as by day.
+5. In haze and smoke by day, a sun whose red reaches farther out than its blue: excess over the air
+   falls as exp(-(d/s)^2), s in screen heights for red, green, blue: haze .095 .072 .057, smoke .110 .082 .050.
 
-## What the measurements say that the app does not do yet
-1. **Two or more sheets at each height, at very different speeds.** Plots of one row over time show slow
-   broad shapes and, crossing them, thin fast streaks. By eye from those plots: fog slow 0.015, fast
-   about 0.07; dust slow 0.025, fast about 0.08; haze slow 0.012, fast about 0.045. The app has one slow
-   and one medium sheet. Smoke was recorded but not read.
-2. **Tufts add nearly the same amount to red, green and blue** (dust: 0.96 / 0.95 / 1.08), as pale
-   cloud laid over the gradient would. The app multiplies the gradient instead.
-3. The tufts of fog are finer near the top (half-width 0.04 to 0.06) than near the middle (0.08 to 0.13).
-4. The sun's glare in haze and smoke still has to be measured the same way.
+`wx_fog` does the same with three sheets of the fog texture. Colours, how much the banks stand out and
+the fast sheet's share are curves with 11 control points each, for every condition.
+
+## Speeds of the sheets
+Read from how rows shift over 1 and 2 seconds, once everything broader than a tenth of the height is
+taken off. Recordings disagree on haze, so ours lies between them.
+
+| | Top | Banks | Fast sheet | Ours: top, banks, fast |
+| --- | --- | --- | --- | --- |
+| Fog | 0.014 to 0.016 | 0.019 to 0.024 | 0.059 to 0.064 | 0.018, 0.022, 0.061 |
+| Haze, old iPhone | 0.009 | 0.0125 to 0.0145 | 0.050 | 0.014, 0.017, 0.056 |
+| Haze, new iPhone | 0.015 to 0.018 | 0.018 to 0.019 | 0.044 to 0.046 | |
+| Haze, iPad | 0.022 | 0.019 to 0.021 | 0.063 to 0.070 | |
+| Smoke | 0.009 | 0.011 to 0.013 | 0.050 | 0.011, 0.013, 0.052 |
+| Dust | 0.020 to 0.026 | 0.022 to 0.026 | 0.094 | 0.021, 0.026, 0.094 |
+
+## Ours against the pass marks
+Drawn with Wine, landscape, cut to a phone's width, at three moments (contrast: seven while fitting).
+- Colour (6 of 255 at each 5% of the height): by day at most 2.6 fog, 3.7 haze, 5.4 smoke, 3.7 dust; by
+  night at most 2.0 for fog, haze and dust. PASS.
+- Speed (10%): the banks and the fast sheet pass, haze and smoke as far as the recordings agree. The very
+  top of fog is about 20% fast and of smoke and dust within 20%, because all share one ratio.
+- Contrast (15%): passes at most heights. Outside it: haze and smoke high up (Apple's is one moment, with
+  the sun in it), single heights of the others.
+- Feature size (10%): half-widths across are 0.04 to 0.06 of the height at ours and mostly 0.03 to 0.06 at
+  Apple's; fog's banks near the middle are twice as broad in the one recording there is. Not settled.
 
 ## Average colour (red, green, blue) and spread (standard deviation) by height
 | Height | Fog | Haze | Smoke | Dust |
@@ -32,7 +56,7 @@ measured there. Heights are fractions of the phone's screen; speeds are screen h
 | 0.80 | 91 101 115, 0.5 | 142 150 150, 1.6 | 111 100 100, 1.3 | 142 120 102, 0.8 |
 | 0.90 | 90 100 113, 0.8 | 130 139 139, 1.2 | 102 88 86, 1.8 | 140 117 99, 0.6 |
 
-## Best single speed over one step (1 s for fog and smoke, 1.5 s for haze and dust)
+## Earlier reading: best single speed over one step (1 s for fog and smoke, 1.5 s for haze and dust)
 | Height | Fog | Haze | Smoke | Dust |
 | --- | --- | --- | --- | --- |
 | 0.1 | 0.016 | 0.001 | 0.002 | 0.022 |
@@ -44,8 +68,6 @@ measured there. Heights are fractions of the phone's screen; speeds are screen h
 
 The sun holds the top of haze and smoke still.
 
-## Next
-Replace the two sheets in `wx_fog` with a slow broad one and a fast thin one, laid over the gradient as
-pale cloud, then fit colours, spread, sizes and speeds to the tables, on a vertical picture first. The
-thread "Compare every scene with Apple's" set the pass marks: colour within 6 of 255 at each 5% of the
-height, spread within 15%, sizes and speeds within 10%.
+## Left
+- Independent check by "Compare every scene with Apple's", moving, and Nick's verdict.
+- A second recording of fog, smoke and dust by day, to tell what is Apple's from what is one moment.

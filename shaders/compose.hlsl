@@ -6,7 +6,6 @@ struct Full {
     float4 pos : SV_Position;
     nointerpolation SkyRamp ramp : RAMP;
     nointerpolation WxLight light : LIGHT;
-    nointerpolation WxAir air_colors : AIR;
 };
 
 Full vs_full(uint id : SV_VertexID) {
@@ -15,7 +14,6 @@ Full vs_full(uint id : SV_VertexID) {
     full.pos = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
     full.ramp = sky_ramp();
     full.light = wx_light();
-    full.air_colors = wx_air();
     return full;
 }
 
@@ -24,7 +22,7 @@ float4 ps_clouds(Full full) : SV_Target {
 }
 
 float4 ps_fog(Full full) : SV_Target {
-    return wx_strike_glow(wx_fog(0, (full.pos.xy + corner) / size * float2(1, tall), full.air_colors));
+    return wx_strike_glow(wx_fog(0, (full.pos.xy + corner) / size * float2(1, tall)));
 }
 
 float4 ps_compose(Full full) : SV_Target {
