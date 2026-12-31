@@ -90,7 +90,11 @@ float4 clouds(float2 uv) {
     float closed = smoothstep(0.55, 0.95, cloud_low);
     float dull = max(closed * 0.35, max(saturate(wet * 1.6) * 0.45, saturate(snow * 2.0) * 0.80));
     float3 flicker = wx_flicker();
-    float2 to_flicker = (uv - flicker.xy) * float2(aspect, 1);
+    // In the row of sky, so that no monitor's edge cuts it off. Others get one of their own, far
+    // enough along that the main one never sees it.
+    float main_wide = 2.0 * (middle.x + left);
+    float2 to_flicker = float2(x - flicker.x * main_wide, uv.y - flicker.y);
+    to_flicker.x -= round(to_flicker.x / (main_wide + 1.2)) * (main_wide + 1.2);
     float inner = flicker.z * exp(-dot(to_flicker, to_flicker) * 14.0);
     float3 flash = float3(0.62, 0.68, 0.80);
 
