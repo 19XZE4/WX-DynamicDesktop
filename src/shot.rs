@@ -2,7 +2,7 @@
 //! For checking the picture from scripts. Owner: the skeleton.
 //!
 //! Keys: width, height, time, unix, lat, lon, sun (altitude in degrees, overrides the
-//! clock), scene (0 night to 8 dusk, shows only that one), left (where the picture starts in the
+//! clock), quality (0 full to 4 softest, see quality.rs), scene (0 night to 8 dusk, shows only that one), left (where the picture starts in the
 //! row of sky, in heights, as if next to a 16:9 main monitor), ground (0 to 1), drift, and every field of `Conditions`.
 
 use crate::render::Renderer;
@@ -14,7 +14,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let (mut width, mut height) = (1280u32, 720u32);
     let (mut time, mut unix, mut sun) = (10.0f32, 1_782_057_600.0f64, None);
     let mut place = Place { latitude: 40.0, longitude: -75.0 };
-    let mut scene_only = None;
+    let (mut scene_only, mut quality) = (None, 0);
     let mut drift = None;
     let mut view = View::default();
     let mut ground = 1.0f32;
@@ -33,6 +33,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "sun" => sun = Some(f),
             "drift" => drift = Some([f, 0.0]),
             "ground" => ground = f,
+            "quality" => quality = v as usize,
             "scene" => scene_only = Some(v as usize),
             "left" => view = View { left: f, main: Some([16.0 / 9.0, 1.0]) },
             "cloud_low" => c.cloud_low = f,
@@ -65,6 +66,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         air: crate::state::move_air(0.0, &c, time), lightning: true, ground, view };
 
     let renderer = Renderer::new().map_err(|e| e.to_string())?;
+    renderer.set_quality(quality);
+    let (width, height) = renderer.quality().picture_size((width, height));
     let bgra = renderer.image(width, height, &scene).map_err(|e| e.to_string())?;
     std::fs::write(path, bmp(width, height, &bgra)).map_err(|e| e.to_string())
 }

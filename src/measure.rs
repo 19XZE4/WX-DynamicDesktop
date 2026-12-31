@@ -18,14 +18,16 @@ use crate::render::Renderer;
 use crate::sky::scenes;
 use crate::state::{self, Conditions, Place, Scene};
 use crate::usage::Meter;
-use crate::{astro, log, rules, weather};
+use crate::{astro, log, quality, rules, weather};
 
 /// Not counted: loading, and the graphics card changing its speed.
 const SETTLE: Duration = Duration::from_millis(1500);
 const COUNT: Duration = Duration::from_millis(4500);
 
-pub fn run() {
-    let text = report().unwrap_or_else(|error| format!("Measuring failed: {error}\r\n"));
+/// `quality=1` to `quality=4` measures one of the softer steps in quality.rs.
+pub fn run(args: &[String]) {
+    let step = args.iter().find_map(|a| a.strip_prefix("quality=")?.parse().ok()).unwrap_or(0);
+    let text = report(step).unwrap_or_else(|error| format!("Measuring failed: {error}\r\n"));
     for line in text.lines() {
         log::write(line);
     }
@@ -56,16 +58,19 @@ fn skies() -> Vec<(String, usize, Conditions)> {
     skies
 }
 
-fn report() -> Result<String> {
+fn report(step: usize) -> Result<String> {
     let launch = Instant::now();
     let (window, size) = window()?;
     let renderer = Renderer::new()?;
+    renderer.set_quality(step);
     let surface = renderer.surface(window, size)?;
     let alarm = Alarm::new()?;
     let cores = std::thread::available_parallelism().map_or(0, |n| n.get());
     let mut text = format!(
-        "WX-DynamicDesktop {} measurements\r\n\r\nGraphics: {}\r\nScreen: {} x {}\r\nProcessor threads: {cores}\r\n\r\n",
-        env!("CARGO_PKG_VERSION"), renderer.adapter, size.0, size.1
+        "WX-DynamicDesktop {} measurements\r\n\r\nGraphics: {}{}\r\nQuality step: {} of 0 (full) to {}\r\nScreen: {} x {}\r\nProcessor threads: {cores}\r\n\r\n",
+        env!("CARGO_PKG_VERSION"), renderer.adapter,
+        if renderer.integrated { " (part of the processor)" } else { "" },
+        renderer.quality_step(), quality::STEPS.len() - 1, size.0, size.1
     );
     let mut frames = 0u64;
     for (name, scene_shown, conditions) in skies() {
@@ -77,8 +82,7 @@ fn report() -> Result<String> {
         let mut meter = None;
         while start.elapsed() < SETTLE + COUNT {
             if meter.is_none() && start.elapsed() >= SETTLE {
-                renderer.frame_cost(); // forget the frames so far
-                meter = Some(Meter::new(frames));
+                meter = Some(Meter::new(Some(&renderer), frames));
             }
             let time = start.elapsed().as_secs_f32();
             let scene = Scene {
@@ -106,7 +110,7 @@ fn report() -> Result<String> {
                 }
             }
         }
-        let usage = meter.unwrap_or_else(|| Meter::new(frames)).read(Some(&renderer), frames);
+        let usage = meter.unwrap_or_else(|| Meter::new(Some(&renderer), frames)).read(Some(&renderer), frames);
         let _ = write!(text, "{name}: {usage}\r\n");
     }
     text.push_str(

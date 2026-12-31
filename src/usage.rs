@@ -18,7 +18,7 @@ use crate::render::Renderer;
 pub struct GpuTimer {
     slots: [Slot; 8],
     current: Cell<Option<usize>>,
-    /// Time and number of the frames since the last average.
+    /// Time and number of all frames so far.
     sum: Cell<(Duration, u32)>,
 }
 
@@ -99,9 +99,8 @@ impl GpuTimer {
         }
     }
 
-    pub fn average(&self) -> Option<Duration> {
-        let (sum, count) = self.sum.take();
-        (count > 0).then(|| sum / count)
+    pub fn total(&self) -> (Duration, u32) {
+        self.sum.get()
     }
 }
 
@@ -159,11 +158,13 @@ pub struct Meter {
     since: Instant,
     busy: Duration,
     frames: u64,
+    drawing: (Duration, u32),
 }
 
 impl Meter {
-    pub fn new(frames: u64) -> Meter {
-        Meter { since: Instant::now(), busy: processor_time(), frames }
+    pub fn new(renderer: Option<&Renderer>, frames: u64) -> Meter {
+        let drawing = renderer.map_or_else(Default::default, |r| r.time_drawing());
+        Meter { since: Instant::now(), busy: processor_time(), frames, drawing }
     }
 
     pub fn running(&self) -> Duration {
@@ -172,14 +173,18 @@ impl Meter {
 
     /// `frames` is the count so far, over the whole run.
     pub fn read(&mut self, renderer: Option<&Renderer>, frames: u64) -> Usage {
-        let next = Meter::new(frames);
+        let next = Meter::new(renderer, frames);
+        // A new renderer starts again from nothing.
+        let before = if next.drawing.1 < self.drawing.1 { Default::default() } else { self.drawing };
+        let timed = next.drawing.1 - before.1;
+        let frame_cost = (timed > 0).then(|| (next.drawing.0.saturating_sub(before.0)) / timed);
         let seconds = (next.since - self.since).as_secs_f64().max(0.001);
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let usage = Usage {
             seconds,
             frames: (frames - self.frames) as f64,
             processor: (next.busy.saturating_sub(self.busy)).as_secs_f64() / seconds / cores as f64 * 100.0,
-            frame_cost: renderer.and_then(|r| r.frame_cost()).map(|d| d.as_secs_f64() * 1000.0),
+            frame_cost: frame_cost.map(|d| d.as_secs_f64() * 1000.0),
             graphics_memory: renderer.and_then(|r| r.memory()).filter(|&b| b > 0).map(|b| b as f64 / MB),
             memory: memory(),
         };

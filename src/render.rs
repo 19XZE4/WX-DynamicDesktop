@@ -14,6 +14,7 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 
+use crate::quality::{Quality, STEPS};
 use crate::sky::Paint;
 use crate::state::Scene;
 use crate::usage::GpuTimer;
@@ -72,7 +73,11 @@ pub struct Renderer {
     both_sides: ID3D11RasterizerState,
     premultiplied: ID3D11BlendState,
     timer: Option<GpuTimer>,
+    /// Which of the `STEPS` to draw at. Surfaces follow with their next frame.
+    step: Cell<usize>,
     pub adapter: String,
+    /// Part of the processor or done in software, rather than a card with its own memory.
+    pub integrated: bool,
 }
 
 /// The cloud texture, in memory only while there are clouds.
@@ -86,12 +91,13 @@ enum Shapes {
 /// Something to draw into.
 struct Canvas {
     size: (u32, u32),
+    quality: Quality,
     target: ID3D11RenderTargetView,
     clouds: RefCell<Option<Clouds>>,
     started: Cell<bool>,
 }
 
-/// The finished clouds of one canvas, at half its resolution.
+/// The finished clouds of one canvas, at a lower resolution.
 struct Clouds {
     target: ID3D11RenderTargetView,
     view: ID3D11ShaderResourceView,
@@ -103,11 +109,9 @@ struct Clouds {
 /// A window's drawing surface.
 pub struct Surface {
     chain: IDXGISwapChain1,
-    canvas: Canvas,
-}
-
-fn half(size: (u32, u32)) -> (u32, u32) {
-    (size.0.div_ceil(2).max(1), size.1.div_ceil(2).max(1))
+    monitor: (u32, u32),
+    /// None only while it is being replaced.
+    canvas: RefCell<Option<Canvas>>,
 }
 
 struct Programs {
@@ -194,6 +198,8 @@ impl Renderer {
                 both_sides: both_sides.unwrap(),
                 premultiplied: premultiplied.unwrap(),
                 timer: GpuTimer::new(&device).ok(),
+                step: Cell::new(0),
+                integrated: integrated(&device, &desc),
                 adapter,
                 factory,
                 context,
@@ -202,7 +208,20 @@ impl Renderer {
         }
     }
 
-    pub fn surface(&self, hwnd: HWND, size: (u32, u32)) -> Result<Surface> {
+    pub fn quality(&self) -> Quality {
+        STEPS[self.step.get()]
+    }
+
+    pub fn quality_step(&self) -> usize {
+        self.step.get()
+    }
+
+    pub fn set_quality(&self, step: usize) {
+        self.step.set(step.min(STEPS.len() - 1));
+    }
+
+    pub fn surface(&self, hwnd: HWND, monitor: (u32, u32)) -> Result<Surface> {
+        let size = self.quality().picture_size(monitor);
         unsafe {
             let chain = self.factory.CreateSwapChainForHwnd(
                 &self.device,
@@ -214,6 +233,8 @@ impl Renderer {
                     SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
                     BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
                     BufferCount: 2,
+                    // A smaller picture is enlarged to fill the window.
+                    Scaling: DXGI_SCALING_STRETCH,
                     SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
                     AlphaMode: DXGI_ALPHA_MODE_IGNORE,
                     ..Default::default()
@@ -222,12 +243,26 @@ impl Renderer {
                 None,
             )?;
             let buffer: ID3D11Texture2D = chain.GetBuffer(0)?;
-            Ok(Surface { canvas: self.canvas(&buffer, size)?, chain })
+            Ok(Surface { canvas: RefCell::new(Some(self.canvas(&buffer, size)?)), monitor, chain })
         }
     }
 
     pub fn draw(&self, surface: &Surface, scene: &Scene) -> Result<()> {
-        self.paint(&surface.canvas, scene)?;
+        let mut canvas = surface.canvas.borrow_mut();
+        if canvas.as_ref().is_none_or(|c| c.quality != self.quality()) {
+            // Windows only resizes a surface that nothing is holding on to.
+            *canvas = None;
+            let size = self.quality().picture_size(surface.monitor);
+            let buffer: ID3D11Texture2D = unsafe {
+                self.context.ClearState();
+                self.context.Flush();
+                let chain = &surface.chain;
+                chain.ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
+                chain.GetBuffer(0)?
+            };
+            *canvas = Some(self.canvas(&buffer, size)?);
+        }
+        self.paint(canvas.as_ref().unwrap(), scene)?;
         unsafe { surface.chain.Present(0, DXGI_PRESENT(0)).ok() }
     }
 
@@ -286,16 +321,17 @@ impl Renderer {
         unsafe { self.device.CreateRenderTargetView(buffer, None, Some(&mut target))? };
         Ok(Canvas {
             size,
+            quality: self.quality(),
             target: target.unwrap(),
             clouds: RefCell::new(None),
             started: Cell::new(false),
         })
     }
 
-    /// Room for the clouds of a canvas of this size.
+    /// Somewhere to draw clouds, of this size.
     fn clouds(&self, size: (u32, u32)) -> Result<Clouds> {
         let bind = D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0;
-        let texture = self.texture(half(size), D3D11_USAGE_DEFAULT, bind as u32, 0)?;
+        let texture = self.texture(size, D3D11_USAGE_DEFAULT, bind as u32, 0)?;
         let (mut target, mut view) = (None, None);
         unsafe {
             self.device.CreateRenderTargetView(&texture, None, Some(&mut target))?;
@@ -360,8 +396,9 @@ impl Renderer {
             }
             return Ok(None);
         };
+        let size = canvas.quality.cloud_size(canvas.size);
         if kept.is_none() {
-            *kept = Some(self.clouds(canvas.size)?);
+            *kept = Some(self.clouds(size)?);
         }
         let clouds = kept.as_mut().unwrap();
         clouds.used = Instant::now();
@@ -375,7 +412,7 @@ impl Renderer {
             unsafe {
                 // The finished clouds cannot be read while they are being drawn.
                 self.context.PSSetShaderResources(0, Some(&[None, Some(shapes)]));
-                self.pass(&clouds.target, half(canvas.size), &self.programs.ps_clouds, scene);
+                self.pass(&clouds.target, size, &self.programs.ps_clouds, scene);
                 // Direct3D silently refuses a texture that is still the target, so let go.
                 self.context.OMSetRenderTargets(None, None);
             }
@@ -384,9 +421,9 @@ impl Renderer {
         Ok(Some(clouds.view.clone()))
     }
 
-    /// The average time the graphics card spent on a frame since the last call.
-    pub fn frame_cost(&self) -> Option<Duration> {
-        self.timer.as_ref()?.average()
+    /// The time the graphics card has spent drawing so far, and on how many frames.
+    pub fn time_drawing(&self) -> (Duration, u32) {
+        self.timer.as_ref().map_or_else(Default::default, |t| t.total())
     }
 
     /// Graphics memory this program is using now, in bytes.
@@ -587,6 +624,21 @@ fn cloud_shapes(device: &ID3D11Device, t: &Texture) -> Result<ID3D11ShaderResour
         device.CreateShaderResourceView(&texture.unwrap(), Some(&as_array), Some(&mut view))?;
     }
     Ok(view.unwrap())
+}
+
+/// Whether the graphics share the processor's memory, which is what sets graphics built
+/// into a processor apart. Windows' software renderer counts too.
+fn integrated(device: &ID3D11Device, desc: &DXGI_ADAPTER_DESC) -> bool {
+    const MICROSOFT: u32 = 0x1414;
+    let mut options = D3D11_FEATURE_DATA_D3D11_OPTIONS2::default();
+    let known = unsafe {
+        device.CheckFeatureSupport(
+            D3D11_FEATURE_D3D11_OPTIONS2,
+            &mut options as *mut _ as *mut c_void,
+            size_of_val(&options) as u32,
+        )
+    };
+    desc.VendorId == MICROSOFT || (known.is_ok() && options.UnifiedMemoryArchitecture.as_bool())
 }
 
 fn create_device(kind: D3D_DRIVER_TYPE) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
