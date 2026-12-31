@@ -26,7 +26,8 @@ const _: () = assert!(size_of::<Uniforms>() % 16 == 0 && size_of::<Paint>() % 16
 
 /// Clouds drift slowly enough to be redrawn this often while rain falls in front of them...
 const CLOUDS_EVERY: Duration = Duration::from_millis(50);
-/// ...unless they would jump by more than this many pixels.
+/// ...unless the nearest, which cross 3.4 screen heights for every 1 of drift, would jump by
+/// more than this many pixels.
 const CLOUDS_STEP: f32 = 1.5;
 /// Fog is so soft that it is drawn only this many pixels high, or wide on a vertical monitor.
 const FOG_SIZE: u32 = 270;
@@ -572,7 +573,7 @@ impl Renderer {
         clouds.used = Instant::now();
         let fresh = clouds.drawn.is_some_and(|(at, drift)| {
             let step = (scene.drift[0] - drift[0]).hypot(scene.drift[1] - drift[1]);
-            at.elapsed() < CLOUDS_EVERY && step * canvas.size.0.min(canvas.size.1) as f32 * 16.0 / 9.0 < CLOUDS_STEP
+            at.elapsed() < CLOUDS_EVERY && step * canvas.size.0.min(canvas.size.1) as f32 * 3.4 < CLOUDS_STEP
         });
         if !fresh || !slow {
             unsafe {

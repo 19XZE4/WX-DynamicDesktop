@@ -124,16 +124,14 @@ fn mass(width: usize, m: &Mass) -> Block {
 }
 
 /// Name, shape, opacity per unit of length, and how far up the camera looks.
-fn masses() -> [(&'static str, Mass, f32, f32); 4] {
+fn masses() -> [(&'static str, Mass, f32, f32); 3] {
     [
-        ("patches", Mass { seed: 561, clumps: 4, flat: 1.7, cover: 0.05, clump: 2.1, lumps: 0.95, lump_size: 9,
-            torn: 0.90, comb: 1.4, soft: 0.70, low: [0.02, 0.12], high: [0.38, 0.49] }, 70.0, 0.30),
-        ("heaps", Mass { seed: 402, clumps: 5, flat: 1.9, cover: 0.0, clump: 2.5, lumps: 1.35, lump_size: 15,
-            torn: 0.95, comb: 1.1, soft: 0.60, low: [0.03, 0.09], high: [0.34, 0.48] }, 90.0, 0.16),
+        ("heaps", Mass { seed: 207, clumps: 8, flat: 1.3, cover: 0.38, clump: 2.2, lumps: 1.5, lump_size: 26,
+            torn: 1.10, comb: 1.1, soft: 0.50, low: [0.03, 0.12], high: [0.25, 0.32] }, 50.0, 0.12),
+        ("bank", Mass { seed: 11, clumps: 6, flat: 1.4, cover: 0.45, clump: 1.9, lumps: 1.3, lump_size: 20,
+            torn: 1.00, comb: 1.1, soft: 0.45, low: [0.03, 0.13], high: [0.25, 0.32] }, 60.0, 0.12),
         ("bands", Mass { seed: 640, clumps: 3, flat: 4.2, cover: 0.08, clump: 1.8, lumps: 0.6, lump_size: 13,
             torn: 1.05, comb: 2.8, soft: 0.85, low: [0.03, 0.10], high: [0.40, 0.48] }, 50.0, 0.22),
-        ("storm", Mass { seed: 820, clumps: 3, flat: 1.4, cover: 0.55, clump: 1.7, lumps: 1.7, lump_size: 5,
-            torn: 0.55, comb: 1.2, soft: 0.50, low: [0.02, 0.14], high: [0.60, 0.70] }, 90.0, 0.30),
     ]
 }
 
@@ -359,10 +357,36 @@ fn smaller(w: usize, h: usize, px: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Clears away the scraps that float below the main body of cloud: hanging alone in the open
+/// sky, they would catch the eye every time the texture comes round.
+fn tidy(w: usize, h: usize, px: &mut [u8]) {
+    const REACH: u32 = 14;
+    // Steps from the main body, which is all solid cloud connected to the middle row.
+    let mut steps = vec![u32::MAX; w * h];
+    let mut next: std::collections::VecDeque<usize> =
+        (0..w).map(|x| h / 2 * w + x).filter(|&i| px[i * 4 + 3] > 200).collect();
+    next.iter().for_each(|&i| steps[i] = 0);
+    while let Some(i) = next.pop_front() {
+        let (x, y) = (i % w, i / w);
+        for n in [y * w + (x + 1) % w, y * w + (x + w - 1) % w, i.saturating_sub(w), (i + w).min(w * h - 1)] {
+            let solid = steps[i] == 0 && px[n * 4 + 3] > 120;
+            let far = if solid { 0 } else { steps[i] + 1 };
+            if far < steps[n] && far <= REACH {
+                steps[n] = far;
+                if solid { next.push_front(n) } else { next.push_back(n) }
+            }
+        }
+    }
+    for i in w * h / 2..w * h {
+        let left = REACH - steps[i].min(REACH);
+        px[i * 4 + 3] = (px[i * 4 + 3] as u32 * left / REACH) as u8;
+    }
+}
+
 /// All the drawings as one compressed BC7 texture array, the way src/weather.rs reads it:
 /// width, height, slices and mips as u32, then every level of every slice.
 fn pack(from: &Path, to: &Path) {
-    let names = ["patches", "storm", "bands", "sheets", "heaps"];
+    let names = ["heaps", "bank", "bands", "sheets"];
     let mut out = Vec::new();
     for (i, name) in names.iter().enumerate() {
         let file = File::open(from.join(format!("{name}.png"))).unwrap();
@@ -370,6 +394,9 @@ fn pack(from: &Path, to: &Path) {
         let mut px = vec![0; reader.output_buffer_size()];
         let info = reader.next_frame(&mut px).unwrap();
         let (mut w, mut h) = (info.width as usize, info.height as usize);
+        if matches!(*name, "heaps" | "bank") {
+            tidy(w, h, &mut px);
+        }
         // As long as both sides are whole blocks of 4 pixels.
         let mips = w.trailing_zeros().min(h.trailing_zeros()) - 1;
         if i == 0 {
