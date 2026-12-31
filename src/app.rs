@@ -452,7 +452,7 @@ fn layout(monitors: &[RECT], how: Monitors) -> Vec<(View, f32)> {
     views.into_iter().zip(grounds).collect()
 }
 
-fn quality_file() -> std::path::PathBuf {
+pub fn quality_file() -> std::path::PathBuf {
     log::path().with_file_name("quality.txt")
 }
 
