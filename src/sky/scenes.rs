@@ -33,10 +33,11 @@ pub fn shares(altitude: f32, hour: f32) -> [f32; COUNT] {
     // Apple's dawn begins earlier than its dusk ends.
     let dawn = 2.5 * before_noon;
     let dark = 1.0 - smooth(-13.0 - dawn, -10.5 - dawn, altitude);
-    let below = 1.0 - smooth(-5.0, -2.5, altitude);
+    let below = 1.0 - smooth(-5.6, -3.1, altitude);
     let high_morning = smooth(5.0, 7.5, altitude);
-    let past_sunset = smooth(2.0, 4.5, altitude);
-    let past_golden = smooth(12.0, 14.5, altitude);
+    let past_sunset = smooth(0.0, 2.0, altitude);
+    // In Apple's the last hour before sunset turns warm, not the hours before it.
+    let past_golden = smooth(5.0, 7.5, altitude);
     // Where a winter noon has the sun near the horizon, sunrise goes over into golden hour.
     let midday = high_morning * (1.0 - smooth(0.49, 0.58, hour.abs()));
 
