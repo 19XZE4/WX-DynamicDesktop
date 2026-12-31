@@ -1,6 +1,8 @@
 //! What the parts tell each other. Plain data, no Windows, so it can be tested anywhere.
 //! Owner: the skeleton. Ask before changing a field that another part reads.
 
+use crate::span::View;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Place {
     pub latitude: f64,
@@ -87,6 +89,8 @@ pub struct Scene {
     pub drift: [f32; 2],
     /// Whether storms may flash.
     pub lightning: bool,
+    /// Which part of the sky the monitor shows.
+    pub view: View,
 }
 
 /// Where the clouds start: somewhere else on every launch, so that the first sky of the
@@ -135,7 +139,7 @@ impl Blend {
     }
 }
 
-/// Wind as cloud movement across the picture, in picture widths per second. The view
+/// Wind as cloud movement across the picture, in widths of a 16:9 picture per second. The view
 /// faces the equator side, so wind from the west moves clouds one way all day.
 pub fn screen_wind(c: &Conditions) -> [f32; 2] {
     let from = c.wind_from.to_radians();

@@ -1,6 +1,6 @@
 // Clear sky, sun, moon and stars. Owner: stage 2.
-// uv runs from 0,0 at the top left to 1,1 at the bottom right. Lengths below are in
-// screen heights, so everything keeps its shape on any monitor.
+// uv runs from 0,0 at the top left to 1,1 at the bottom right. Lengths below, and
+// `at`, are in units of the shorter side, so everything keeps its shape on any monitor.
 
 float3 sky_gradient(float y) {
     // A smooth curve through the four colours: straight segments would show as bands.
@@ -49,6 +49,8 @@ float sky_noise(float2 p) {
 float3 star_layer(float2 p, float cells, uint layer, float share, float bright, float px) {
     float2 q = p * cells;
     int2 cell = (int2)floor(q);
+    // Every monitor has stars of its own.
+    layer += 100 * (uint)(int)round(left * 64);
     float3 r = sky_random(cell, layer);
     if (r.z > share) return 0;
     float3 k = sky_random(cell, layer + 1);
@@ -68,7 +70,7 @@ float3 star_layer(float2 p, float cells, uint layer, float share, float bright, 
 
 float3 star_field(float2 uv, float px) {
     // The field turns about a point just below the picture.
-    float2 p = turned((uv - float2(0.5, 1.14)) * float2(aspect, 1), star_turn);
+    float2 p = turned(float2((uv.x - 0.5) * aspect, uv.y * tall - (tall + 0.14)), star_turn);
     float3 light = star_layer(p, 34, 20, 0.15, 0.50, px)
                  + star_layer(p, 20, 30, 0.17, 0.80, px)
                  + star_layer(p, 10, 40, 0.20, 1.10, px);
@@ -76,7 +78,7 @@ float3 star_field(float2 uv, float px) {
 }
 
 float3 shooting_star(float2 at) {
-    float2 d = at - float2(meteor.x * aspect, meteor.y);
+    float2 d = at - float2(meteor.x * aspect, meteor.y * tall);
     float2 tail = meteor.zw;
     float t = saturate(dot(d, tail) / max(dot(tail, tail), 1e-6));
     float off = length(d - tail * t);
@@ -87,7 +89,7 @@ float3 shooting_star(float2 at) {
 
 float3 draw_moon(float3 color, float3 behind, float2 at, float px) {
     const float radius = 0.042;
-    float2 d = (at - float2(moon_pos.x * aspect, moon_pos.y)) / radius;
+    float2 d = (at - float2(moon_pos.x * aspect, moon_pos.y * tall)) / radius;
     float r = length(d);
     float3 halo = float3(0.62, 0.72, 0.95) * moonlight
         * (0.34 * exp(-max(r - 1, 0) * 0.9) + 0.13 * exp(-r * 0.16));
@@ -127,7 +129,7 @@ float ghost(float2 d, float2 axis, float along, float radius) {
 }
 
 float3 draw_sun(float3 color, float2 at) {
-    float2 sun = float2(sun_pos.x * aspect, sun_pos.y);
+    float2 sun = float2(sun_pos.x * aspect, sun_pos.y * tall);
     float2 d = at - sun;
     float r = length(d);
 
@@ -173,7 +175,7 @@ float3 draw_sun(float3 color, float2 at) {
               + float3(0.055, 0.052, 0.070) * (1 - smoothstep(ring_radius - 0.10, ring_radius + 0.03, r));
     }
     // Then a line of ghosts through the middle of the picture, and a faint shaft along it.
-    float2 axis = float2(0.5 * aspect, 0.56) - sun + ghost_sway;
+    float2 axis = middle - sun + ghost_sway;
     float along = dot(d, axis) / max(dot(axis, axis), 1e-4);
     float2 off = d - axis * along;
     float off2 = dot(off, off);
@@ -191,15 +193,15 @@ float3 draw_sun(float3 color, float2 at) {
 
 // Light drifting along the horizon, thickest at the bottom.
 float3 horizon_mist(float3 color, float2 uv) {
-    float2 p = float2(uv.x * aspect * 1.1, uv.y * 3.2) + mist_at;
+    float2 p = float2(sky_row(uv) * 1.1, uv.y * tall * 3.2) + mist_at;
     float cloud = 0.65 * sky_noise(p) + 0.35 * sky_noise(p * 2.3 + 17 + mist_at);
     float low = smoothstep(0.35, 1.0, uv.y);
     return screen(color, sun_color * (sky_mist * 0.42 * low * smoothstep(0.25, 0.85, cloud)));
 }
 
 float3 sky(float2 uv) {
-    float px = 1 / (size.y);
-    float2 at = float2(uv.x * aspect, uv.y);
+    float px = tall / size.y;
+    float2 at = uv * float2(aspect, tall);
     float3 behind = sky_gradient(uv.y);
     float3 color = behind;
     if (stars > 0.004) color = screen(color, star_field(uv, px) * stars);

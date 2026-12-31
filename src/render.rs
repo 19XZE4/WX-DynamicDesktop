@@ -50,7 +50,8 @@ struct Uniforms {
     drift: [f32; 2],
     wind: [f32; 2],
     lightning: f32,
-    unused: [f32; 3],
+    unused: [f32; 2],
+    left: f32,
 }
 
 pub struct Renderer {
@@ -361,7 +362,7 @@ impl Renderer {
         clouds.used = Instant::now();
         let fresh = clouds.drawn.is_some_and(|(at, drift)| {
             let step = (scene.drift[0] - drift[0]).hypot(scene.drift[1] - drift[1]);
-            at.elapsed() < CLOUDS_EVERY && step * (canvas.size.0 as f32) < CLOUDS_STEP
+            at.elapsed() < CLOUDS_EVERY && step * canvas.size.0.min(canvas.size.1) as f32 * 16.0 / 9.0 < CLOUDS_STEP
         });
         if !fresh || crate::precipitation::flashing(&scene.weather) {
             unsafe {
@@ -426,7 +427,8 @@ impl Renderer {
     }
 
     fn paint_all(&self, canvas: &Canvas, scene: &Scene) -> Result<()> {
-        let light = crate::sky::paint(&scene.celestial, &scene.weather, scene.time);
+        let light = crate::sky::paint(&scene.celestial, &scene.weather, scene.time)
+            .seen_from(scene.view, crate::span::units(canvas.size));
         let particles = crate::precipitation::particles(&scene.weather, canvas.size);
         let buffers = [Some(self.uniforms.clone()), Some(self.light.clone())];
         let c = &self.context;
@@ -465,7 +467,7 @@ impl Renderer {
         let uniforms = Uniforms {
             size: [w, h],
             time: scene.time,
-            aspect: w / h,
+            aspect: w / w.min(h),
             sun_dir: sky.sun,
             sun_alt: sky.sun_altitude,
             moon_dir: sky.moon,
@@ -479,7 +481,8 @@ impl Renderer {
             drift: scene.drift,
             wind: crate::state::screen_wind(weather),
             lightning: scene.lightning as u32 as f32,
-            unused: [0.0; 3],
+            unused: [0.0; 2],
+            left: scene.view.left,
         };
         let c = &self.context;
         c.UpdateSubresource(&self.uniforms, 0, None, &uniforms as *const _ as *const c_void, 0, 0);

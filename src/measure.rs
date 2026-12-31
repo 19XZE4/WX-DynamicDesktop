@@ -87,6 +87,7 @@ fn report() -> Result<String> {
                 weather: conditions,
                 drift: [wind[0] * time, wind[1] * time],
                 lightning: true,
+                view: Default::default(),
             };
             renderer.draw(&surface, &scene)?;
             frames += 1;

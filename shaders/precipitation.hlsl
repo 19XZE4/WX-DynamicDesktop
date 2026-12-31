@@ -24,16 +24,16 @@ float3 wx_flicker() {
 
 // Drawn with the clouds, under the fog.
 float4 wx_curtains(float4 sum, float2 uv) {
-    float x = uv.x * aspect, wide = drift.x * aspect;
+    float x = sky_row(uv), wide = wind_carried();
     // Rain or snow seen from far away: soft curtains hanging under the cloud.
     float falling = max(rain, 0.7 * snow);
     if (falling > 0.02) {
-        float slant = clamp(wind.x * aspect * 12.0, -0.35, 0.35);
+        float slant = wind_slant();
         float along = x - slant * uv.y - wide * 1.2;
         float veil = cloud_shapes.SampleLevel(linear_wrap_u, float3(along * 0.42, 0.3 + uv.y * 0.05, 3), 2).a
             * cloud_shapes.SampleLevel(linear_wrap_u, float3(along * 0.23 + time * 14.0 / 3600.0, 0.7, 3), 2).a;
-        float a = falling * smoothstep(0.05, 0.50, veil) * 0.16 * smoothstep(0.15, 0.5, uv.y) * (1.0 - smoothstep(0.75, 1.0, uv.y));
-        float3 color = lerp(sky_gradient(uv.y), cloud_light(), 0.30);
+        float a = falling * smoothstep(0.05, 0.50, veil) * 0.16 * smoothstep(0.15, 0.5, uv.y) * (1.0 - smoothstep(0.75, 1.0, uv.y / tall));
+        float3 color = lerp(sky_gradient(uv.y / tall), cloud_light(), 0.30);
         sum = wx_over(sum, float4(color * a, a));
     }
     return sum;
@@ -83,7 +83,7 @@ float2 wx_zigzag(float t, float seed) {
     return bend;
 }
 
-// A point on the trunk (twig -1) or on one of its branches, in screen heights.
+// A point on the trunk (twig -1) or on one of its branches.
 float2 wx_bolt(float t, float twig, float seed) {
     float start = lerp(0.18, 0.82, wx_hash(seed + 0.3)) * aspect;
     float lean = (wx_hash(seed + 0.9) - 0.5) * 0.45;
@@ -93,7 +93,7 @@ float2 wx_bolt(float t, float twig, float seed) {
         from = 0.18 + 0.19 * twig + 0.12 * wx_hash(seed + twig * 3.1);
         trunk_t = from;
     }
-    float2 p = float2(start + lean * trunk_t, -0.03 + trunk_t * 1.06) + wx_zigzag(trunk_t, seed * 5.3) - wx_zigzag(0, seed * 5.3);
+    float2 p = float2(start + lean * trunk_t, -0.03 + trunk_t * (tall + 0.06)) + wx_zigzag(trunk_t, seed * 5.3) - wx_zigzag(0, seed * 5.3);
     if (twig >= 0) {
         float side = wx_hash(seed + twig * 7.7) < 0.5 ? -1.0 : 1.0;
         float reach = lerp(0.20, 0.42, wx_hash(seed + twig * 1.9));
@@ -119,17 +119,20 @@ Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) 
         (vertex == 2 || vertex == 4 || vertex == 5) ? 1 : -1);
     Particle p = wx_nothing();
     p.uv = corner;
-    float pixel = 1.0 / size.y;     // everything below is in screen heights
+    float pixel = tall / size.y;    // everything below is in units of the shorter side
     float2 at;
-    float slant = clamp(wind.x * aspect * 12.0, -0.35, 0.35);
+    float slant = wind_slant();
+
+    // Every monitor has drops and flakes of its own.
+    float here_only = round(left * 64.0) * 13.0;
 
     uint bolt = thunder > 0.0 ? WX_BOLT : 0;
-    uint drops = (uint)ceil(460.0 * pow(max(rain, 0.0), 0.7) * aspect / 1.78);
+    uint drops = (uint)ceil(460.0 * pow(max(rain, 0.0), 0.7) * aspect * tall / 1.78);
 
     if (instance < bolt) {
         float3 strike = wx_strike();
         if (strike.x <= 0.0) return wx_nothing();
-        float seed = strike.z * 0.731 + 1.0;
+        float seed = strike.z * 0.731 + 1.0 + left * 3.7;
         float twig = instance < WX_TRUNK ? -1.0 : floor((instance - WX_TRUNK) / (float)WX_TWIG);
         float n = twig < 0 ? WX_TRUNK : WX_TWIG;
         float k = twig < 0 ? instance : (instance - WX_TRUNK) % WX_TWIG;
@@ -147,11 +150,11 @@ Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) 
         p.tint = float4(0.93, 0.95, 1.0, saturate(life * 3.0));
         p.kind = float3(2, core / half_width, max(1.2 * pixel, 0.0008) / half_width);
     } else if (instance < bolt + drops) {
-        float id = instance - bolt;
+        float id = instance - bolt + here_only;
         float far = pow(wx_hash(id + 0.5), 0.6);        // 0 near, 1 far: most are far
         float len = lerp(0.075, 0.022, far);
         float speed = lerp(1.75, 0.80, far) * (0.9 + 0.2 * wx_hash(id + 0.7));
-        float trip = 1.15 + len;
+        float trip = tall + 0.15 + len;
         float run = time * speed / trip + wx_hash(id + 0.2);
         float fall = frac(run) * trip - len;
         float2 dir = normalize(float2(slant, 1.0));
@@ -163,11 +166,11 @@ Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) 
         p.tint = float4(lerp(sky_gradient(0.6), float3(0.90, 0.94, 1.0), 0.55 + 0.25 * day), light);
         p.kind = float3(0, 0, 0);
     } else {
-        float id = instance - bolt - drops + 5000.0;
+        float id = instance - bolt - drops + 5000.0 + here_only;
         float far = pow(wx_hash(id + 0.5), 0.45);
         float radius = lerp(0.0062, 0.0013, far) * (0.8 + 0.4 * wx_hash(id + 0.9));
         float speed = lerp(0.150, 0.045, far) * (0.8 + 0.4 * wx_hash(id + 0.7));
-        float trip = 1.0 + 4.0 * radius;
+        float trip = tall + 4.0 * radius;
         float run = time * speed / trip + wx_hash(id + 0.2);
         float fall = frac(run) * trip - 2.0 * radius;
         float sway = sin(time * (0.5 + 0.7 * wx_hash(id + 0.4)) + id) * lerp(0.020, 0.006, far);
@@ -178,7 +181,7 @@ Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) 
         p.tint = float4(lerp(sky_gradient(0.4), float3(0.95, 0.97, 1.0), 0.55 + 0.40 * day), lerp(0.85, 0.50, far));
         p.kind = float3(1, wx_hash(id + 0.6) * 6.28, lerp(0.75, 0.35, far));
     }
-    p.pos = float4(at.x / aspect * 2 - 1, 1 - at.y * 2, 0, 1);
+    p.pos = float4(at.x / aspect * 2 - 1, 1 - at.y / tall * 2, 0, 1);
     return p;
 }
 
