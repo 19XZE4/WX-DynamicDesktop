@@ -37,3 +37,12 @@ SamplerState linear_wrap_u : register(s1);      // wraps sideways, clamps up and
 float dither_noise(float2 pixel) {
     return frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
 }
+
+float wx_hash(float n) {
+    return frac(sin(n * 12.9898) * 43758.5453);
+}
+
+// Lays `top` over `under`; both premultiplied.
+float4 wx_over(float4 under, float4 top) {
+    return top + under * (1.0 - top.a);
+}

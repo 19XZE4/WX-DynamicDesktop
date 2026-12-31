@@ -1,6 +1,6 @@
 //! Renders the cloud textures that shaders/weather.hlsl lights and moves.
 //!
-//!     cargo run --release -- draw <folder> [width]     about 15 minutes at 2048
+//!     cargo run --release -- draw <folder> [width]     at 1536, about 2 minutes and 5 GB for each
 //!     cargo run --release -- pack <folder> ../../assets/clouds.bin
 //!
 //! Each picture is noise, bent by slow swirls into a block of cloud, lit by marching light
@@ -297,7 +297,7 @@ fn main() {
     if job == "pack" {
         return pack(out, Path::new(&args.next().expect("file to write")));
     }
-    let width: usize = args.next().map_or(2048, |v| v.parse().unwrap());
+    let width: usize = args.next().map_or(1536, |v| v.parse().unwrap());
     let only = args.next();
     let want = |n: &str| only.as_deref().map_or(true, |o| o == n);
     for (name, m, thick, tilt) in masses() {
@@ -368,8 +368,8 @@ fn pack(from: &Path, to: &Path) {
         let mut px = vec![0; reader.output_buffer_size()];
         let info = reader.next_frame(&mut px).unwrap();
         let (mut w, mut h) = (info.width as usize, info.height as usize);
-        // Down to 4 pixels high, the smallest whole block.
-        let mips = h.ilog2() - 1;
+        // As long as both sides are whole blocks of 4 pixels.
+        let mips = w.trailing_zeros().min(h.trailing_zeros()) - 1;
         if i == 0 {
             for v in [w as u32, h as u32, names.len() as u32, mips] {
                 out.extend(v.to_le_bytes());

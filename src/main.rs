@@ -16,6 +16,8 @@ mod sky;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod state;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod precipitation;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod weather;
 
 #[cfg(windows)]
@@ -25,11 +27,15 @@ mod city;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
+mod measure;
+#[cfg(windows)]
 mod pace;
 #[cfg(windows)]
 mod preview;
 #[cfg(windows)]
 mod render;
+#[cfg(windows)]
+mod shaders;
 #[cfg(windows)]
 mod shot;
 #[cfg(windows)]
@@ -38,6 +44,8 @@ mod startup;
 mod theme;
 #[cfg(windows)]
 mod tray;
+#[cfg(windows)]
+mod usage;
 
 #[cfg(windows)]
 fn main() {
@@ -52,6 +60,10 @@ fn main() {
         Some("--preview") => {
             log::init("preview-log.txt");
             preview::run();
+        }
+        Some("--measure") => {
+            log::init("measure-log.txt");
+            measure::run();
         }
         _ => app::run(),
     }
