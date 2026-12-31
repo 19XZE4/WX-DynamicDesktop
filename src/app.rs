@@ -491,7 +491,11 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             log::write("displays changed");
             REBUILD.set(true);
         }
-        WM_CLOSE => PostQuitMessage(0),
+        WM_CLOSE => {
+            // An open menu would hold on until it is dismissed.
+            let _ = EndMenu();
+            PostQuitMessage(0)
+        }
         WM_ENDSESSION if wp.0 != 0 => PostQuitMessage(0),
         _ if msg != 0 && msg == TASKBAR_CREATED.get() => {
             log::write("Explorer restarted");
