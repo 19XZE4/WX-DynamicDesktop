@@ -2,7 +2,7 @@
 //! For checking the picture from scripts. Owner: the skeleton.
 //!
 //! Keys: width, height, time, unix, lat, lon, sun (altitude in degrees, overrides the
-//! clock), scene (0 night to 8 dusk, shows only that one), and every field of `Conditions`.
+//! clock), quality (0 full to 4 softest, see quality.rs), scene (0 night to 8 dusk, shows only that one), and every field of `Conditions`.
 
 use crate::render::Renderer;
 use crate::state::{Conditions, Place, Scene};
@@ -12,7 +12,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let (mut width, mut height) = (1280u32, 720u32);
     let (mut time, mut unix, mut sun) = (10.0f32, 1_782_057_600.0f64, None);
     let mut place = Place { latitude: 40.0, longitude: -75.0 };
-    let mut scene_only = None;
+    let (mut scene_only, mut quality) = (None, 0);
     let mut c = Conditions::default();
     for option in options {
         let (key, value) = option.split_once('=').ok_or(format!("expected key=value: {option}"))?;
@@ -26,6 +26,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "lat" => place.latitude = v,
             "lon" => place.longitude = v,
             "sun" => sun = Some(f),
+            "quality" => quality = v as usize,
             "scene" => scene_only = Some(v as usize),
             "cloud_low" => c.cloud_low = f,
             "cloud_mid" => c.cloud_mid = f,
@@ -53,6 +54,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let scene = Scene { time, celestial, weather: c, drift: [wind[0] * time, wind[1] * time], lightning: true };
 
     let renderer = Renderer::new().map_err(|e| e.to_string())?;
+    renderer.set_quality(quality);
+    let (width, height) = renderer.quality().picture_size((width, height));
     let bgra = renderer.image(width, height, &scene).map_err(|e| e.to_string())?;
     std::fs::write(path, bmp(width, height, &bgra)).map_err(|e| e.to_string())
 }
