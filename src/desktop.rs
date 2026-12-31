@@ -39,6 +39,18 @@ impl Layer {
         unsafe {
             let progman = FindWindowW(w!("Progman"), None)
                 .map_err(|_| "Explorer's desktop window is not there".to_string())?;
+            // Not before the icons are there: an Explorer that is still starting would take
+            // the message and have nothing to split off.
+            if !has_icons(progman) {
+                let mut worker = FindWindowExW(None, None, w!("WorkerW"), None);
+                while let Ok(top) = worker.clone() {
+                    if has_icons(top) {
+                        break;
+                    }
+                    worker = FindWindowExW(None, Some(top), w!("WorkerW"), None);
+                }
+                worker.map_err(|_| "Explorer's icons are not there yet".to_string())?;
+            }
             // Once with each parameter pair: older builds react to the first, newer to the second.
             for (wp, lp) in [(0, 0), (0xD, 0x1)] {
                 SendMessageTimeoutW(
@@ -81,9 +93,12 @@ impl Layer {
             let parent = self.parent();
             let mut corner = [POINT { x: monitor.left, y: monitor.top }];
             MapWindowPoints(None, Some(parent), &mut corner);
+            // Otherwise making and removing a window waits for Explorer to hear of it, for
+            // as long as it hangs.
+            let quiet = WS_EX_NOACTIVATE | WS_EX_NOPARENTNOTIFY;
             let ex = match self {
-                Layer::Classic { .. } => WS_EX_NOACTIVATE,
-                Layer::Raised { .. } => WS_EX_NOACTIVATE | WS_EX_LAYERED,
+                Layer::Classic { .. } => quiet,
+                Layer::Raised { .. } => quiet | WS_EX_LAYERED,
             };
             let hwnd = CreateWindowExW(
                 ex,
@@ -175,8 +190,12 @@ impl Layer {
     }
 }
 
+unsafe fn has_icons(top: HWND) -> bool {
+    FindWindowExW(Some(top), None, w!("SHELLDLL_DefView"), None).is_ok()
+}
+
 unsafe extern "system" fn find_worker(top: HWND, out: LPARAM) -> BOOL {
-    if FindWindowExW(Some(top), None, w!("SHELLDLL_DefView"), None).is_ok() {
+    if has_icons(top) {
         // The wallpaper layer is the next WorkerW below the window that holds the icons.
         if let Ok(worker) = FindWindowExW(None, Some(top), w!("WorkerW"), None) {
             *(out.0 as *mut HWND) = worker;

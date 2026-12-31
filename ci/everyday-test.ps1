@@ -31,7 +31,7 @@ function Shot([string]$name) {
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
     $bmp.Save("$Out\everyday-$name.png")
-    # The middle of the screen, in the job log for ci/shots.sh.
+    # The middle of the screen, also printed as text.
     $part = $bmp.Clone((New-Object System.Drawing.Rectangle 200, 180, 780, 520), $bmp.PixelFormat)
     $ms = New-Object System.IO.MemoryStream
     $part.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg)
@@ -117,9 +117,11 @@ Check (LogSays 'locked:' 'locked: no') 'unlocking is noticed'
 # The menu.
 Menu '{DOWN} {RIGHT}' 'menu-light'
 [System.Windows.Forms.SendKeys]::SendWait('{ESC}{ESC}')
-Menu 'p' ''
+# By arrow keys: Pause and Preview share a first letter, which then only selects.
+$pause = '{DOWN} {DOWN} {DOWN} {DOWN} {ENTER}'
+Menu $pause ''
 Check (LogSays 'pace at' 'pace at 0,0: Still') 'pausing from the menu holds the sky still'
-Menu 'p' ''
+Menu $pause ''
 Check (LogSays 'pace at' 'pace at 0,0: Full') 'and unpausing starts it again'
 
 Menu 's' ''
@@ -130,8 +132,8 @@ Menu 's' ''
 Start-Sleep 1
 Check (-not (Get-ItemProperty $run).'WX-DynamicDesktop') 'and unregistered'
 
-Menu 'o {RIGHT} {DOWN} {DOWN} {ENTER}' ''
-Check (Setting 'battery = still') 'the battery choice is saved'
+Menu 'o {RIGHT} {DOWN} {ENTER}' ''
+Check (Setting 'unplugged = slower') 'the battery choice is saved'
 
 # Picking a city.
 Menu '{DOWN} {RIGHT} {DOWN} {ENTER}' ''
@@ -162,7 +164,7 @@ Shot 'city-dark'
 # Quitting must work with the city window open.
 [void][Desk]::PostMessageW((Control), 0x10, 0, 0)
 Check ($app.WaitForExit(5000)) 'closes with the city window open'
-Check (Setting 'battery = still') 'settings survive a restart'
+Check (Setting 'unplugged = slower') 'settings survive a restart'
 Set-ItemProperty $theme AppsUseLightTheme 1
 
 Get-Content $log | Write-Host
