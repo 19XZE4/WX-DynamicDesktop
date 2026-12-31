@@ -51,14 +51,15 @@ const KEYS: [Key; 11] = [
 ];
 
 /// The sky behind closed cloud, which barely changes from top to bottom.
-pub fn overcast(day: f32, wet: f32) -> [Rgb; 4] {
+/// `heavy` is 1 in heavy rain and storms.
+pub fn overcast(day: f32, heavy: f32) -> [Rgb; 4] {
     const DAY: [u32; 4] = [0x66758A, 0x566881, 0x4E627D, 0x475976];
-    const DAY_WET: [u32; 4] = [0x43505F, 0x35424F, 0x2C3845, 0x26323F];
+    const DAY_HEAVY: [u32; 4] = [0x4E5E72, 0x405063, 0x384759, 0x303D4F];
     const NIGHT: [u32; 4] = [0x222536, 0x24293C, 0x252A3F, 0x252D44];
-    const NIGHT_WET: [u32; 4] = [0x262B38, 0x232936, 0x222834, 0x242D3B];
+    const NIGHT_HEAVY: [u32; 4] = [0x2E3342, 0x2A303F, 0x283040, 0x2A3446];
     std::array::from_fn(|i| {
-        let night = blend(hex(NIGHT[i]), hex(NIGHT_WET[i]), wet);
-        blend(night, blend(hex(DAY[i]), hex(DAY_WET[i]), wet), day)
+        let night = blend(hex(NIGHT[i]), hex(NIGHT_HEAVY[i]), heavy);
+        blend(night, blend(hex(DAY[i]), hex(DAY_HEAVY[i]), heavy), day)
     })
 }
 

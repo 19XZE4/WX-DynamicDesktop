@@ -55,11 +55,13 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-/// How much the weather hides the sky behind it, and how wet it is.
+/// How much the weather hides the sky behind it, and how far it darkens it. Ordinary rain
+/// and snow look like any closed cloud; only heavy rain and storms are darker.
 fn cover(w: &Conditions) -> (f32, f32) {
     let open = (1.0 - w.cloud_low) * (1.0 - 0.85 * w.cloud_mid) * (1.0 - 0.35 * w.cloud_high);
-    let wet = (1.0 - (1.0 - w.rain.max(w.snow)).powi(3)).max(w.thunder);
-    (smooth(0.45, 1.0, 1.0 - open).max(0.9 * wet).max(w.fog).min(1.0), wet)
+    let falling = 1.0 - (1.0 - w.rain.max(w.snow)).powi(3);
+    let hidden = smooth(0.45, 1.0, 1.0 - open).max(0.9 * falling).max(w.thunder).max(w.fog);
+    (hidden.min(1.0), smooth(0.6, 1.0, w.rain).max(w.thunder))
 }
 
 /// How long a picture of this sky can stay up before a new one is worth drawing: smooth
@@ -80,13 +82,13 @@ pub fn frame_time(celestial: &Celestial, weather: &Conditions, time: f32) -> Dur
 pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
     let sun_altitude = sky.sun_altitude;
     let moon_altitude = sky.moon[1].clamp(-1.0, 1.0).asin().to_degrees();
-    let (hidden, wet) = cover(weather);
+    let (hidden, heavy) = cover(weather);
     let clear = 1.0 - hidden;
     let day = smooth(-8.0, 6.0, sun_altitude);
 
     let mut stops = palette::sky(sun_altitude, sky.morning);
-    for (stop, closed) in stops.iter_mut().zip(palette::overcast(day, wet)) {
-        *stop = mix(*stop, closed, 0.92 * hidden).map(|v| v * (1.0 - 0.2 * weather.thunder));
+    for (stop, closed) in stops.iter_mut().zip(palette::overcast(day, heavy)) {
+        *stop = mix(*stop, closed, 0.92 * hidden).map(|v| v * (1.0 - 0.06 * weather.thunder));
     }
 
     // How much of the moon is lit, as seen from here.
