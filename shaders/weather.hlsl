@@ -14,9 +14,9 @@
 // texture for each unit of it. Then the jump cannot be seen.
 
 // Every read names its mip level, so that reads can sit inside branches: a layer costs
-// nothing where it does not show. `scale` is how many screens high a texture is drawn.
+// nothing where it does not show. `scale` is how high a texture is drawn, in units of the shorter side.
 float wx_level(float scale) {
-    return max(0.0, log2(768.0 / (scale * size.y)));
+    return max(0.0, log2(768.0 * tall / (scale * size.y)));
 }
 
 // `time` starts again every hour, so every period here divides 3600.
@@ -70,7 +70,7 @@ float3 wx_lit(float4 shape, float2 uv, float flat) {
 }
 
 float4 clouds(float2 uv) {
-    float x = uv.x * aspect;
+    float x = sky_row(uv);
     float4 sum = 0;
 
     // Weather darkens the cloud itself, as well as the sky that stage 2 has darkened.
@@ -84,9 +84,11 @@ float4 clouds(float2 uv) {
 
     // High ice cloud: only ever thin, moves slowest.
     [branch] if (cloud_high > 0.004 && uv.y < 0.85) {
-        float2 at = float2(x / 3.4 - drift.x * 0.18, uv.y * 0.72 + 0.30 - 0.26 * uv.x);
+        // It rises to the right and comes down again, so that it fits onto every monitor.
+        float rise = 0.5 + 0.5 * sin((x - 0.89) * 1.2);
+        float2 at = float2(x / 3.4 - drift.x * 0.18, uv.y * 0.72 + 0.30 - 0.26 * rise);
         float ice = cloud_shapes.SampleLevel(linear_wrap_u, float3(at, 3), wx_level(1.6)).r;
-        float2 at2 = float2(x / 2.6 - drift.x * 0.31 + 0.4, uv.y * 0.75 + 0.24 - 0.22 * uv.x);
+        float2 at2 = float2(x / 2.6 - drift.x * 0.31 + 0.4, uv.y * 0.75 + 0.24 - 0.22 * rise);
         ice += 0.35 * cloud_shapes.SampleLevel(linear_wrap_u, float3(at2, 3), wx_level(1.4)).r;
         float a = saturate(ice * (0.5 + 1.1 * cloud_high)) * smoothstep(0.0, 0.25, cloud_high);
         a *= 0.80 * (1.0 - closed) * (1.0 - smoothstep(0.45, 0.85, uv.y));
@@ -109,7 +111,7 @@ float4 clouds(float2 uv) {
         float4 s = wx_boil(at, 2, swirl, 48.0, 0.016, wx_level(scale));
         float a = s.a * smoothstep(0.0, 0.9, bands + 1.2 * (patch - 0.5));
         a *= (1.0 - smoothstep(0.46, 0.66, uv.y)) * 0.92;
-        float3 color = lerp(wx_lit(s, uv, dull), sky_gradient(uv.y), 0.16);
+        float3 color = lerp(wx_lit(s, uv, dull), sky_gradient(uv.y / tall), 0.16);
         sum = wx_over(sum, float4(color * a, a));
     }
 
@@ -128,7 +130,7 @@ float4 clouds(float2 uv) {
             [branch] if (show > 0.004) {
                 float4 s = wx_boil(at, 0, swirl, 30.0 + 10.0 * i, 0.012, wx_level(scale));
                 float a = s.a * show * (1.0 - smoothstep(0.50, 0.72, uv.y)) * 0.96;
-                float3 color = lerp(wx_lit(s, uv, dull), sky_gradient(uv.y), i == 0 ? 0.22 : 0.06);
+                float3 color = lerp(wx_lit(s, uv, dull), sky_gradient(uv.y / tall), i == 0 ? 0.22 : 0.06);
                 sum = wx_over(sum, float4(color * a, a));
             }
         }

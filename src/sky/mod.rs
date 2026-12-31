@@ -4,6 +4,7 @@
 mod palette;
 pub mod scenes;
 
+use crate::span::View;
 use crate::state::{Celestial, Conditions};
 use palette::Rgb;
 use std::time::Duration;
@@ -64,7 +65,7 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
 fn cover(w: &Conditions) -> (f32, f32) {
     let open = (1.0 - w.cloud_low) * (1.0 - 0.85 * w.cloud_mid) * (1.0 - 0.35 * w.cloud_high);
     let falling = 1.0 - (1.0 - w.rain.max(w.snow)).powi(3);
-    let hidden = smooth(0.45, 1.0, 1.0 - open).max(0.9 * falling).max(w.thunder).max(w.fog);
+    let hidden = smooth(0.45, 1.0, 1.0 - open).max(0.9 * falling).max(w.thunder).max(w.fog.max(w.haze).max(w.smoke).max(w.dust));
     (hidden.min(1.0), smooth(0.6, 1.0, w.rain).max(w.thunder))
 }
 
@@ -143,6 +144,21 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
     }
 }
 
+impl Paint {
+    /// Moves the sun, moon and shooting star to where they are for one monitor. They belong
+    /// to the main one, whose picture they were placed in. `size` in units of the shorter side.
+    pub fn seen_from(mut self, view: View, size: [f32; 2]) -> Paint {
+        let main = view.main.unwrap_or(size);
+        for x in [&mut self.sun_pos[0], &mut self.moon_pos[0], &mut self.meteor[0]] {
+            if view != View::default() {
+                *x = (*x * main[0] - view.left) / size[0];
+            }
+        }
+        self.glare.middle = [0.5 * main[0] - view.left, 0.62 * size[1]];
+        self
+    }
+}
+
 /// The slow movements of the sun's glare and of what the lens makes of it. Worked out here
 /// because every pixel shares them.
 #[repr(C)]
@@ -157,7 +173,8 @@ struct Glare {
     ghosts: [f32; 4],
     ring_phase: f32,
     shaft: f32,
-    pad: [f32; 2],
+    /// Set by `seen_from`; the lens ghosts lie on a line through it.
+    middle: [f32; 2],
 }
 
 /// An angle that goes round this many times an hour. Whole numbers only, because the
@@ -184,7 +201,7 @@ fn glare(time: f32) -> Glare {
         }),
         ring_phase: turns(time, 199.0),
         shaft: 0.055 * wave(180.0).max(0.0),
-        pad: [0.0; 2],
+        middle: [0.0; 2],
     }
 }
 
