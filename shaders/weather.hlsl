@@ -39,6 +39,7 @@ struct WxLight {
     float closed;       // 1 when no sky is left between the clouds
     float3 shade;       // the side turned away from it
     float glow;         // of a closed sky where the sun is behind it
+    float huge;         // 1 when the separate heaps are the large ones of a dry closed sky
     float gaps;         // between separate heaps: open sky, or darker cloud farther up
     float shafts;       // of light that fall from drizzling cloud
     float large;        // how much larger clouds are drawn on a high picture
@@ -74,6 +75,7 @@ WxLight wx_light() {
     light.bands = max(cloud_mid, smoothstep(0.0, 0.35, cloud_low)) * (1.0 - 0.75 * light.puffs) * (1.0 - closed) * (1.0 - joined);
     light.bands = max(light.bands, drizzle);
     light.bands_low = lerp(0.34, 0.23, drizzle);
+    light.huge = closed * (1.0 - falls);
     light.gaps = 1.0 - closed * (0.15 + 0.85 * falls);
     light.shafts = 0.07 * drizzle * day;
     light.flicker = wx_flicker();
@@ -150,7 +152,7 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
     }
 
     // Closed cloud melts into the grey below it.
-    float melts = 1.0 - light.closed * lerp(0.60, 0.80, light.gaps) * smoothstep(0.12, 0.36, uv.y / light.large);
+    float melts = 1.0 - light.closed * lerp(0.40, 0.80, light.gaps) * smoothstep(0.12, 0.36, uv.y / light.large);
 
     // What the far bank fades to: its shaded side, and the sky where it melts.
     float3 far = lerp(behind, light.shade * 0.96, saturate(1.6 * melts - 0.6));
@@ -171,11 +173,11 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
         // Separate heaps, a far row and a near one. Whole clouds come and go, softly: a cut
         // through one would leave a cliff.
         [branch] if (j == 0 && light.puffs > 0.004) {
-            for (int k = 0; k < 2; k++) {
-                float scale = k == 0 ? 0.80 : 1.05;
-                float2 at = wx_at(x, uv.y, light, scale, k == 0 ? 0.22 : light.puffs_low, 0.93, k == 0 ? 0.95 : 1.56, k == 0 ? 0.37 : 0.62);
+            for (int k = 0; k < 3; k++) {
+                float scale = k == 0 ? 0.80 : k == 1 ? 1.05 : 1.60;
+                float2 at = wx_at(x, uv.y, light, scale, k == 0 ? 0.22 : light.puffs_low, 0.93, k == 0 ? 0.95 : k == 1 ? 1.56 : 1.02, 0.37 + 0.25 * k);
                 float patch = cloud_shapes.SampleLevel(linear_wrap_u, float3(x * 0.19 - drift.x * (k == 0 ? 0.29 : 0.62) + 0.11 + 0.4 * k, 0.2 + 0.3 * k, 3), 3).b;
-                float show = smoothstep(0.0, 0.15, light.puffs) * (k == 0 ? 1.0 - light.far_bank : 1.0) * smoothstep(0.0, 0.5, 1.2 * light.puffs - light.gaps * (k == 0 ? 1.50 - 1.00 * day : 0.98 - 0.45 * day * (1.0 - light.closed)) + 2.6 * light.gaps * (patch - 0.5));
+                float show = smoothstep(0.0, 0.15, light.puffs) * (k == 0 ? 1.0 - light.far_bank : k == 1 ? 1.0 - light.huge : light.huge) * smoothstep(0.0, 0.5, 1.2 * light.puffs - light.gaps * (k == 0 ? 1.35 - 0.85 * day : 0.78 - 0.25 * day * (1.0 - light.closed)) + 2.6 * light.gaps * (patch - 0.5));
                 [branch] if (show > 0.004) {
                     float4 s = wx_boil(at, 0, swirl, 90.0, 0.010, wx_level(scale * light.large));
                     float a = s.a * show * wx_end(at);
@@ -213,7 +215,7 @@ float4 clouds(float2 uv, WxLight light) {
         float2 at2 = float2(x / 2.6 - drift.x * 0.58 + 0.4, uv.y * 0.75 + 0.24 - 0.22 * rise);
         ice += 0.35 * cloud_shapes.SampleLevel(linear_wrap_u, float3(at2, 3), wx_level(1.4)).r;
         float a = saturate(ice * (0.5 + 1.1 * cloud_high)) * smoothstep(0.0, 0.25, cloud_high);
-        a *= 0.80 * (1.0 - light.closed) * (1.0 - light.bank) * (1.0 - smoothstep(0.30, 0.55, uv.y / light.large)) * (0.4 + 0.6 * day);
+        a *= 0.80 * (1.0 - light.closed) * (1.0 - light.bank) * (1.0 - smoothstep(0.30 - 0.20 * light.puffs, 0.55 - 0.27 * light.puffs, uv.y / light.large)) * (0.4 + 0.6 * day);
         float2 to_sun = (uv - sun_screen()) * float2(aspect, 1);
         float3 color = max(lerp(cloud_shadow(), cloud_light(), 0.85), sky_stops[3].rgb * 0.95);
         color += cloud_light() * 0.25 * exp(-dot(to_sun, to_sun) * 6.0) * sun_glow;
