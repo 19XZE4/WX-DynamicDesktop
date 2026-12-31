@@ -4,7 +4,10 @@ Build for Windows first. Needs what ci/wine-samples.sh needs, gcc, openssl and x
 
 A stand-in for Explorer (desk.c) starts the app and disturbs it. This script plays the
 forecast service, which changes the weather every few hours and fails now and then, takes
-pictures and judges the numbers. The events follow from the seed; exactly when each lands
+pictures and judges the numbers. Pictures must cover the old wallpaper, handles, threads and
+memory must not grow, and the app must answer, stay up and close. Not covered: real graphics
+drivers, a lost graphics device, several monitors, and smooth movement, because without a
+graphics card the sped-up app draws less than one frame a second. The events follow from the seed; exactly when each lands
 within a frame does not, so repeat a failure with the same seed a few times if need be."""
 import argparse, glob, json, os, random, re, shutil, socket, ssl, subprocess, sys, tempfile, threading, time
 
@@ -190,7 +193,8 @@ failures += [line for line in log.splitlines() if "PANIC" in line or "drawing fa
 # Growth: the lowest of the last quarter against the lowest of the second.
 if len(uses) >= 8:
     q = len(uses) // 4
-    for key, slack in {"handles": 15, "threads": 3, "private_kb": 15000}.items():
+    # Mesa alone slowly fills a 32 MB buffer of its own, so memory gets that much room.
+    for key, slack in {"handles": 15, "threads": 3, "private_kb": 40000}.items():
         early, late = (min(u[key] for _, u in part) for part in (uses[q:2 * q], uses[-q:]))
         print(f"{key}: {early} early, {late} late, {max(u[key] for _, u in uses)} at most")
         if late > early + slack:
