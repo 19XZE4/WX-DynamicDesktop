@@ -28,7 +28,7 @@ pub fn particles(weather: &Conditions, units: [f32; 2]) -> u32 {
     let bolt = if weather.thunder > 0.0 { 216 } else { 0 };
     let (near, far) = (share(400.0, wet, 1.6), share(2700.0, wet, 0.7));
     let flakes = share(2800.0, snow, 0.7);
-    let ice = share(4500.0, icy, 0.7) + share(2000.0, hail, 0.7);
+    let ice = share(5500.0, icy, 0.7) + share(2000.0, hail, 0.7);
     // One drop in twenty splashes into three dots; one flake in ten also lies on the ground.
     bolt + near + far + near / 20 * 3 + ice + flakes + flakes / 10
 }
@@ -74,7 +74,7 @@ mod tests {
             "WX_SETTLING = 10;",
             "ceil(400.0 * pow(raining, 1.6) * area)",
             "ceil(2700.0 * pow(raining, 0.7) * area)",
-            "4500.0 * pow(icy, 0.7) * area",
+            "5500.0 * pow(icy, 0.7) * area",
             "2000.0 * pow(saturate(hail), 0.7) * area",
             "2800.0 * pow(saturate(snow), 0.7) * area",
         ] {
