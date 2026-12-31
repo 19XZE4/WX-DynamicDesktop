@@ -244,6 +244,15 @@ mod tests {
     }
 
     #[test]
+    fn a_covered_sky_that_draws_now_and_then_changes_nothing() {
+        let mut governor = Governor::new(budget(true), 0, 0);
+        for i in 0..60 {
+            let frames = (i % 6 == 0) as u32;
+            assert!(!governor.judge(Duration::from_secs(frames as u64), frames, TEN));
+        }
+    }
+
+    #[test]
     fn a_pause_changes_nothing() {
         let mut governor = Governor::new(budget(true), 3, 0);
         for _ in 0..100 {
