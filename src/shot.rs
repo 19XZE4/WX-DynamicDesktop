@@ -3,7 +3,8 @@
 //!
 //! Keys: width, height, time, unix, lat, lon, sun (altitude in degrees, overrides the
 //! clock), quality (0 full to 4 softest, see quality.rs), scene (0 night to 8 dusk, shows only that one), left (where the picture starts in the
-//! row of sky, in heights, as if next to a 16:9 main monitor), ground (0 to 1), drift, and every field of `Conditions`.
+//! row of sky, in heights, as if next to a 16:9 main monitor), ground (0 to 1), drift,
+//! air (how far fog has moved, 0 to 10), lightning (0 for no flashes), and every field of `Conditions`.
 
 use crate::render::Renderer;
 use crate::span::View;
@@ -18,6 +19,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut drift = None;
     let mut view = View::default();
     let mut ground = 1.0f32;
+    let (mut air, mut lightning) = (None, true);
     let mut c = Conditions::default();
     for option in options {
         let (key, value) = option.split_once('=').ok_or(format!("expected key=value: {option}"))?;
@@ -33,6 +35,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "sun" => sun = Some(f),
             "drift" => drift = Some([f, 0.0]),
             "ground" => ground = f,
+            "air" => air = Some(f),
+            "lightning" => lightning = f > 0.0,
             "quality" => quality = v as usize,
             "scene" => scene_only = Some(v as usize),
             "left" => view = View { left: f, main: Some([16.0 / 9.0, 1.0]) },
@@ -63,7 +67,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let wind = crate::state::screen_wind(&c);
     let scene = Scene { time, celestial, weather: c, drift: drift.unwrap_or([wind[0] * time, wind[1] * time]),
-        air: crate::state::move_air(0.0, &c, time), lightning: true, ground, view };
+        air: air.unwrap_or_else(|| crate::state::move_air(0.0, &c, time)), lightning, ground, view };
 
     let renderer = Renderer::new().map_err(|e| e.to_string())?;
     renderer.set_quality(quality);
