@@ -75,11 +75,23 @@ pub struct Scene {
     pub lightning: bool,
 }
 
+/// Where the clouds start: somewhere else on every launch, so that the first sky of the
+/// day is not always the same one.
+pub fn first_drift() -> [f32; 2] {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    [now.map_or(0.0, |d| (d.as_millis() % 100_000) as f32 / 1000.0), 0.0]
+}
+
 /// Keeps what is shown moving smoothly towards what is reported.
-#[derive(Default)]
 pub struct Blend {
     shown: Option<Conditions>,
     pub drift: [f32; 2],
+}
+
+impl Default for Blend {
+    fn default() -> Blend {
+        Blend { shown: None, drift: first_drift() }
+    }
 }
 
 impl Blend {

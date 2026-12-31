@@ -318,7 +318,7 @@ fn start() -> Result<()> {
             stars: 0.0,
             weather: Conditions::default(),
             seconds: 0.0,
-            drift: [0.0; 2],
+            drift: crate::state::first_drift(),
             last: Instant::now(),
         };
         log::write(&format!("preview: {} at {place:?}", preview.renderer.adapter));
