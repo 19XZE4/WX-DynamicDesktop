@@ -255,6 +255,8 @@ pub fn run() {
     WALLPAPER.with(|w| {
         let mut w = w.borrow_mut();
         w.detach();
+        // Not left to thread exit, where Direct3D can hang waiting for its own threads.
+        w.renderer = None;
         log::write(&format!("closed after {} frames", w.frames));
     });
 }
