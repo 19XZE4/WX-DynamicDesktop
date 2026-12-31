@@ -70,14 +70,15 @@ fn cover(w: &Conditions) -> (f32, f32) {
 }
 
 /// How long a picture of this sky can stay up before a new one is worth drawing: smooth
-/// for a shooting star, a few frames a second for twinkling and the sun's slow shimmer.
+/// for a shooting star, a few frames a second for twinkling and the sun's slow shimmer. The
+/// mist is so soft that in a second nothing changes by more than 1 of the 255 levels.
 pub fn frame_time(celestial: &Celestial, weather: &Conditions, time: f32) -> Duration {
     let p = paint(celestial, weather, time);
     // Looks a little ahead, so that the slow pace cannot sleep through a shooting star.
     let soon = meteor(time + 0.1).1 > 0.0 || p.meteor_light > 0.0;
     Duration::from_millis(if soon && p.stars > 0.6 {
         16
-    } else if p.stars > 0.02 || p.sun_disc > 0.02 || p.mist > 0.02 {
+    } else if p.stars > 0.02 || p.sun_disc > 0.02 {
         83
     } else {
         1000
@@ -376,6 +377,17 @@ mod tests {
         assert!(paint(&noon, &overcast, 0.0).sun_disc < 0.01);
         assert!(paint(&midnight, &Conditions::default(), 0.0).stars > 0.6);
         assert!(paint(&midnight, &overcast, 0.0).stars < 0.01);
+    }
+
+    #[test]
+    fn only_stars_and_the_sun_need_more_than_a_frame_a_second() {
+        let mut sky = celestial(0.0, Place { latitude: 40.0, longitude: 0.0 });
+        for scene in 0..scenes::COUNT {
+            sky.scenes = std::array::from_fn(|i| (i == scene) as u8 as f32);
+            let calm = frame_time(&sky, &Conditions::default(), 0.0) >= Duration::from_secs(1);
+            let expected = [scenes::SUNRISE, scenes::GOLDEN, scenes::SUNSET].contains(&scene);
+            assert_eq!(calm, expected, "{}", scenes::NAMES[scene]);
+        }
     }
 
     #[test]
