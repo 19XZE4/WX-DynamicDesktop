@@ -1,0 +1,11 @@
+# name, then --render keys. Add what you need to see.
+noon sun=60
+golden sun=4
+dusk sun=-5
+night sun=-40
+fair sun=45 cloud_low=0.4
+overcast sun=40 cloud_low=1 cloud_mid=1
+rain sun=30 cloud_low=1 rain=0.7
+snow sun=25 cloud_low=0.9 snow=0.7
+fog sun=20 fog=0.8
+storm sun=20 cloud_low=1 rain=0.9 thunder=1

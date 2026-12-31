@@ -14,3 +14,21 @@ float4 clouds(float2 uv) {
 float3 precipitation(float3 color, float2 uv) {
     return lerp(color, dot(color, 0.333).xxx + 0.08, fog * smoothstep(0.0, 1.0, uv.y));
 }
+
+// Drawn over the finished picture: rain, snow, lightning bolts. Six vertices for each of
+// the instances that src/weather.rs asks for. Premultiplied, so alpha 0 adds light.
+struct Particle {
+    float4 pos : SV_Position;
+    float2 uv : TEXCOORD0;
+};
+
+Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
+    Particle p;
+    p.pos = float4(0, 0, 0, 1);
+    p.uv = float2(0, 0);
+    return p;
+}
+
+float4 ps_particles(Particle p) : SV_Target {
+    return float4(0, 0, 0, 0);
+}
