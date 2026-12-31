@@ -219,11 +219,11 @@ Flake wx_flake(uint id, bool settles) {
     float depth = wx_random(id, 0, 25), vary = wx_random(id, 0, 29);
     f.light = lerp(0.09, 0.74, pow(wx_random(id, 0, 28), 1.3));
     if (settles || depth < 0.87) {
-        f.radius = lerp(0.0017, 0.0040, pow(vary, 1.4));
+        f.radius = lerp(0.0017, 0.0036, pow(vary, 1.4));
         f.blur = 0.0;
         f.speed = lerp(0.13, 0.245, wx_random(id, 0, 27));
     } else if (depth < 0.97) {                  // closer, so quicker
-        f.radius = lerp(0.0026, 0.0044, vary);
+        f.radius = lerp(0.0025, 0.0040, vary);
         f.blur = 0.0;
         f.speed = lerp(0.36, 0.48, wx_random(id, 0, 27));
     } else {                                    // right in front, out of focus
@@ -320,7 +320,7 @@ Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) 
         at = float2(column + slant * (foot - above) + corner.x * wide, foot - above);
         // In a drizzle they are all there is, and clearer.
         float random = wx_random(id, 0, 8);
-        float light = lerp(0.08, 0.20, random * random) * lerp(2.9, 1.0, smoothstep(0.10, 0.45, raining));
+        float light = lerp(0.08, 0.20, random * random) * lerp(2.5, 1.0, smoothstep(0.10, 0.45, raining));
         p.tint = float4(wx_wet_tint(), light * half_width / wide * lerp(0.36, 1.0, day));
         p.kind = float4(0, 1, 0, 0);
     } else if (instance < bolt + drops + far + dots) {
@@ -367,7 +367,7 @@ Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) 
             radius *= 0.85 - 0.30 * melted;
         }
         at = float2(across, y) + wx_turned(corner * shape, angle) * radius * 1.2;
-        p.tint = float4(lerp(sky_gradient(0.4), float3(0.95, 0.97, 1.0), 0.54 + 0.42 * day), light);
+        p.tint = float4(lerp(sky_gradient(0.4), float3(0.90, 0.94, 1.0), 0.54 + 0.42 * day), light);
         p.kind = float4(1, f.blur, random);
     }
     p.pos = float4(at.x / aspect * 2 - 1, 1 - at.y / tall * 2, 0, 1);
