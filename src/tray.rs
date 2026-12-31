@@ -13,7 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::live::{self, City, Problem};
 use crate::settings::{self, Battery, Location, Settings};
-use crate::{city, pace, startup};
+use crate::{city, lockscreen, pace, startup};
 
 pub const MESSAGE: u32 = WM_APP + 1;
 
@@ -153,6 +153,11 @@ pub fn menu(window: HWND) -> Command {
         Item::BatterySlower => settings::update(|s| s.battery = Battery::Slower),
         Item::BatteryStill => settings::update(|s| s.battery = Battery::Still),
         Item::Lightning => settings::update(|s| s.lightning = !s.lightning),
+        Item::LockScreen => {
+            if settings.lock_screen || lockscreen::agreed(window) {
+                settings::update(|s| s.lock_screen = !settings.lock_screen);
+            }
+        }
     }
     if Settings::load() == settings {
         return Command::None;
@@ -188,13 +193,14 @@ enum Item {
     BatteryStill,
     Lightning,
     Pause,
+    LockScreen,
     StartWithWindows,
     Preview,
     OpenLog,
     Quit,
 }
 
-const ITEMS: [Item; 13] = {
+const ITEMS: [Item; 14] = {
     use Item::*;
     [
         Automatic,
@@ -206,6 +212,7 @@ const ITEMS: [Item; 13] = {
         BatteryStill,
         Lightning,
         Pause,
+        LockScreen,
         StartWithWindows,
         Preview,
         OpenLog,
@@ -265,6 +272,12 @@ unsafe fn fill(menu: HMENU, state: &State) -> Result<()> {
 
     add(menu, Item::Lightning, "L&ightning flashes", Mark::check(settings.lightning))?;
     add(menu, Item::Pause, "&Pause animation", Mark::check(state.paused))?;
+    let lock_screen = if lockscreen::refused() {
+        "Show on loc&k screen (Windows refused)"
+    } else {
+        "Show on loc&k screen"
+    };
+    add(menu, Item::LockScreen, lock_screen, Mark::check(settings.lock_screen))?;
     separator(menu)?;
     let start = Mark::check(state.start_with_windows);
     add(menu, Item::StartWithWindows, "&Start with Windows", start)?;
