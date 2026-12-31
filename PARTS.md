@@ -13,7 +13,7 @@ Every file has one owner, the thread named here.
 | Sky, sun, moon, stars, preview | `astro.rs` `sky/` `preview.rs` `shaders/sky.hlsl` `shaders/sky_light.hlsl` | Build day and night sky |
 | Clouds, weather picker | `shaders/weather.hlsl` `weather.rs` `assets/clouds.bin` `tools/cloudbake/` | Build animated clouds, rain and snow |
 | Rain, snow, lightning | `shaders/precipitation.hlsl` `precipitation.rs` | Match Apple's rain, snow and lightning |
-| Fog, haze, smoke | `shaders/fog.hlsl` | Match Apple's fog, haze and smoke |
+| Fog, haze, smoke | `shaders/fog.hlsl` `live/air.rs` | Match Apple's fog, haze and smoke |
 | Forecast and location | `live/` | Add live local weather |
 | Tray, settings, pause rules | `tray.rs` `city.rs` `theme.rs` `settings.rs` `startup.rs` `pace.rs` `rules.rs` | Build tray menu and settings |
 | Installer, app icon | `installer/` `build.rs` | Build Windows installer |
