@@ -44,7 +44,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         celestial.sun = [0.35 * r.cos(), r.sin(), 0.937 * r.cos()];
     }
     let wind = crate::state::screen_wind(&c);
-    let scene = Scene { time, celestial, weather: c, drift: [wind[0] * time, wind[1] * time] };
+    let scene = Scene { time, celestial, weather: c, drift: [wind[0] * time, wind[1] * time], lightning: true };
 
     let renderer = Renderer::new().map_err(|e| e.to_string())?;
     let bgra = renderer.image(width, height, &scene).map_err(|e| e.to_string())?;
