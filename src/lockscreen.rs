@@ -10,6 +10,7 @@
 //! remembered in a file: turning this off works after a restart or a crash too.
 
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 
 /// What the person had chosen in Settings.
@@ -36,7 +37,15 @@ trait Screen {
     fn kind(&self) -> Kind;
     /// The picture there now, as the bytes of an image file.
     fn picture(&self) -> Result<Vec<u8>, String>;
+    /// The same picture from the file it came from, if that is still there.
+    fn source(&self) -> Option<PathBuf> {
+        None
+    }
     fn set(&self, picture: &[u8]) -> Result<(), String>;
+    /// A policy decides the picture, so ours would fail or go unseen.
+    fn blocked(&self) -> bool {
+        false
+    }
     /// Whether setting has taken effect may take a moment to show.
     fn wait(&self) {}
 }
@@ -46,8 +55,12 @@ trait Screen {
 struct State {
     /// What to go back to. None while the lock screen is not ours.
     before: Option<Kind>,
-    /// What Windows called it after our first picture.
+    /// What Windows called it after our latest picture.
     after: Option<Kind>,
+    /// Mark of the copy, to tell when it is damaged.
+    copy: Option<u64>,
+    /// The file the copied picture came from, should the copy be of no use.
+    source: Option<PathBuf>,
     /// Windows showed our last picture when asked for it, so a different one is not ours.
     seen: bool,
     /// Marks of our own pictures, oldest first.
@@ -65,6 +78,8 @@ impl State {
             match key {
                 "before" => state.before = kind_named(value),
                 "after" => state.after = kind_named(value),
+                "copy" => state.copy = u64::from_str_radix(value, 16).ok(),
+                "source" => state.source = Some(value.into()),
                 "seen" => state.seen = value == "yes",
                 "ours" => state.ours.extend(u64::from_str_radix(value, 16)),
                 _ => {}
@@ -80,6 +95,12 @@ impl State {
                 text += &format!("{key} = {}\n", name(kind));
             }
         }
+        if let Some(copy) = self.copy {
+            text += &format!("copy = {copy:016x}\n");
+        }
+        if let Some(source) = self.source.as_ref().and_then(|s| s.to_str()) {
+            text += &format!("source = {source}\n");
+        }
         text += if self.seen { "seen = yes\n" } else { "seen = no\n" };
         for mark in &self.ours {
             text += &format!("ours = {mark:016x}\n");
@@ -93,7 +114,8 @@ impl State {
 
     fn remember(&mut self, picture: &[u8]) {
         let mark = mark(picture);
-        if !self.ours.contains(&mark) {
+        // Never the person's own, whatever Windows reports.
+        if self.copy != Some(mark) && !self.ours.contains(&mark) {
             self.ours.push(mark);
         }
         let extra = self.ours.len().saturating_sub(REMEMBERED);
@@ -113,6 +135,22 @@ enum Shown {
     Theirs,
 }
 
+#[derive(Debug, PartialEq)]
+enum Restored {
+    /// There was nothing to undo, or the person has picked something else since.
+    Nothing,
+    Picture,
+    /// Only the person can bring back what was there.
+    ChooseAgain,
+}
+
+const STATE: &str = "lock-screen.txt";
+/// The person's own picture. While this file exists it is never written over, whatever the
+/// state file says: that one can be lost or damaged in a power cut.
+const COPY: &str = "lock-screen-before.img";
+/// The copy from the last time, kept because Windows may still be showing our picture.
+const LAST: &str = "lock-screen-last.img";
+
 struct Keeper<S> {
     screen: S,
     dir: PathBuf,
@@ -120,25 +158,53 @@ struct Keeper<S> {
 
 impl<S: Screen> Keeper<S> {
     fn state(&self) -> State {
-        fs::read_to_string(self.dir.join("lock-screen.txt")).map(|t| State::parse(&t)).unwrap_or_default()
+        // Not read as text at once, because damage would make all of it unreadable.
+        fs::read(self.dir.join(STATE)).map(|t| State::parse(&String::from_utf8_lossy(&t))).unwrap_or_default()
     }
 
     fn save(&self, state: &State) -> Result<(), String> {
-        self.write("lock-screen.txt", state.format().as_bytes())
+        self.write(STATE, state.format().as_bytes())
     }
 
-    /// Written aside and swapped in, so there is never half a file.
+    /// Whether there is something to put back.
+    fn active(&self) -> bool {
+        self.state().before.is_some() || self.copy().exists()
+    }
+
+    /// Written aside, brought safely to disk and swapped in, so there is never half a file.
     fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
         let path = self.dir.join(name);
         let new = path.with_extension("new");
-        fs::create_dir_all(&self.dir)
-            .and_then(|()| fs::write(&new, bytes))
-            .and_then(|()| fs::rename(&new, &path))
-            .map_err(|e| format!("{name} not saved: {e}"))
+        let written = fs::create_dir_all(&self.dir).and_then(|()| {
+            let mut file = fs::File::create(&new)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&new, &path)
+        });
+        written.map_err(|e| {
+            // Half a file on a full disk only makes things worse.
+            let _ = fs::remove_file(&new);
+            format!("{name} not saved: {e}")
+        })
     }
 
     fn copy(&self) -> PathBuf {
-        self.dir.join("lock-screen-before.img")
+        self.dir.join(COPY)
+    }
+
+    fn last(&self) -> PathBuf {
+        self.dir.join(LAST)
+    }
+
+    /// The lock screen is no longer ours. The copy goes last: until then there is a way back.
+    fn let_go(&self, mut state: State) -> Result<(), String> {
+        state.before = None;
+        self.save(&state)?;
+        if self.copy().exists() {
+            fs::rename(self.copy(), self.last()).map_err(|e| format!("copy not set aside: {e}"))?;
+        }
+        Ok(())
     }
 
     /// Whether the person has chosen something else while the lock screen was ours.
@@ -150,45 +216,67 @@ impl<S: Screen> Keeper<S> {
         state.seen && self.screen.picture().is_ok_and(|p| !state.is_ours(&p))
     }
 
+    /// Copies what is there now. Nothing of ours is shown before this has worked.
+    fn keep(&self, state: &mut State, now: &Result<Vec<u8>, String>) -> Result<(), String> {
+        let kind = self.screen.kind();
+        if self.copy().exists() {
+            // The state file was lost, or the app stopped right after making the copy.
+            state.copy = fs::read(self.copy()).ok().map(|c| mark(&c));
+        } else {
+            match now {
+                // Windows still shows our picture from the last time, so what we kept then
+                // is the right one.
+                Ok(p) if state.is_ours(p) && self.last().exists() => {
+                    let last = fs::read(self.last()).map_err(|e| format!("last copy not read: {e}"))?;
+                    self.write(COPY, &last)?;
+                    state.copy = Some(mark(&last));
+                }
+                Ok(p) if !p.is_empty() => {
+                    self.write(COPY, p)?;
+                    state.copy = Some(mark(p));
+                    state.source = self.screen.source();
+                }
+                _ if kind == Kind::Picture => {
+                    let why = now.as_ref().err().map_or("it is empty", |e| e);
+                    return Err(format!("no copy of the picture there now, so it stays: {why}"));
+                }
+                _ => (state.copy, state.source) = (None, None),
+            }
+        }
+        state.before = Some(kind);
+        state.after = None;
+        Ok(())
+    }
+
     fn show(&self, picture: &[u8]) -> Result<Shown, String> {
+        if self.screen.blocked() {
+            return Err("a policy decides the lock screen picture".into());
+        }
         let mut state = self.state();
         let first = state.before.is_none();
         let old = self.screen.picture();
-        if !first && self.theirs(&state) {
-            state.before = None;
-            self.save(&state)?;
-            return Ok(Shown::Theirs);
-        }
         if first {
-            let kind = self.screen.kind();
-            match &old {
-                // Left over from an earlier time: the copy we have is the right one.
-                Ok(p) if state.is_ours(p) && self.copy().exists() => {}
-                Ok(p) if !p.is_empty() => self.write("lock-screen-before.img", p)?,
-                _ if kind == Kind::Picture => {
-                    let why = old.err().unwrap_or("it is empty".into());
-                    return Err(format!("no copy of the picture there now, so it stays: {why}"));
-                }
-                _ => {
-                    let _ = fs::remove_file(self.copy());
-                }
-            }
-            state.before = Some(kind);
+            self.keep(&mut state, &old)?;
+        } else if self.theirs(&state) {
+            self.let_go(state)?;
+            return Ok(Shown::Theirs);
+        } else if let (false, Ok(old)) = (state.seen, &old) {
+            // Windows took its time to report our last picture.
+            state.remember(old);
         }
         // Before Windows is asked, so that a crash in between loses nothing.
         state.remember(picture);
+        state.seen = false;
         self.save(&state)?;
         if let Err(error) = self.screen.set(picture) {
             if first {
-                state.before = None;
-                self.save(&state)?;
+                self.let_go(state)?;
             }
             return Err(error);
         }
-        // Windows may keep it in a form of its own.
-        state.seen = false;
         for _ in 0..5 {
             match self.screen.picture() {
+                // Windows may keep it in a form of its own.
                 Ok(now) if old.as_ref() != Ok(&now) => {
                     state.remember(&now);
                     state.seen = true;
@@ -197,28 +285,46 @@ impl<S: Screen> Keeper<S> {
                 _ => self.screen.wait(),
             }
         }
-        if first {
-            state.after = Some(self.screen.kind());
-        }
+        state.after = Some(self.screen.kind());
         self.save(&state)?;
         Ok(Shown::Yes)
     }
 
-    /// Puts back what was there and says what that was. None if there is nothing to undo.
-    fn restore(&self) -> Result<Option<Kind>, String> {
-        let mut state = self.state();
-        let Some(before) = state.before else { return Ok(None) };
-        let theirs = self.theirs(&state);
-        if !theirs {
-            match fs::read(self.copy()) {
-                Ok(picture) => self.screen.set(&picture)?,
-                Err(error) if before == Kind::Picture => return Err(format!("copy not read: {error}")),
-                Err(_) => {}
-            }
+    /// The person's picture, if it is still in one piece somewhere.
+    fn original(&self, state: &State) -> Option<Vec<u8>> {
+        let copy = fs::read(self.copy()).ok().filter(|c| !c.is_empty());
+        copy.filter(|c| state.copy.is_none_or(|m| m == mark(c)))
+            .or_else(|| fs::read(state.source.as_ref()?).ok().filter(|c| !c.is_empty()))
+    }
+
+    /// Puts back what was there. After an error everything is kept for another try.
+    fn restore(&self) -> Result<Restored, String> {
+        if !self.active() {
+            return Ok(Restored::Nothing);
         }
-        state.before = None;
-        self.save(&state)?;
-        Ok((!theirs).then_some(before))
+        let state = self.state();
+        if self.theirs(&state) {
+            self.let_go(state)?;
+            return Ok(Restored::Nothing);
+        }
+        let mut whole = state.before.unwrap_or(Kind::Picture) == Kind::Picture;
+        if let Some(picture) = self.original(&state) {
+            self.screen.set(&picture)?;
+            // A policy can make Windows accept a picture and then ignore it.
+            let still_ours = || self.screen.picture().is_ok_and(|p| state.is_ours(&p));
+            let mut tries = 0;
+            while still_ours() {
+                tries += 1;
+                if tries == 5 {
+                    return Err("Windows still reports our picture".into());
+                }
+                self.screen.wait();
+            }
+        } else {
+            whole = false;
+        }
+        self.let_go(state)?;
+        Ok(if whole { Restored::Picture } else { Restored::ChooseAgain })
     }
 }
 
@@ -227,23 +333,25 @@ pub use on_windows::*;
 
 #[cfg(windows)]
 mod on_windows {
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
     use std::sync::mpsc::{channel, Receiver, Sender};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use windows::core::{w, Interface, Result, HSTRING, PCWSTR};
+    use windows::core::{w, Interface, Result, HSTRING, PCWSTR, PWSTR};
     use windows::Foundation::PropertyValue;
     use windows::Graphics::Imaging::*;
     use windows::Storage::Streams::*;
     use windows::System::UserProfile::LockScreen as WindowsLockScreen;
-    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Foundation::{E_OUTOFMEMORY, HWND};
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
     use windows::Win32::System::Registry::*;
-    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
+    use windows::Win32::UI::Shell::{PathCreateFromUrlW, ShellExecuteW};
     use windows::Win32::UI::WindowsAndMessaging::*;
 
-    use super::{Keeper, Kind, Screen, Shown};
+    use super::{Keeper, Kind, Restored, Screen, Shown};
     use crate::{log, settings};
 
     /// Often enough to follow the day; every change is written to disk by Windows.
@@ -251,11 +359,23 @@ mod on_windows {
     /// After the app starts, for the weather to arrive.
     const SETTLE: Duration = Duration::from_secs(60);
 
-    static REFUSED: AtomicBool = AtomicBool::new(false);
+    /// After something went wrong.
+    const RETRY: Duration = Duration::from_secs(60);
+    /// Windows has never been seen to take this long; it is not coming back.
+    const STUCK: Duration = Duration::from_secs(120);
 
-    /// Windows did not take our first picture.
-    pub fn refused() -> bool {
-        REFUSED.load(SeqCst)
+    static NOT_SHOWN: AtomicBool = AtomicBool::new(false);
+    static NOT_BACK: AtomicBool = AtomicBool::new(false);
+
+    /// What the menu says after the item's name when something is wrong.
+    pub fn trouble() -> &'static str {
+        if NOT_BACK.load(SeqCst) {
+            " (old picture not back yet, see log)"
+        } else if NOT_SHOWN.load(SeqCst) {
+            " (did not work, see log)"
+        } else {
+            ""
+        }
     }
 
     enum Job {
@@ -268,6 +388,8 @@ mod on_windows {
         on: bool,
         next: Instant,
         waiting: Arc<AtomicUsize>,
+        /// When the last job was handed over, until it has been called stuck.
+        sent: Option<Instant>,
         /// Started with the first job, so it costs nothing while this is off.
         worker: Option<(Sender<Job>, Receiver<()>)>,
     }
@@ -278,9 +400,10 @@ mod on_windows {
                 on,
                 next: Instant::now() + SETTLE,
                 waiting: Arc::default(),
+                sent: None,
                 worker: None,
             };
-            if !on && keeper().state().before.is_some() {
+            if !on && keeper().active() {
                 new.send(Job::Restore);
             }
             new
@@ -296,12 +419,26 @@ mod on_windows {
                     self.send(Job::Restore);
                 }
             }
-            on && now >= self.next && self.waiting.load(SeqCst) == 0
+            let busy = self.waiting.load(SeqCst) > 0;
+            if busy && self.sent.is_some_and(|sent| now.duration_since(sent) > STUCK) {
+                self.sent = None;
+                log::write("Windows does not answer about the lock screen");
+            }
+            on && now >= self.next && !busy
+        }
+
+        /// No picture could be drawn. Not tried again at once, which would only add load.
+        pub fn postpone(&mut self, why: &str) {
+            self.next = Instant::now() + RETRY;
+            log::write(&format!("no picture for the lock screen: {why}"));
         }
 
         pub fn show(&mut self, size: (u32, u32), bgra: Vec<u8>) {
-            self.next = Instant::now() + EVERY;
-            self.send(Job::Show { size, bgra });
+            // It may have been turned off while the picture was being drawn.
+            if self.on {
+                self.next = Instant::now() + EVERY;
+                self.send(Job::Show { size, bgra });
+            }
         }
 
         fn send(&mut self, job: Job) {
@@ -313,6 +450,8 @@ mod on_windows {
                     let _finished = finished; // dropped at the end, which ends the wait below
                     unsafe {
                         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                        // The wallpaper and everything else goes first.
+                        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
                     }
                     for job in todo {
                         run(job);
@@ -326,15 +465,17 @@ mod on_windows {
             }
             if let Some((jobs, _)) = &self.worker {
                 self.waiting.fetch_add(1, SeqCst);
+                self.sent = Some(Instant::now());
                 let _ = jobs.send(job);
             }
         }
 
-        /// Before the app closes: lets a change that is under way finish.
+        /// Before the app closes: lets a change that is under way finish. If it does not, the
+        /// next start picks it up.
         pub fn finish(&mut self) {
             if let Some((jobs, done)) = self.worker.take() {
                 drop(jobs);
-                let _ = done.recv_timeout(Duration::from_secs(5));
+                let _ = done.recv_timeout(Duration::from_secs(3));
             }
         }
     }
@@ -350,7 +491,7 @@ mod on_windows {
                 match shown {
                     Ok(Shown::Yes) => {
                         log::write(&format!("lock screen renewed, seen by Windows: {}", state.seen));
-                        REFUSED.store(false, SeqCst);
+                        NOT_SHOWN.store(false, SeqCst);
                     }
                     Ok(Shown::Theirs) => {
                         log::write("lock screen was changed in Settings: leaving it alone from now on");
@@ -359,30 +500,35 @@ mod on_windows {
                     Err(error) => {
                         log::write(&format!("lock screen not renewed: {error}"));
                         if state.before.is_none() {
-                            REFUSED.store(true, SeqCst);
+                            NOT_SHOWN.store(true, SeqCst);
                             settings::update(|s| s.lock_screen = false);
                         }
                     }
                 }
             }
-            Job::Restore => match keeper().restore() {
-                Ok(None) => {}
-                Ok(Some(kind)) => {
-                    log::write(&format!("lock screen put back, it was: {}", super::name(kind)));
-                    if kind != Kind::Picture {
+            Job::Restore => {
+                let restored = keeper().restore();
+                NOT_BACK.store(restored.is_err(), SeqCst);
+                match restored {
+                    Ok(Restored::Nothing) => {}
+                    Ok(Restored::Picture) => log::write("lock screen put back"),
+                    Ok(Restored::ChooseAgain) => {
+                        log::write("lock screen: what was there has to be chosen again in Settings");
                         unsafe {
                             let page = w!("ms-settings:lockscreen");
                             ShellExecuteW(None, w!("open"), page, None, None, SW_SHOWNORMAL);
                         }
                     }
+                    Err(error) => {
+                        log::write(&format!("lock screen not put back, will retry at the next start: {error}"))
+                    }
                 }
-                Err(error) => log::write(&format!("lock screen not put back, will retry at the next start: {error}")),
-            },
+            }
         }
     }
 
     /// `--restore-lock-screen`, for the uninstaller. The exit code: 0 all is as it was,
-    /// 1 failed, 2 Spotlight or a slideshow has to be chosen again in Settings.
+    /// 1 failed, 2 the person has to choose again in Settings.
     pub fn restore_and_exit() -> ! {
         let (send, receive) = channel();
         std::thread::spawn(move || {
@@ -392,8 +538,8 @@ mod on_windows {
             let _ = send.send(keeper().restore());
         });
         let code = match receive.recv_timeout(Duration::from_secs(20)) {
-            Ok(Ok(None | Some(Kind::Picture))) => 0,
-            Ok(Ok(Some(_))) => 2,
+            Ok(Ok(Restored::Nothing | Restored::Picture)) => 0,
+            Ok(Ok(Restored::ChooseAgain)) => 2,
             _ => 1,
         };
         std::process::exit(code)
@@ -465,7 +611,25 @@ mod on_windows {
         }
 
         fn picture(&self) -> std::result::Result<Vec<u8>, String> {
-            WindowsLockScreen::GetImageStream().and_then(|s| bytes(&s)).map_err(|e| e.to_string())
+            let picture = || -> Result<Vec<u8>> {
+                let stream = WindowsLockScreen::GetImageStream()?;
+                // A copy that Windows itself cannot open is no copy.
+                BitmapDecoder::CreateAsync(&stream)?.join()?;
+                bytes(&stream)
+            };
+            picture().map_err(|e| e.to_string())
+        }
+
+        fn source(&self) -> Option<PathBuf> {
+            let address = WindowsLockScreen::OriginalImageFile().ok()?.AbsoluteUri().ok()?;
+            let (mut path, mut length) = ([0u16; 1024], 1024u32);
+            unsafe { PathCreateFromUrlW(&address, PWSTR(path.as_mut_ptr()), &mut length, 0).ok()? };
+            let path = PathBuf::from(String::from_utf16_lossy(path.get(..length as usize)?));
+            path.is_file().then_some(path)
+        }
+
+        fn blocked(&self) -> bool {
+            set_by_policy()
         }
 
         /// As a stream: with a file, Windows has kept showing an earlier one of the same app.
@@ -488,7 +652,12 @@ mod on_windows {
     }
 
     fn bytes(stream: &IRandomAccessStream) -> Result<Vec<u8>> {
-        let size = stream.Size()? as u32;
+        // No picture is this big, and running out of memory would end the wallpaper.
+        let size = stream.Size()?;
+        if size > 200 << 20 {
+            return Err(E_OUTOFMEMORY.into());
+        }
+        let size = size as u32;
         let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0)?)?;
         let mut bytes = vec![0; reader.LoadAsync(size)?.join()? as usize];
         reader.ReadBytes(&mut bytes)?;
@@ -527,8 +696,18 @@ mod tests {
         kind: Cell<Kind>,
         picture: RefCell<Result<Vec<u8>, String>>,
         refuses: Cell<bool>,
-        /// Goes on reporting the old picture.
+        blocked: Cell<bool>,
+        /// Accepts pictures but goes on reporting the old one.
         stuck: Cell<bool>,
+        /// The app is killed in the middle of the next set, before or after it took effect.
+        dies: Cell<Option<bool>>,
+        source: Option<PathBuf>,
+    }
+
+    impl Fake {
+        fn put(&self, picture: &[u8]) {
+            *self.picture.borrow_mut() = Ok(picture.to_vec());
+        }
     }
 
     impl Screen for Fake {
@@ -538,15 +717,24 @@ mod tests {
         fn picture(&self) -> Result<Vec<u8>, String> {
             self.picture.borrow().clone()
         }
+        fn source(&self) -> Option<PathBuf> {
+            self.source.clone()
+        }
+        fn blocked(&self) -> bool {
+            self.blocked.get()
+        }
         fn set(&self, picture: &[u8]) -> Result<(), String> {
             if self.refuses.get() {
                 return Err("refused".into());
             }
-            if !self.stuck.get() {
+            let dies = self.dies.take();
+            if !self.stuck.get() && dies != Some(false) {
                 self.kind.set(Kind::Picture);
-                // Windows may store it in its own way.
-                let own_way = [picture, b"."].concat();
-                let _ = self.picture.replace(Ok(if picture == b"beach" { picture.into() } else { own_way }));
+                // Windows may store ours in its own way.
+                self.put(&if picture.starts_with(b"sky") { [picture, b"."].concat() } else { picture.into() });
+            }
+            if dies.is_some() {
+                panic!("killed");
             }
             Ok(())
         }
@@ -559,55 +747,135 @@ mod tests {
             kind: Cell::new(kind),
             picture: RefCell::new(Ok(b"beach".to_vec())),
             refuses: Cell::new(false),
+            blocked: Cell::new(false),
             stuck: Cell::new(false),
+            dies: Cell::new(None),
+            source: None,
         };
         Keeper { screen, dir }
+    }
+
+    fn beach(k: &Keeper<Fake>) -> bool {
+        k.screen.picture() == Ok(b"beach".to_vec())
     }
 
     #[test]
     fn their_picture_comes_back() {
         let k = keeper("back", Kind::Picture);
-        assert_eq!(k.restore(), Ok(None));
-        for sky in [b"sky1", b"sky2", b"sky3"] {
-            assert_eq!(k.show(sky), Ok(Shown::Yes));
-            assert_ne!(k.screen.picture(), Ok(b"beach".to_vec()));
+        assert_eq!(k.restore(), Ok(Restored::Nothing));
+        for round in 0..2 {
+            for sky in [b"sky1", b"sky2", b"sky3"] {
+                assert_eq!(k.show(sky), Ok(Shown::Yes));
+                assert!(!beach(&k) && k.active(), "round {round}");
+            }
+            assert_eq!(k.restore(), Ok(Restored::Picture));
+            assert!(beach(&k) && !k.active());
+            assert_eq!(k.restore(), Ok(Restored::Nothing));
         }
-        assert_eq!(k.restore(), Ok(Some(Kind::Picture)));
-        assert_eq!(k.screen.picture(), Ok(b"beach".to_vec()));
-        assert_eq!(k.restore(), Ok(None));
     }
 
     #[test]
     fn a_new_choice_in_settings_is_left_alone() {
         let k = keeper("choice", Kind::Picture);
         k.show(b"sky1").unwrap();
-        let _ = k.screen.picture.replace(Ok(b"cat".to_vec()));
+        k.screen.put(b"cat");
         assert_eq!(k.show(b"sky2"), Ok(Shown::Theirs));
-        assert_eq!(k.restore(), Ok(None));
+        assert_eq!(k.restore(), Ok(Restored::Nothing));
         assert_eq!(k.screen.picture(), Ok(b"cat".to_vec()));
         // Turned on again: now the cat is what comes back.
         k.show(b"sky3").unwrap();
-        k.screen.kind.set(Kind::Spotlight);
-        assert_eq!(k.restore(), Ok(None), "Spotlight was turned on meanwhile");
         assert_eq!(fs::read(k.copy()).unwrap(), b"cat");
+        k.screen.kind.set(Kind::Spotlight);
+        assert_eq!(k.restore(), Ok(Restored::Nothing), "Spotlight was turned on meanwhile");
     }
 
     #[test]
-    fn spotlight_is_reported() {
-        let k = keeper("spotlight", Kind::Spotlight);
-        let _ = k.screen.picture.replace(Err("none".into()));
-        assert_eq!(k.show(b"sky1"), Ok(Shown::Yes));
-        assert_eq!(k.show(b"sky2"), Ok(Shown::Yes));
-        assert_eq!(k.restore(), Ok(Some(Kind::Spotlight)));
+    fn spotlight_and_slideshows_are_reported() {
+        for (kind, there) in [(Kind::Spotlight, Err("none".into())), (Kind::Slideshow, Ok(b"beach".to_vec()))] {
+            let k = keeper(name(kind), kind);
+            *k.screen.picture.borrow_mut() = there.clone();
+            assert_eq!(k.show(b"sky1"), Ok(Shown::Yes));
+            assert_eq!(k.show(b"sky2"), Ok(Shown::Yes));
+            assert_eq!(k.restore(), Ok(Restored::ChooseAgain));
+            assert_eq!(beach(&k), there.is_ok());
+        }
     }
 
     #[test]
     fn nothing_is_replaced_without_a_copy() {
         let k = keeper("copy", Kind::Picture);
-        let _ = k.screen.picture.replace(Err("none".into()));
+        *k.screen.picture.borrow_mut() = Err("none".into());
         assert!(k.show(b"sky1").is_err());
-        assert_eq!(k.screen.picture(), Err("none".into()));
-        assert_eq!(k.restore(), Ok(None));
+        k.screen.put(b"");
+        assert!(k.show(b"sky1").is_err());
+        k.screen.put(b"beach");
+        k.screen.blocked.set(true);
+        assert!(k.show(b"sky1").is_err());
+        k.screen.blocked.set(false);
+        // As good as a full disk: a file is in the way of the folder.
+        fs::write(&k.dir, b"").unwrap();
+        assert!(k.show(b"sky1").is_err());
+        assert!(beach(&k) && !k.active());
+        fs::remove_file(&k.dir).unwrap();
+    }
+
+    #[test]
+    fn a_disk_that_fills_up_later_changes_nothing() {
+        let k = keeper("full", Kind::Picture);
+        k.show(b"sky1").unwrap();
+        // Nothing can be written any more: the new state would go through this name.
+        let way = k.dir.join("lock-screen.new");
+        fs::create_dir(&way).unwrap();
+        assert!(k.show(b"sky2").is_err());
+        assert_eq!(k.screen.picture(), Ok(b"sky1.".to_vec()));
+        fs::remove_dir(&way).unwrap();
+        assert_eq!(k.show(b"sky2"), Ok(Shown::Yes), "not taken for theirs");
+        assert_eq!(k.restore(), Ok(Restored::Picture));
+        assert!(beach(&k));
+    }
+
+    #[test]
+    fn a_crash_halfway_loses_nothing() {
+        for (i, (pictures, took_effect)) in
+            [(1, false), (1, true), (2, false), (2, true)].into_iter().enumerate()
+        {
+            for state_lost in [false, true] {
+                let k = keeper(&format!("crash{i}{state_lost}"), Kind::Picture);
+                for n in 1..pictures {
+                    k.show(format!("sky{n}").as_bytes()).unwrap();
+                }
+                k.screen.dies.set(Some(took_effect));
+                let killed = std::panic::AssertUnwindSafe(|| k.show(b"sky9"));
+                assert!(std::panic::catch_unwind(killed).is_err());
+                if state_lost {
+                    fs::write(k.dir.join(STATE), [0; 64]).unwrap();
+                }
+                assert!(k.active());
+                assert_eq!(k.show(b"sky10"), Ok(Shown::Yes));
+                assert_eq!(k.restore(), Ok(Restored::Picture));
+                assert!(beach(&k), "{pictures} {took_effect} {state_lost}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_damaged_copy_is_not_put_back() {
+        let mut k = keeper("damaged", Kind::Picture);
+        k.show(b"sky1").unwrap();
+        fs::write(k.copy(), b"bea").unwrap();
+        assert_eq!(k.restore(), Ok(Restored::ChooseAgain));
+        assert_eq!(k.screen.picture(), Ok(b"sky1.".to_vec()));
+
+        // The file it came from is the second chance, also when the copy is gone.
+        let source = std::env::temp_dir().join(format!("wx-lock-beach-{}", std::process::id()));
+        fs::write(&source, b"beach").unwrap();
+        k = keeper("source", Kind::Picture);
+        k.screen.source = Some(source.clone());
+        k.show(b"sky1").unwrap();
+        fs::remove_file(k.copy()).unwrap();
+        assert_eq!(k.restore(), Ok(Restored::Picture));
+        assert!(beach(&k));
+        fs::remove_file(source).unwrap();
     }
 
     #[test]
@@ -615,14 +883,17 @@ mod tests {
         let k = keeper("refusal", Kind::Picture);
         k.screen.refuses.set(true);
         assert!(k.show(b"sky1").is_err());
-        assert_eq!(k.restore(), Ok(None), "nothing was replaced");
+        assert_eq!(k.restore(), Ok(Restored::Nothing), "nothing was replaced");
         k.screen.refuses.set(false);
         k.show(b"sky1").unwrap();
         k.screen.refuses.set(true);
         assert!(k.restore().is_err());
         k.screen.refuses.set(false);
-        assert_eq!(k.restore(), Ok(Some(Kind::Picture)), "remembered for the next try");
-        assert_eq!(k.screen.picture(), Ok(b"beach".to_vec()));
+        k.screen.stuck.set(true);
+        assert!(k.restore().is_err(), "accepted but ignored");
+        k.screen.stuck.set(false);
+        assert_eq!(k.restore(), Ok(Restored::Picture), "remembered for the next try");
+        assert!(beach(&k));
     }
 
     #[test]
@@ -632,11 +903,31 @@ mod tests {
         assert_eq!(k.show(b"sky1"), Ok(Shown::Yes));
         assert_eq!(k.show(b"sky2"), Ok(Shown::Yes));
         assert_eq!(fs::read(k.copy()).unwrap(), b"beach");
+        assert_eq!(k.restore(), Ok(Restored::Picture));
+    }
+
+    #[test]
+    fn our_own_picture_is_never_kept_as_theirs() {
+        let k = keeper("own", Kind::Picture);
+        k.show(b"sky1").unwrap();
+        k.restore().unwrap();
+        // Windows goes back to an older picture by itself, which it has been known to do.
+        k.screen.put(b"sky1.");
+        k.show(b"sky2").unwrap();
+        assert_eq!(k.restore(), Ok(Restored::Picture));
+        assert!(beach(&k));
     }
 
     #[test]
     fn state_survives_a_round_trip() {
-        let mut state = State { before: Some(Kind::Slideshow), after: Some(Kind::Picture), seen: true, ours: vec![1, u64::MAX] };
+        let mut state = State {
+            before: Some(Kind::Slideshow),
+            after: Some(Kind::Picture),
+            copy: Some(7),
+            source: Some("C:\\My pictures\\a = b.jpg".into()),
+            seen: true,
+            ours: vec![1, u64::MAX],
+        };
         assert_eq!(State::parse(&state.format()), state);
         assert_eq!(State::parse("?"), State::default());
         (0..700u32).for_each(|i| state.remember(&i.to_le_bytes()));
