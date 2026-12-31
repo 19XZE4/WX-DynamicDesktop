@@ -1,0 +1,34 @@
+// Shared by every shader. Must match `Uniforms` in src/render.rs, 16 bytes a row.
+// Owner: the skeleton. Ask before changing the layout.
+
+cbuffer Scene : register(b0) {
+    float2 size;        // of the target being drawn, in pixels
+    float time;         // seconds of animation; stops while paused, wraps every hour
+    float aspect;       // width / height
+
+    float3 sun_dir;     // unit vector: x = right of view, y = up, z = into the view
+    float sun_alt;      // degrees above the horizon
+    float3 moon_dir;
+    float moon_phase;   // 0 new, 0.5 full, 1 new again
+
+    float cloud_low;    // all amounts are 0 to 1
+    float cloud_mid;
+    float cloud_high;
+    float fog;
+
+    float rain;
+    float snow;
+    float thunder;
+    float star_angle;   // radians the star field has turned
+
+    float2 drift;       // how far the wind has carried the clouds; use this, not wind * time,
+    float2 wind;        // so that clouds do not jump when the wind changes. x = to the right
+};
+
+Texture2D clouds_texture : register(t0);
+SamplerState linear_clamp : register(s0);
+
+// Different for every pixel, 0 to 1. For dithering.
+float dither_noise(float2 pixel) {
+    return frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
+}

@@ -1,0 +1,131 @@
+//! What the parts tell each other. Plain data, no Windows, so it can be tested anywhere.
+//! Owner: the skeleton. Ask before changing a field that another part reads.
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub latitude: f64,
+    /// Degrees, east positive.
+    pub longitude: f64,
+}
+
+/// The weather at one moment. Made by `live`, drawn by shaders/weather.hlsl.
+/// Amounts run from 0 (none) to 1 (as much as there gets).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Conditions {
+    pub cloud_low: f32,
+    pub cloud_mid: f32,
+    pub cloud_high: f32,
+    pub fog: f32,
+    pub rain: f32,
+    pub snow: f32,
+    pub thunder: f32,
+    /// Metres per second.
+    pub wind_speed: f32,
+    /// Degrees the wind blows from: 0 north, 90 east.
+    pub wind_from: f32,
+}
+
+impl Conditions {
+    /// `t` = 0 gives self, 1 gives `to`.
+    pub fn mix(&self, to: &Conditions, t: f32) -> Conditions {
+        let m = |a: f32, b: f32| a + (b - a) * t;
+        // The short way round the compass.
+        let turn = (to.wind_from - self.wind_from + 540.0).rem_euclid(360.0) - 180.0;
+        Conditions {
+            cloud_low: m(self.cloud_low, to.cloud_low),
+            cloud_mid: m(self.cloud_mid, to.cloud_mid),
+            cloud_high: m(self.cloud_high, to.cloud_high),
+            fog: m(self.fog, to.fog),
+            rain: m(self.rain, to.rain),
+            snow: m(self.snow, to.snow),
+            thunder: m(self.thunder, to.thunder),
+            wind_speed: m(self.wind_speed, to.wind_speed),
+            wind_from: (self.wind_from + turn * t).rem_euclid(360.0),
+        }
+    }
+}
+
+/// Where things are in the sky. Made by `astro`, drawn by shaders/sky.hlsl.
+/// Directions are unit vectors: x right of view, y up, z into the view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Celestial {
+    pub sun: [f32; 3],
+    /// Degrees above the horizon.
+    pub sun_altitude: f32,
+    pub moon: [f32; 3],
+    /// 0 new, 0.5 full, 1 new again.
+    pub moon_phase: f32,
+    /// Radians the star field has turned.
+    pub star_angle: f32,
+}
+
+/// Everything needed to draw one frame.
+#[derive(Clone, Copy, Debug)]
+pub struct Scene {
+    /// Seconds of animation, not clock time.
+    pub time: f32,
+    pub celestial: Celestial,
+    pub weather: Conditions,
+    pub drift: [f32; 2],
+}
+
+/// Keeps what is shown moving smoothly towards what is reported.
+#[derive(Default)]
+pub struct Blend {
+    shown: Option<Conditions>,
+    pub drift: [f32; 2],
+}
+
+impl Blend {
+    /// Most of the way there after this many seconds.
+    const PACE: f32 = 90.0;
+
+    /// The first weather appears at once; later changes fade in. `real` is the time since
+    /// the last call, `moving` how much of it was animated: a still sky keeps its clouds
+    /// in place but still follows the weather.
+    pub fn step(&mut self, target: Conditions, real: f32, moving: f32) -> Conditions {
+        let shown = match self.shown {
+            None => target,
+            Some(now) => now.mix(&target, 1.0 - (-real / Self::PACE).exp()),
+        };
+        self.shown = Some(shown);
+        let wind = screen_wind(&shown);
+        self.drift[0] += wind[0] * moving;
+        self.drift[1] += wind[1] * moving;
+        shown
+    }
+}
+
+/// Wind as cloud movement across the picture, in picture widths per second. The view
+/// faces the equator side, so wind from the west moves clouds one way all day.
+pub fn screen_wind(c: &Conditions) -> [f32; 2] {
+    let from = c.wind_from.to_radians();
+    let speed = 0.0015 + 0.0006 * c.wind_speed;
+    // Facing south, east is on the left: wind from the west moves clouds to the left.
+    [from.sin() * speed, from.cos() * speed * 0.3]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wind_turns_the_short_way() {
+        let a = Conditions { wind_from: 350.0, ..Default::default() };
+        let b = Conditions { wind_from: 10.0, ..Default::default() };
+        assert!(a.mix(&b, 0.5).wind_from.min(360.0 - a.mix(&b, 0.5).wind_from) < 0.01);
+    }
+
+    #[test]
+    fn first_weather_is_immediate_and_later_weather_fades() {
+        let mut blend = Blend::default();
+        let rain = Conditions { rain: 1.0, ..Default::default() };
+        assert_eq!(blend.step(Conditions::default(), 1.0, 1.0).rain, 0.0);
+        let r = blend.step(rain, 1.0, 1.0).rain;
+        assert!(r > 0.0 && r < 0.05);
+        for _ in 0..600 {
+            blend.step(rain, 1.0, 1.0);
+        }
+        assert!(blend.step(rain, 1.0, 1.0).rain > 0.99);
+    }
+}

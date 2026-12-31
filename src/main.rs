@@ -1,5 +1,15 @@
 #![windows_subsystem = "windows"]
 
+// These have no Windows in them, so `cargo test` covers them on any system.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod astro;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod live;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod settings;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod state;
+
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
@@ -7,13 +17,32 @@ mod desktop;
 #[cfg(windows)]
 mod log;
 #[cfg(windows)]
+mod pace;
+#[cfg(windows)]
+mod preview;
+#[cfg(windows)]
 mod render;
+#[cfg(windows)]
+mod shot;
 #[cfg(windows)]
 mod tray;
 
 #[cfg(windows)]
 fn main() {
-    app::run();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("--render") => {
+            if let Err(error) = shot::run(&args[1..]) {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        Some("--preview") => {
+            log::init();
+            preview::run();
+        }
+        _ => app::run(),
+    }
 }
 
 #[cfg(not(windows))]
