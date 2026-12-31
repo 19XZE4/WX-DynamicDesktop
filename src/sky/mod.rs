@@ -105,7 +105,9 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
         *stop = mix(*stop, below, high_sun * smooth(0.10, 0.45, covered));
     }
     let falls = |amount: f32| (4.0 * amount).min(1.0);
-    let wet = falls(weather.rain.max(weather.thunder));
+    // By day the sky below drizzle is already that of rain. Not known for night and low sun.
+    let drizzle = smooth(0.0, 0.10, weather.rain) * ((day - 0.45) / 0.40).clamp(0.0, 1.0) * (1.0 - falls(weather.snow));
+    let wet = falls(weather.rain.max(weather.thunder)).max(drizzle);
     for (stop, closed) in stops.iter_mut().zip(palette::overcast(day, wet, heavy, falls(weather.thunder), falls(weather.snow))) {
         *stop = mix(*stop, closed, closing);
     }
