@@ -21,10 +21,15 @@ pub fn celestial(unix: f64, place: Place) -> Celestial {
     let facing = if place.latitude < 0.0 { -1.0 } else { 1.0 };
     let view = |d: Dir| [(-facing * d[0]) as f32, d[2] as f32, (-facing * d[1]) as f32];
     let sun_altitude = altitude(b.sun) as f32;
+    // The sun is on the midnight side of the sky, which it reaches above the horizon in summer.
+    let (sin, cos) = place.latitude.to_radians().sin_cos();
+    let midnight_side = b.sun[2] * cos < b.sun[1] * sin;
+    let east = b.sun[0] as f32;
+    let hour = if midnight_side { 2f32.copysign(east) - east } else { east };
     Celestial {
         sun: view(b.sun),
         sun_altitude,
-        scenes: crate::sky::scenes::shares(sun_altitude, b.sun[0] as f32),
+        scenes: crate::sky::scenes::shares(sun_altitude, hour),
         morning_on_left: place.latitude >= 0.0,
         moon: view(b.moon),
         moon_phase: (b.elongation / 360.0) as f32,
@@ -151,11 +156,61 @@ mod tests {
         }
     }
 
+    /// New and full moons of 2027 as published by the US Naval Observatory. A thousandth of
+    /// the way round is 42 minutes.
     #[test]
     fn phases_of_the_moon() {
         let phase = |unix| celestial(unix, Place { latitude: 50.0, longitude: 0.0 }).moon_phase;
-        assert!((phase(1800620220.0) - 0.5).abs() < 0.01); // full 2027-01-22 12:17 UTC
-        assert!((phase(1799353440.0) + 0.5).fract() - 0.5 < 0.01); // new 2027-01-07 20:24 UTC
+        for new in [1799353440.0, 1801929360.0, 1807055460.0, 1812138000.0, 1817201100.0, 1822271760.0, 1827372240.0] {
+            assert!(phase(new).min(1.0 - phase(new)) < 0.001, "{new}: {}", phase(new));
+        }
+        for full in [1800620220.0, 1805712240.0, 1810810740.0, 1815925500.0, 1821049380.0, 1828714140.0] {
+            assert!((phase(full) - 0.5).abs() < 0.001, "{full}: {}", phase(full));
+        }
+    }
+
+    /// Minutes after `start` at which something crosses the horizon in the next day. Air bends
+    /// the light, and the upper edge counts, so that happens 0.83 degrees below it.
+    fn crossings(start: f64, latitude: f64, longitude: f64, moon: bool) -> Vec<i32> {
+        let up = |minute: i32| {
+            let sky = celestial(start + minute as f64 * 60.0, Place { latitude, longitude });
+            (if moon { sky.moon[1] } else { sky.sun[1] }) > -0.0145
+        };
+        (1..=1440).filter(|&minute| up(minute) != up(minute - 1)).collect()
+    }
+
+    #[test]
+    fn rises_and_sets_when_the_tables_say() {
+        let near = |got: Vec<i32>, want: &[(i32, i32)]| {
+            let want: Vec<i32> = want.iter().map(|(hour, minute)| hour * 60 + minute).collect();
+            assert!(got.len() == want.len() && got.iter().zip(&want).all(|(a, b)| (a - b).abs() <= 3), "{got:?} {want:?}");
+        };
+        // Griffith Observatory's tables for 2027, Los Angeles time: 1 January and 15 June,
+        // then the moon on 5 and 16 January.
+        near(crossings(1798790400.0, 34.119, -118.300, false), &[(6, 58), (16, 54)]);
+        near(crossings(1813042800.0, 34.119, -118.300, false), &[(5, 40), (20, 6)]);
+        near(crossings(1799136000.0, 34.119, -118.300, true), &[(5, 33), (15, 6)]);
+        near(crossings(1800086400.0, 34.119, -118.300, true), &[(0, 51), (11, 32)]);
+        // timeanddate.com for Tromso, May 2025: the 1st, and the 20th with the sun up all day.
+        near(crossings(1746050400.0, 69.65, 18.96, false), &[(3, 19), (22, 7)]);
+        near(crossings(1747692000.0, 69.65, 18.96, false), &[]);
+    }
+
+    /// Midday is for the middle of the day: not under a midnight sun, and not for a winter
+    /// sun that hardly clears the horizon.
+    #[test]
+    fn midday_only_at_midday() {
+        use crate::sky::scenes::MIDDAY;
+        let share = |unix, latitude| celestial(unix, Place { latitude, longitude: 0.0 }).scenes[MIDDAY];
+        for latitude in [68.0, 70.0, 78.0, 90.0] {
+            for hour in -5..=5 {
+                assert_eq!(share(1813536000.0 + hour as f64 * 3600.0, latitude), 0.0, "{latitude} {hour}");
+            }
+            assert_eq!(share(1813579200.0, latitude), 1.0, "{latitude}");
+        }
+        for hour in 10..=14 {
+            assert_eq!(share(1797811200.0 + hour as f64 * 3600.0, 62.5), 0.0, "{hour}");
+        }
     }
 
     type Case = (f64, f64, f64, (f64, f64), (f64, f64));
