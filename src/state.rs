@@ -18,6 +18,11 @@ pub struct Conditions {
     pub cloud_mid: f32,
     pub cloud_high: f32,
     pub fog: f32,
+    /// Dry air that hides the distance: pale grey haze, smoke with the sun showing through,
+    /// and brown dust. At most one of these and `fog` is strong at a time.
+    pub haze: f32,
+    pub smoke: f32,
+    pub dust: f32,
     pub rain: f32,
     pub snow: f32,
     pub thunder: f32,
@@ -38,6 +43,9 @@ impl Conditions {
             cloud_mid: m(self.cloud_mid, to.cloud_mid),
             cloud_high: m(self.cloud_high, to.cloud_high),
             fog: m(self.fog, to.fog),
+            haze: m(self.haze, to.haze),
+            smoke: m(self.smoke, to.smoke),
+            dust: m(self.dust, to.dust),
             rain: m(self.rain, to.rain),
             snow: m(self.snow, to.snow),
             thunder: m(self.thunder, to.thunder),
@@ -55,6 +63,9 @@ impl Conditions {
         close(&mut self.cloud_mid, to.cloud_mid);
         close(&mut self.cloud_high, to.cloud_high);
         close(&mut self.fog, to.fog);
+        close(&mut self.haze, to.haze);
+        close(&mut self.smoke, to.smoke);
+        close(&mut self.dust, to.dust);
         close(&mut self.rain, to.rain);
         close(&mut self.snow, to.snow);
         close(&mut self.thunder, to.thunder);
