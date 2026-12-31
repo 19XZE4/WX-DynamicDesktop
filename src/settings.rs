@@ -20,8 +20,9 @@ pub enum Location {
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum Battery {
     Full,
-    #[default]
     Slower,
+    /// Freeze when unplugged, move again when the charger is back.
+    #[default]
     Still,
 }
 
@@ -30,11 +31,17 @@ pub struct Settings {
     pub location: Location,
     pub battery: Battery,
     pub lightning: bool,
+    pub lock_screen: bool,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { location: Location::Automatic, battery: Battery::Slower, lightning: true }
+        Settings {
+            location: Location::Automatic,
+            battery: Battery::Still,
+            lightning: true,
+            lock_screen: false,
+        }
     }
 }
 
@@ -101,11 +108,12 @@ fn format(settings: &Settings) -> String {
         }
     }
     text += match settings.battery {
-        Battery::Full => "battery = full\n",
-        Battery::Slower => "battery = slower\n",
-        Battery::Still => "battery = still\n",
+        Battery::Full => "unplugged = full\n",
+        Battery::Slower => "unplugged = slower\n",
+        Battery::Still => "unplugged = still\n",
     };
     text += if settings.lightning { "lightning = on\n" } else { "lightning = off\n" };
+    text += if settings.lock_screen { "lock_screen = on\n" } else { "lock_screen = off\n" };
     text
 }
 
@@ -117,11 +125,13 @@ fn parse(text: &str) -> Settings {
         let value = value.trim();
         match (key.trim(), value) {
             ("location", _) => settings.location = city(value).unwrap_or_default(),
-            ("battery", "full") => settings.battery = Battery::Full,
-            ("battery", "slower") => settings.battery = Battery::Slower,
-            ("battery", "still") => settings.battery = Battery::Still,
+            ("unplugged", "full") => settings.battery = Battery::Full,
+            ("unplugged", "slower") => settings.battery = Battery::Slower,
+            ("unplugged", "still") => settings.battery = Battery::Still,
             ("lightning", "on") => settings.lightning = true,
             ("lightning", "off") => settings.lightning = false,
+            ("lock_screen", "on") => settings.lock_screen = true,
+            ("lock_screen", "off") => settings.lock_screen = false,
             _ => {}
         }
     }
@@ -149,8 +159,9 @@ mod tests {
                 latitude: 45.52345,
                 longitude: -122.67621,
             },
-            battery: Battery::Still,
+            battery: Battery::Full,
             lightning: false,
+            lock_screen: true,
         };
         assert_eq!(parse(&format(&settings)), settings);
         assert_eq!(parse(&format(&Settings::default())), Settings::default());
@@ -158,9 +169,11 @@ mod tests {
 
     #[test]
     fn damage_falls_back_to_defaults_line_by_line() {
-        let text = "location = 95, 10, Nowhere\nbattery = still\r\nlightning = maybe\n???";
-        let expected = Settings { battery: Battery::Still, ..Settings::default() };
+        let text = "location = 95, 10, Nowhere\nunplugged = slower\r\nlightning = maybe\n???";
+        let expected = Settings { battery: Battery::Slower, ..Settings::default() };
         assert_eq!(parse(text), expected);
+        // The name this had when "slower" was the default and got saved with everything else.
+        assert_eq!(parse("battery = slower"), Settings::default());
         assert_eq!(parse("location = NaN, 0, X"), Settings::default());
     }
 
@@ -172,8 +185,8 @@ mod tests {
         save(&path, &changed).unwrap();
         assert_eq!(load(&path), changed);
         // Saved by an editor that doesn't write UTF-8: only the name suffers.
-        fs::write(&path, b"location = -23.5, -46.6, S\xe3o Paulo\nbattery = still\n").unwrap();
-        assert_eq!(load(&path).battery, Battery::Still);
+        fs::write(&path, b"location = -23.5, -46.6, S\xe3o Paulo\nunplugged = full\n").unwrap();
+        assert_eq!(load(&path).battery, Battery::Full);
         assert!(load(&path).place().is_some());
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
         assert_eq!(load(&path), Settings::default());

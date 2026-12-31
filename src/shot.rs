@@ -78,7 +78,7 @@ fn draw(renderer: &Renderer, path: &str, options: &[String]) -> Result<(), Strin
     if let Some(only) = scene_only {
         celestial.scenes = std::array::from_fn(|i| (i == only) as u8 as f32);
     }
-    let wind = crate::state::screen_wind(&c);
+    let wind = crate::state::screen_wind(&c, celestial.morning_on_left);
     let scene = Scene { time, celestial, weather: c, drift: drift.unwrap_or([wind[0] * time, wind[1] * time]),
         air: air.unwrap_or_else(|| crate::state::move_air(0.0, &c, time)), lightning, ground, view };
 

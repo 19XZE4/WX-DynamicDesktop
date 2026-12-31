@@ -153,8 +153,8 @@ impl Blend {
 
     /// The first weather appears at once; later changes fade in. `real` is the time since
     /// the last call, `moving` how much of it was animated: a still sky keeps its clouds
-    /// in place but still follows the weather.
-    pub fn step(&mut self, target: Conditions, real: f32, moving: f32) -> Conditions {
+    /// in place but still follows the weather. `south` as in [`screen_wind`].
+    pub fn step(&mut self, target: Conditions, south: bool, real: f32, moving: f32) -> Conditions {
         let shown = match self.shown {
             None => target,
             Some(now) => {
@@ -164,7 +164,7 @@ impl Blend {
             }
         };
         self.shown = Some(shown);
-        let wind = screen_wind(&shown);
+        let wind = screen_wind(&shown, south);
         self.drift = drifted(self.drift, wind, moving);
         self.air = move_air(self.air, &shown, moving);
         shown
@@ -179,12 +179,12 @@ pub fn drifted(drift: [f32; 2], wind: [f32; 2], seconds: f32) -> [f32; 2] {
 }
 const DRIFT_END: f32 = 100.0;
 
-/// Wind as cloud movement across the picture, in widths of a 16:9 picture per second. The view
-/// faces the equator side, so wind from the west moves clouds one way all day.
-pub fn screen_wind(c: &Conditions) -> [f32; 2] {
+/// Wind as cloud movement across the picture, in widths of a 16:9 picture per second. `south`
+/// is whether the view faces that way: `Celestial::morning_on_left`.
+pub fn screen_wind(c: &Conditions, south: bool) -> [f32; 2] {
     let from = c.wind_from.to_radians();
-    let speed = 0.0015 + 0.0006 * c.wind_speed;
     // Facing south, east is on the left: wind from the west moves clouds to the left.
+    let speed = (0.0015 + 0.0006 * c.wind_speed) * if south { 1.0 } else { -1.0 };
     [from.sin() * speed, from.cos() * speed * 0.3]
 }
 
@@ -201,7 +201,7 @@ mod tests {
 
     #[test]
     fn clouds_still_move_after_weeks() {
-        let wind = screen_wind(&Conditions { wind_speed: 3.0, wind_from: 270.0, ..Default::default() });
+        let wind = screen_wind(&Conditions { wind_speed: 3.0, wind_from: 270.0, ..Default::default() }, true);
         for start in [0.001, 50.0, 99.999] {
             let mut drift = [start, 0.0];
             for _ in 0..3000 {
@@ -213,17 +213,35 @@ mod tests {
         }
     }
 
+    /// The sun goes from east to west, and so must clouds in a wind from the east, on either
+    /// half of the Earth. Moving to the other half turns them round where they are.
+    #[test]
+    fn clouds_follow_the_sun_in_an_east_wind() {
+        let east = Conditions { wind_speed: 5.0, wind_from: 90.0, ..Default::default() };
+        let noon = 1_805_889_600.0;
+        let mut blend = Blend { shown: Some(east), drift: [50.0, 50.0], air: 0.0 };
+        for latitude in [50.0, -50.0] {
+            let sky = |hours: f64| crate::astro::celestial(noon + hours * 3600.0, Place { latitude, longitude: 0.0 });
+            let sun = sky(4.0).sun[0] - sky(-4.0).sun[0];
+            let before = blend.drift;
+            blend.step(east, sky(0.0).morning_on_left, 1.0, 1.0);
+            let moved = blend.drift[0] - before[0];
+            assert_eq!(moved > 0.0, sun > 0.0, "{latitude}");
+            assert!(moved.abs() < 0.01, "{latitude}: jumped by {moved}");
+        }
+    }
+
     #[test]
     fn first_weather_is_immediate_and_later_weather_fades() {
         let mut blend = Blend::default();
         let rain = Conditions { rain: 1.0, ..Default::default() };
-        assert_eq!(blend.step(Conditions::default(), 1.0, 1.0).rain, 0.0);
-        let r = blend.step(rain, 1.0, 1.0).rain;
+        assert_eq!(blend.step(Conditions::default(), true, 1.0, 1.0).rain, 0.0);
+        let r = blend.step(rain, true, 1.0, 1.0).rain;
         assert!(r > 0.0 && r < 0.05);
         for _ in 0..600 {
-            blend.step(rain, 1.0, 1.0);
+            blend.step(rain, true, 1.0, 1.0);
         }
-        assert!(blend.step(rain, 1.0, 1.0).rain > 0.99);
+        assert!(blend.step(rain, true, 1.0, 1.0).rain > 0.99);
     }
 
     #[test]
@@ -240,14 +258,14 @@ mod tests {
     #[test]
     fn rain_stops_completely() {
         let mut blend = Blend::default();
-        blend.step(Conditions { rain: 1.0, snow: 1.0, thunder: 1.0, ..Default::default() }, 0.0, 0.0);
+        blend.step(Conditions { rain: 1.0, snow: 1.0, thunder: 1.0, ..Default::default() }, true, 0.0, 0.0);
         let mut before = 1.0;
         for _ in 0..10 * 60 * 30 {
-            let now = blend.step(Conditions::default(), 1.0 / 30.0, 1.0 / 30.0).rain;
+            let now = blend.step(Conditions::default(), true, 1.0 / 30.0, 1.0 / 30.0).rain;
             assert!(before - now < 0.001, "no sudden end");
             before = now;
         }
-        let dry = blend.step(Conditions::default(), 1.0 / 30.0, 1.0 / 30.0);
+        let dry = blend.step(Conditions::default(), true, 1.0 / 30.0, 1.0 / 30.0);
         assert_eq!((dry.rain, dry.snow, dry.thunder), (0.0, 0.0, 0.0));
         assert_eq!(crate::precipitation::particles(&dry, (1920, 1080)), 0);
     }

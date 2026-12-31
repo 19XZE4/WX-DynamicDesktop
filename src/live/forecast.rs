@@ -377,7 +377,7 @@ mod tests {
             let mut before = None;
             for second in 0..(forecast.hours.len() + 1) * 3600 {
                 let target = forecast.at(forecast.start + second as f64).unwrap_or_default();
-                let now = blend.step(target, 1.0, 1.0);
+                let now = blend.step(target, true, 1.0, 1.0);
                 let values = |c: &Conditions| [
                     c.cloud_low, c.cloud_mid, c.cloud_high, c.fog, c.haze, c.rain, c.snow, c.thunder,
                 ];
