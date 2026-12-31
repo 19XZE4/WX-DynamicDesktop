@@ -165,8 +165,10 @@ FunctionEnd
 !macroend
 
 Function .onInit
+  ; The same as src/compat.rs: Windows 10 version 1607.
   ${IfNot} ${AtLeastWin10}
-    MessageBox MB_OK|MB_ICONSTOP "${NAME} needs Windows 10 or 11." /SD IDOK
+  ${OrIfNot} ${AtLeastBuild} 14393
+    MessageBox MB_OK|MB_ICONSTOP "${NAME} needs Windows 11, or Windows 10 version 1607 or newer." /SD IDOK
     SetErrorLevel 3
     Quit
   ${EndIf}
