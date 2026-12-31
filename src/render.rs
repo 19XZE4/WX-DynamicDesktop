@@ -58,12 +58,14 @@ struct Uniforms {
     wind: [f32; 2],
     lightning: f32,
     ground: f32,
-    unused: f32,
+    tall: f32,
     left: f32,
     haze: f32,
     smoke: f32,
     dust: f32,
     air: f32,
+    corner: [f32; 2],
+    part: [f32; 2],
 }
 
 pub struct Renderer {
@@ -579,9 +581,10 @@ impl Renderer {
     }
 
     fn paint_all(&self, canvas: &Canvas, scene: &Scene) -> Result<()> {
+        let (main, units) = scene.view.picture(canvas.size);
         let light = crate::sky::paint(&scene.celestial, &scene.weather, scene.time)
-            .seen_from(scene.view, crate::span::units(canvas.size));
-        let particles = crate::precipitation::particles(&scene.weather, canvas.size);
+            .seen_from(main, units, scene.time);
+        let particles = crate::precipitation::particles(&scene.weather, units);
         let buffers = [Some(self.uniforms.clone()), Some(self.light.clone())];
         let c = &self.context;
         unsafe {
@@ -615,12 +618,13 @@ impl Renderer {
         shader: &ID3D11PixelShader,
         scene: &Scene,
     ) {
-        let (w, h) = (size.0 as f32, size.1 as f32);
+        let ([w, h], corner) = scene.view.pixels(size);
+        let [aspect, tall] = scene.view.picture(size).1;
         let (sky, weather) = (&scene.celestial, &scene.weather);
         let uniforms = Uniforms {
             size: [w, h],
             time: scene.time,
-            aspect: w / w.min(h),
+            aspect,
             sun_dir: sky.sun,
             sun_alt: sky.sun_altitude,
             moon_dir: sky.moon,
@@ -635,17 +639,22 @@ impl Renderer {
             wind: crate::state::screen_wind(weather, sky.morning_on_left),
             lightning: scene.lightning as u32 as f32,
             ground: scene.ground,
-            unused: 0.0,
+            tall,
             left: scene.view.left,
             haze: weather.haze,
             smoke: weather.smoke,
             dust: weather.dust,
             air: scene.air,
+            corner,
+            part: [size.0 as f32, size.1 as f32],
         };
         let c = &self.context;
         c.UpdateSubresource(&self.uniforms, 0, None, &uniforms as *const _ as *const c_void, 0, 0);
         c.OMSetRenderTargets(Some(&[Some(target.clone())]), None);
+        // The whole picture; what is outside this monitor is cut off.
         c.RSSetViewports(Some(&[D3D11_VIEWPORT {
+            TopLeftX: -corner[0],
+            TopLeftY: -corner[1],
             Width: w,
             Height: h,
             MaxDepth: 1.0,

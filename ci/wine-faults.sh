@@ -23,6 +23,8 @@ run() {
     for ((i = 0; i < starts; i++)); do
         wine timeout $((26 / starts)) /usr/lib/wine/wine64 "$work/faults.exe" >/dev/null 2>&1
     done
+    # Copies that the app started itself.
+    [ "$name" = trap ] && sleep 20
     cat "$home"/prefix/drive_c/users/*/AppData/Local/WX-DynamicDesktop/log.txt > "$home/log.txt"
     WINEPREFIX="$home/prefix" /usr/lib/wine/wineserver64 -k 2>/dev/null || WINEPREFIX="$home/prefix" wineserver -k
     rm -rf "$home/prefix"
@@ -39,6 +41,7 @@ all=(
     "no-clouds 1 clouds=0+1"
     "busy 1 busy=5+30"
     "crash 4 crash=0+1"
+    "trap 1 trap=0+1"
 )
 for line in "${all[@]}"; do
     while [ "$(jobs -rp | wc -l)" -ge 3 ]; do wait -n; done

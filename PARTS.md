@@ -1,6 +1,6 @@
 # How the app fits together
 
-`app.rs` runs one loop. For each monitor that is due a frame it builds a `Scene` from the
+`app.rs` `guard.rs` runs one loop. For each monitor that is due a frame it builds a `Scene` from the
 clock, the place and the weather, and hands it to `render.rs`, which draws it into a window
 that `desktop.rs` placed behind the icons.
 
@@ -8,7 +8,7 @@ Every file has one owner, the thread named here.
 
 | Part | Files | Owner |
 | --- | --- | --- |
-| Skeleton, merging to main | `app.rs` `render.rs` `shaders.rs` `usage.rs` `quality.rs` `recovery.rs` `fault.rs` `measure.rs` `state.rs` `shot.rs` `main.rs` `log.rs` `shaders/common.hlsl` `shaders/compose.hlsl` `ci/` `PARTS.md` `Cargo.toml` | Plan live weather wallpaper app |
+| Skeleton, merging to main | `app.rs` `guard.rs` `render.rs` `shaders.rs` `usage.rs` `quality.rs` `recovery.rs` `fault.rs` `measure.rs` `state.rs` `shot.rs` `main.rs` `log.rs` `shaders/common.hlsl` `shaders/compose.hlsl` `ci/` `PARTS.md` `Cargo.toml` | Plan live weather wallpaper app |
 | Desktop layer, monitors | `desktop.rs` `span.rs` | Fit the sky to every monitor |
 | Sky, sun, moon, stars, preview | `astro.rs` `sky/` `preview.rs` `shaders/sky.hlsl` `shaders/sky_light.hlsl` | Build day and night sky |
 | Clouds, weather picker | `shaders/weather.hlsl` `weather.rs` `assets/clouds.bin` `tools/cloudbake/` | Build animated clouds, rain and snow |
@@ -53,8 +53,9 @@ under Wine there is no graphics card, and the cloud pass looks many times dearer
 ## When the graphics fail
 
 `recovery.rs` decides: try again after 1, 2, 4... seconds, and after three failures in ten minutes
-draw in software for an hour. A start that crashes three times running is followed by one without
-the graphics card. Too little memory means a softer picture, or a sky without clouds for a
+draw in software for an hour. When the app itself crashes or hangs, `guard.rs` starts it again, from
+the second time in a row without the graphics card. `starting.txt` does the same for starts that
+ended without a trace: the fourth avoids the card. Too little memory means a softer picture, or a sky without clouds for a
 minute. `ci/wine-faults.sh` forces each failure (`--features faults`) and prints the logs.
 Return errors from Direct3D calls instead of unwrapping them.
 
