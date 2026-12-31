@@ -1,21 +1,42 @@
 // Entry points. Owner: the skeleton.
 
-float4 vs_full(uint id : SV_VertexID) : SV_Position {
+// One triangle over the whole target. Whatever is the same for every pixel is worked
+// out here, at its three corners.
+struct Full {
+    float4 pos : SV_Position;
+    nointerpolation SkyRamp ramp : RAMP;
+    nointerpolation WxLight light : LIGHT;
+    nointerpolation WxAir air_colors : AIR;
+};
+
+Full vs_full(uint id : SV_VertexID) {
     float2 uv = float2((id << 1) & 2, id & 2);
-    return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
+    Full full;
+    full.pos = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
+    full.ramp = sky_ramp();
+    full.light = wx_light();
+    full.air_colors = wx_air();
+    return full;
 }
 
-float4 ps_clouds(float4 pos : SV_Position) : SV_Target {
-    return clouds(pos.xy / size * float2(1, tall));
+float4 ps_clouds(Full full) : SV_Target {
+    return clouds(full.pos.xy / size * float2(1, tall), full.light);
 }
 
-float4 ps_compose(float4 pos : SV_Position) : SV_Target {
-    float2 uv = pos.xy / size;
-    float3 color = sky(uv);
+float4 ps_fog(Full full) : SV_Target {
+    return wx_strike_glow(wx_fog(0, full.pos.xy / size * float2(1, tall), full.air_colors));
+}
+
+float4 ps_compose(Full full) : SV_Target {
+    float2 uv = full.pos.xy / size;
     float4 c = clouds_texture.SampleLevel(linear_clamp, uv, 0);
-    color = color * (1.0 - c.a) + c.rgb;
+    float4 f = fog_texture.SampleLevel(linear_clamp, uv, 0);
+    float3 color = c.rgb * (1.0 - f.a) + f.rgb;
+    // Nothing of the sky shows through thick fog.
+    float open = (1.0 - c.a) * (1.0 - f.a);
+    [branch] if (open > 0.0) color += sky(uv, full.ramp) * open;
     color = precipitation(color, uv * float2(1, tall));
     // Under one 8-bit step of noise, so slow gradients show no bands.
-    color += (dither_noise(pos.xy) - 0.5) / 255.0;
+    color += (dither_noise(full.pos.xy) - 0.5) / 255.0;
     return float4(saturate(color), 1);
 }

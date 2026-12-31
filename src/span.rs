@@ -84,6 +84,19 @@ mod tests {
     }
 
     #[test]
+    fn no_gap_or_overlap_between_neighbours() {
+        // Vertical, small, main ultrawide, vertical 4K.
+        let row = [[-2446, 0, -1366, 1920], [-1366, 200, 0, 968], [0, 0, 3440, 1440], [3440, -900, 5600, 2940]];
+        let views = share(&row);
+        for (i, pair) in views.windows(2).enumerate() {
+            let size = ((row[i][2] - row[i][0]) as u32, (row[i][3] - row[i][1]) as u32);
+            // Far less than a pixel.
+            assert!((pair[0].left + units(size)[0] - pair[1].left).abs() < 1e-5, "{views:?}");
+        }
+        assert_eq!(views[2].left, 0.0);
+    }
+
+    #[test]
     fn stacked_monitors_do_not_repeat_each_other() {
         // A laptop below the main one, and two above.
         let stack = [
