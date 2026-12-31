@@ -23,8 +23,8 @@ drawing pass, ask the skeleton's owner: they merge everything. A part may become
 Everybody may add features or crates to `Cargo.toml`, a line to `ci/samples.txt`, and an entry
 to the weather picker; keep the exe small.
 
-"Try a second cloud style" changes the cloud files on its own branch, which is not merged unless
-Nick picks it. "Compare every scene with Apple's", "Find bugs across the app" and "Trim memory and
+Nick compared two cloud styles and picked the one on main; the second is not merged.
+"Compare every scene with Apple's", "Find bugs across the app" and "Trim memory and
 graphics use" own no files: they report to the owner, or send a small pull request the owner agrees to.
 
 Rules every part relies on:
