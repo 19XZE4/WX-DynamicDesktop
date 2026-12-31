@@ -45,13 +45,22 @@ pub fn cloud_texture() -> Texture {
     Texture { format: Format::Bc7, width, height, slices, mips, data, levels }
 }
 
-/// Whether clouds() in shaders/weather.hlsl, with the fog and rain curtains it adds, would draw anything at all. When not, the
-/// wallpaper skips it. Keep these limits at or below the ones in the shader.
+/// How much fog, haze, smoke and dust there is together, as shaders/fog.hlsl adds them up.
+/// It draws nothing up to `AIR_NONE`, and hides everything behind it from `AIR_FULL`.
+pub fn air(w: &Conditions) -> f32 {
+    w.fog + w.haze + w.smoke + w.dust
+}
+pub const AIR_NONE: f32 = 0.004;
+pub const AIR_FULL: f32 = 0.75;
+
+/// Whether clouds() in shaders/weather.hlsl, with the rain curtains it adds, would draw
+/// anything that can be seen. When not, the wallpaper skips it. Keep these limits at or below the ones in the shader.
 pub fn clouds_showing(w: &Conditions) -> bool {
-    let layers = [w.cloud_low, w.cloud_mid, w.cloud_high, w.fog, w.haze, w.smoke, w.dust];
-    layers.iter().any(|&amount| amount > 0.004)
+    let layers = [w.cloud_low, w.cloud_mid, w.cloud_high];
+    air(w) < AIR_FULL
+        && (layers.iter().any(|&amount| amount > 0.004)
         || w.rain.max(0.7 * w.snow) > 0.02
-        || crate::precipitation::flashing(w)
+        || crate::precipitation::flashing(w))
 }
 
 /// The weather picker in the preview: a name, and what it looks like. The numbers are what
@@ -95,7 +104,7 @@ mod tests {
     #[test]
     fn only_a_clear_sky_skips_the_clouds() {
         for (name, weather) in presets() {
-            assert_eq!(clouds_showing(&weather), name != "Clear", "{name}");
+            assert_eq!(clouds_showing(&weather) || air(&weather) > AIR_NONE, name != "Clear", "{name}");
         }
     }
 }
