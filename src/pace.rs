@@ -152,7 +152,8 @@ fn start(control: HWND) {
     }
 }
 
-fn away() -> bool {
+/// Nobody can see the desktop: locked, another person's turn, or the display is off.
+pub fn away() -> bool {
     LOCKED.get() || SWITCHED_AWAY.get() || DISPLAY_OFF.get()
 }
 
