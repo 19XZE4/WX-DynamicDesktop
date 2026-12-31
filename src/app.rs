@@ -38,13 +38,17 @@ const PLACING: u32 = 3;
 const FIRST_USAGE: Duration = Duration::from_secs(60);
 const USAGE: Duration = Duration::from_secs(600);
 const MENU_TIMER: usize = 1;
+/// From shellapi.h.
+const NIN_KEYSELECT: u32 = WM_USER + 1;
 
 thread_local! {
     static WALLPAPER: RefCell<Wallpaper> = RefCell::new(Wallpaper::new());
     static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
     // Plain cells, because the window procedure can run in the middle of a tick.
     static REBUILD: Cell<bool> = const { Cell::new(false) };
+    static CHECK_NOW: Cell<bool> = const { Cell::new(false) };
     static RELOAD: Cell<bool> = const { Cell::new(false) };
+    static MENU_OPEN: Cell<bool> = const { Cell::new(false) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
 }
 
@@ -128,8 +132,11 @@ impl Wallpaper {
             // Shown at once, by the frame that a change of settings asks for.
             self.arrange();
         }
-        if REBUILD.take() {
+        let rebuild = REBUILD.take();
+        if rebuild {
             self.detach();
+        }
+        if CHECK_NOW.take() || rebuild {
             self.placed_again = 0;
             self.next_check = now;
         }
@@ -300,6 +307,7 @@ impl Wallpaper {
         }
         log::write(&format!("attached: {layer:?}"));
         self.last_error.clear();
+        self.resting = false;
         Ok(())
     }
 
@@ -390,8 +398,9 @@ fn tick() -> Duration {
 
 pub fn run() {
     // A second copy would fight the first over the desktop.
-    let _instance = unsafe { CreateMutexW(None, true, w!("Local\\WX-DynamicDesktop")) };
-    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+    let instance = unsafe { CreateMutexW(None, true, w!("Local\\WX-DynamicDesktop")) };
+    // An error means that it is there but out of reach: the first was run as administrator.
+    if instance.is_err() || unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         return;
     }
     log::init(log::MAIN);
@@ -490,11 +499,14 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
     match msg {
         tray::MESSAGE => {
             let event = lp.0 as u32 & 0xFFFF;
-            if event == WM_CONTEXTMENU || event == WM_LBUTTONUP {
+            // Enter or Space on the icon, which can be reported twice.
+            let key = event == NIN_KEYSELECT;
+            if (event == WM_CONTEXTMENU || event == WM_LBUTTONUP || key) && !MENU_OPEN.replace(true) {
                 // The open menu runs its own message loop; the timer keeps the sky moving.
                 SetTimer(Some(hwnd), MENU_TIMER, 33, None);
                 let chosen = tray::menu(hwnd);
                 let _ = KillTimer(Some(hwnd), MENU_TIMER);
+                MENU_OPEN.set(false);
                 match chosen {
                     Command::Quit => PostQuitMessage(0),
                     Command::SettingsChanged => RELOAD.set(true),
@@ -509,7 +521,11 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             log::write("displays changed");
             REBUILD.set(true);
         }
-        WM_CLOSE => PostQuitMessage(0),
+        WM_CLOSE => {
+            // An open menu would hold on until it is dismissed.
+            let _ = EndMenu();
+            PostQuitMessage(0)
+        }
         WM_ENDSESSION if wp.0 != 0 => PostQuitMessage(0),
         _ if msg != 0 && msg == TASKBAR_CREATED.get() => {
             log::write("Explorer restarted");
@@ -520,7 +536,9 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                     }
                 }
             });
-            REBUILD.set(true);
+            // Not a rebuild: ours went with the old desktop, or are in the new one already
+            // because the check every two seconds was quicker than this message.
+            CHECK_NOW.set(true);
         }
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
     }

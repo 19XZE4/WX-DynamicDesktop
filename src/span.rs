@@ -151,6 +151,17 @@ mod tests {
     }
 
     #[test]
+    fn no_gap_or_overlap_between_neighbours() {
+        // Vertical, main ultrawide, vertical 4K.
+        let row = [[-1080, 0, 0, 1920], [0, 0, 3440, 1440], [3440, -900, 5600, 2940]];
+        for (pair, place) in across(&row).windows(2).zip(&row) {
+            let [a, b] = [pair[0].part.unwrap().here, pair[1].part.unwrap().here];
+            // Far less than a pixel.
+            assert!((a[0] + a[2] - b[0]).abs() < 1e-6, "{place:?}");
+        }
+    }
+
+    #[test]
     fn whole_skies_differ() {
         let views = each(&[PAIR[1], PAIR[0], [1920, 0, 3840, 1080]]);
         assert_eq!(views[1], View::default());

@@ -101,13 +101,17 @@ fn report(step: usize) -> Result<String> {
                 let _ = write!(text, "First picture after {} ms\r\n\r\n", launch.elapsed().as_millis());
             }
             due = (due + rules::wanted(&scene)).max(Instant::now());
-            // Messages are dealt with in between.
-            while let Some(left) = due.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) {
-                alarm.wait(left)?;
+            // Messages are dealt with in between, and at least once a frame.
+            loop {
                 if !messages() {
                     text.push_str("Stopped early.\r\n");
                     return Ok(text);
                 }
+                let left = due.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                alarm.wait(left)?;
             }
         }
         let usage = meter.unwrap_or_else(|| Meter::new(Some(&renderer), frames)).read(Some(&renderer), frames);
