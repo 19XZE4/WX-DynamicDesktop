@@ -1,16 +1,162 @@
-//! What the person can choose, and saving it. Owner: stage 5.
-//! Placeholder: defaults only, nothing saved.
+//! What the person has chosen, kept in a small text file next to the log.
+//! Owner: stage 5.
+//! Start with Windows is not here: Windows itself remembers that (see startup.rs).
 
-use crate::state::Place;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Settings {
-    /// A city picked by hand. None means ask Windows for the location.
-    pub place: Option<Place>,
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum Location {
+    /// Ask Windows where the PC is.
+    #[default]
+    Automatic,
+    City { name: String, latitude: f64, longitude: f64 },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum Battery {
+    Full,
+    #[default]
+    Slower,
+    Still,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub location: Location,
+    pub battery: Battery,
+    pub lightning: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings { location: Location::Automatic, battery: Battery::Slower, lightning: true }
+    }
+}
+
+static CURRENT: Mutex<Option<Settings>> = Mutex::new(None);
+
 impl Settings {
+    /// The settings as they are now. Reads the file only the first time.
     pub fn load() -> Settings {
-        Settings::default()
+        CURRENT.lock().unwrap().get_or_insert_with(|| load(&path())).clone()
+    }
+}
+
+/// Changes the settings and saves them. A failed save is logged; the change still applies.
+pub fn update(change: impl FnOnce(&mut Settings)) {
+    let mut current = CURRENT.lock().unwrap();
+    let settings = current.get_or_insert_with(|| load(&path()));
+    let before = settings.clone();
+    change(settings);
+    if *settings != before {
+        if let Err(error) = save(&path(), settings) {
+            crate::log::write(&format!("settings not saved: {error}"));
+        }
+    }
+}
+
+fn path() -> PathBuf {
+    crate::log::path().with_file_name("settings.txt")
+}
+
+fn load(path: &Path) -> Settings {
+    // A missing file is a first run.
+    fs::read_to_string(path).map(|text| parse(&text)).unwrap_or_default()
+}
+
+fn save(path: &Path, settings: &Settings) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    // Written aside and swapped in, so a crash or power cut never leaves half a file.
+    let new = path.with_extension("new");
+    fs::write(&new, format(settings))?;
+    fs::rename(&new, path)
+}
+
+fn format(settings: &Settings) -> String {
+    let mut text = String::new();
+    match &settings.location {
+        Location::Automatic => text += "location = automatic\n",
+        Location::City { name, latitude, longitude } => {
+            let name = name.replace(['\r', '\n'], " ");
+            text += &format!("location = {latitude}, {longitude}, {name}\n");
+        }
+    }
+    text += match settings.battery {
+        Battery::Full => "battery = full\n",
+        Battery::Slower => "battery = slower\n",
+        Battery::Still => "battery = still\n",
+    };
+    text += if settings.lightning { "lightning = on\n" } else { "lightning = off\n" };
+    text
+}
+
+/// Anything missing or unreadable keeps its default, so a damaged file is never fatal.
+fn parse(text: &str) -> Settings {
+    let mut settings = Settings::default();
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        let Some((key, value)) = line.split_once('=') else { continue };
+        let value = value.trim();
+        match (key.trim(), value) {
+            ("location", _) => settings.location = city(value).unwrap_or_default(),
+            ("battery", "full") => settings.battery = Battery::Full,
+            ("battery", "slower") => settings.battery = Battery::Slower,
+            ("battery", "still") => settings.battery = Battery::Still,
+            ("lightning", "on") => settings.lightning = true,
+            ("lightning", "off") => settings.lightning = false,
+            _ => {}
+        }
+    }
+    settings
+}
+
+fn city(value: &str) -> Option<Location> {
+    let mut parts = value.splitn(3, ',').map(str::trim);
+    let latitude: f64 = parts.next()?.parse().ok()?;
+    let longitude: f64 = parts.next()?.parse().ok()?;
+    let name = parts.next().filter(|name| !name.is_empty())?.to_string();
+    let valid = (-90.0..=90.0).contains(&latitude) && (-180.0..=180.0).contains(&longitude);
+    valid.then_some(Location::City { name, latitude, longitude })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn survives_a_round_trip() {
+        let settings = Settings {
+            location: Location::City {
+                name: "Portland, Oregon, United States".into(),
+                latitude: 45.52345,
+                longitude: -122.67621,
+            },
+            battery: Battery::Still,
+            lightning: false,
+        };
+        assert_eq!(parse(&format(&settings)), settings);
+        assert_eq!(parse(&format(&Settings::default())), Settings::default());
+    }
+
+    #[test]
+    fn damage_falls_back_to_defaults_line_by_line() {
+        let text = "location = 95, 10, Nowhere\nbattery = still\r\nlightning = maybe\n???";
+        let expected = Settings { battery: Battery::Still, ..Settings::default() };
+        assert_eq!(parse(text), expected);
+        assert_eq!(parse("location = NaN, 0, X"), Settings::default());
+    }
+
+    #[test]
+    fn saving_replaces_the_old_file() {
+        let path = std::env::temp_dir().join(format!("wx-{}", std::process::id())).join("s.txt");
+        let changed = Settings { lightning: false, ..Settings::default() };
+        save(&path, &Settings::default()).unwrap();
+        save(&path, &changed).unwrap();
+        assert_eq!(load(&path), changed);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        assert_eq!(load(&path), Settings::default());
     }
 }

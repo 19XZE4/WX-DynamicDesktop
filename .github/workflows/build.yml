@@ -20,6 +20,9 @@ jobs:
       - name: Try it on this desktop
         shell: pwsh
         run: ./ci/desktop-test.ps1 -Exe target/release/wx-dynamicdesktop.exe -Out shots
+      - name: Tray menu, settings and pause rules
+        shell: pwsh
+        run: ./ci/everyday-test.ps1 -Exe target/release/wx-dynamicdesktop.exe -Out shots
       - uses: actions/upload-artifact@v4
         if: always()
         with:
