@@ -20,7 +20,7 @@ use crate::render::{Renderer, Surface};
 use crate::settings::Settings;
 use crate::state::{Blend, Conditions, Place, Scene};
 use crate::tray::{self, Command, Tray};
-use crate::{astro, pace};
+use crate::{astro, pace, startup, theme};
 
 /// Longest wait between turns of the loop, so that paused monitors notice they can go on.
 const IDLE: Duration = Duration::from_secs(1);
@@ -87,8 +87,10 @@ impl Wallpaper {
     fn tick(&mut self) -> Duration {
         let now = Instant::now();
         if RELOAD.take() {
-            self.settings = Settings::load();
-            self.live = Live::start(&self.settings);
+            let old = std::mem::replace(&mut self.settings, Settings::load());
+            if old.location != self.settings.location {
+                self.live = Live::start(&self.settings);
+            }
         }
         if REBUILD.take() {
             self.detach();
@@ -190,6 +192,11 @@ impl Wallpaper {
 
     fn draw(&mut self) -> Result<Duration> {
         let now = Instant::now();
+        if pace::changed() {
+            for screen in self.attached.iter_mut().flat_map(|a| &mut a.screens) {
+                screen.next_frame = now;
+            }
+        }
         let due = |s: &Screen| s.next_frame <= now;
         let Some(attached) = &self.attached else { return Ok(IDLE) };
         if attached.screens.iter().any(due) {
@@ -237,8 +244,10 @@ pub fn run() {
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         return;
     }
-    log::init();
+    log::init(log::MAIN);
     log::write(&format!("WX-DynamicDesktop {} on Windows build {}", env!("CARGO_PKG_VERSION"), build()));
+    theme::init(build());
+    startup::follow_exe();
     if let Err(error) = start() {
         log::write(&format!("stopped: {error}"));
     }
