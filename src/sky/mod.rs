@@ -59,13 +59,16 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-/// How much the weather hides the sky behind it, and how far it darkens it. Ordinary rain
-/// and snow look like any closed cloud; only heavy rain and storms are darker.
-fn cover(w: &Conditions) -> (f32, f32) {
+/// How much the weather hides the sun and stars, how far it darkens the sky, and how much the
+/// colours of closed cloud take over. Under broken cloud, even a lot of it, Apple's sky keeps
+/// the colours of a clear one. Only heavy rain and storms are darker than other rain.
+fn cover(w: &Conditions) -> (f32, f32, f32) {
     let open = (1.0 - w.cloud_low) * (1.0 - 0.85 * w.cloud_mid) * (1.0 - 0.35 * w.cloud_high);
     let falling = 1.0 - (1.0 - w.rain.max(w.snow)).powi(3);
-    let hidden = smooth(0.62, 1.0, 1.0 - open).max(0.9 * falling).max(w.thunder).max(w.fog.max(w.haze).max(w.smoke).max(w.dust));
-    (hidden.min(1.0), smooth(0.6, 1.0, w.rain).max(w.thunder))
+    let murk = w.thunder.max(w.fog).max(w.haze).max(w.smoke).max(w.dust);
+    let hidden = smooth(0.62, 1.0, 1.0 - open).max(0.9 * falling).max(murk).min(1.0);
+    let closing = smooth(0.80, 0.98, 1.0 - open).max(smooth(0.0, 0.10, w.rain.max(w.snow))).max(murk).min(1.0);
+    (hidden, smooth(0.6, 0.95, w.rain).max(w.thunder), closing)
 }
 
 /// How long a picture of this sky can stay up before a new one is worth drawing: smooth
@@ -87,22 +90,15 @@ pub fn frame_time(celestial: &Celestial, weather: &Conditions, time: f32) -> Dur
 pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
     let look = scenes::look(&sky.scenes, sky.morning_on_left);
     let moon_altitude = sky.moon[1].clamp(-1.0, 1.0).asin().to_degrees();
-    let (hidden, heavy) = cover(weather);
+    let (hidden, heavy, closing) = cover(weather);
     let clear = 1.0 - hidden;
     let day = look.day;
 
     let mut stops = look.stops;
-    // Broken cloud in the evening goes with a sky of its own. In the morning it does not.
-    let low_sun = smooth(0.0, 0.06, day) * (1.0 - smooth(0.50, 0.80, day));
-    let evening = 1.0 - sky.scenes[scenes::DAWN] - sky.scenes[scenes::SUNRISE];
-    let under = low_sun * evening * smooth(0.05, 0.32, weather.cloud_low);
-    for (stop, colour) in stops.iter_mut().zip(palette::under_cloud(day)).skip(1) {
-        *stop = mix(*stop, colour, under);
-    }
     let falls = |amount: f32| (4.0 * amount).min(1.0);
     let wet = falls(weather.rain.max(weather.thunder));
     for (stop, closed) in stops.iter_mut().zip(palette::overcast(day, wet, heavy, falls(weather.snow))) {
-        *stop = mix(*stop, closed, 0.97 * hidden);
+        *stop = mix(*stop, closed, closing);
     }
 
     // How much of the moon is lit, as seen from here.
