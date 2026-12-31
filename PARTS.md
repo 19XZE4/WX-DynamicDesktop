@@ -14,7 +14,7 @@ Every file has one owner, the thread named here.
 | Clouds, weather picker | `shaders/weather.hlsl` `weather.rs` `sky/cloud_colours.rs` `assets/clouds.bin` `tools/cloudbake/` | Build animated clouds, rain and snow |
 | Rain, snow, lightning | `shaders/precipitation.hlsl` `precipitation.rs` | Match Apple's rain, snow and lightning |
 | Fog, haze, smoke | `shaders/fog.hlsl` `live/air.rs` | Match Apple's fog, haze and smoke |
-| Forecast and location | `live/` | Add live local weather |
+| Forecast and location | `live/` `source.rs` | Add live local weather |
 | Tray, settings, pause rules | `tray.rs` `city.rs` `theme.rs` `settings.rs` `startup.rs` `pace.rs` `rules.rs` `motion.rs` | Build tray menu and settings |
 | Lock screen | `lockscreen.rs` | Show the sky on the lock screen |
 | Installer, app icon | `installer/` `build.rs` | Build Windows installer |

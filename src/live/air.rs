@@ -7,9 +7,10 @@ use crate::state::Place;
 
 pub const HOST: &str = "air-quality-api.open-meteo.com";
 
-pub fn path(place: &Place) -> String {
+/// Goes behind "/v1/air-quality".
+pub fn query(place: &Place) -> String {
     format!(
-        "/v1/air-quality?latitude={:.2}&longitude={:.2}&timeformat=unixtime&forecast_days=7\
+        "?latitude={:.2}&longitude={:.2}&timeformat=unixtime&forecast_days=7\
          &hourly=pm10,pm2_5,dust",
         place.latitude, place.longitude
     )
