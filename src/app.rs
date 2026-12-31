@@ -42,6 +42,7 @@ thread_local! {
     static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
     // Plain cells, because the window procedure can run in the middle of a tick.
     static REBUILD: Cell<bool> = const { Cell::new(false) };
+    static CHECK_NOW: Cell<bool> = const { Cell::new(false) };
     static RELOAD: Cell<bool> = const { Cell::new(false) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
 }
@@ -124,8 +125,11 @@ impl Wallpaper {
                 self.live = Live::start(&self.settings);
             }
         }
-        if REBUILD.take() {
+        let rebuild = REBUILD.take();
+        if rebuild {
             self.detach();
+        }
+        if CHECK_NOW.take() || rebuild {
             self.placed_again = 0;
             self.next_check = now;
         }
@@ -299,6 +303,7 @@ impl Wallpaper {
         }
         log::write(&format!("attached: {layer:?}"));
         self.last_error.clear();
+        self.resting = false;
         Ok(())
     }
 
@@ -366,8 +371,9 @@ fn tick() -> Duration {
 
 pub fn run() {
     // A second copy would fight the first over the desktop.
-    let _instance = unsafe { CreateMutexW(None, true, w!("Local\\WX-DynamicDesktop")) };
-    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+    let instance = unsafe { CreateMutexW(None, true, w!("Local\\WX-DynamicDesktop")) };
+    // An error means that it is there but out of reach: the first was run as administrator.
+    if instance.is_err() || unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         return;
     }
     log::init(log::MAIN);
@@ -496,7 +502,9 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                     }
                 }
             });
-            REBUILD.set(true);
+            // Not a rebuild: ours went with the old desktop, or are in the new one already
+            // because the check every two seconds was quicker than this message.
+            CHECK_NOW.set(true);
         }
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
     }
