@@ -26,6 +26,10 @@ pub struct Conditions {
     pub rain: f32,
     pub snow: f32,
     pub thunder: f32,
+    /// How much of the rain comes down as sleet, 0 to 1. The sky takes it for rain.
+    pub sleet: f32,
+    /// Balls of ice, which take the place of the rain they come with.
+    pub hail: f32,
     /// Metres per second.
     pub wind_speed: f32,
     /// Degrees the wind blows from: 0 north, 90 east.
@@ -49,6 +53,8 @@ impl Conditions {
             rain: m(self.rain, to.rain),
             snow: m(self.snow, to.snow),
             thunder: m(self.thunder, to.thunder),
+            sleet: m(self.sleet, to.sleet),
+            hail: m(self.hail, to.hail),
             wind_speed: m(self.wind_speed, to.wind_speed),
             wind_from: (self.wind_from + turn * t).rem_euclid(360.0),
         }
@@ -72,6 +78,8 @@ impl Conditions {
             rain: amount(self.rain),
             snow: amount(self.snow),
             thunder: amount(self.thunder),
+            sleet: amount(self.sleet),
+            hail: amount(self.hail),
             // Stronger than any wind ever measured.
             wind_speed: within(self.wind_speed, 120.0),
             wind_from: if self.wind_from.is_finite() { self.wind_from.rem_euclid(360.0) } else { 0.0 },
@@ -91,6 +99,8 @@ impl Conditions {
         close(&mut self.rain, to.rain);
         close(&mut self.snow, to.snow);
         close(&mut self.thunder, to.thunder);
+        close(&mut self.sleet, to.sleet);
+        close(&mut self.hail, to.hail);
     }
 }
 
@@ -276,12 +286,12 @@ mod tests {
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, -7.0] {
             let nonsense = Conditions {
                 cloud_low: bad, cloud_mid: bad, cloud_high: bad, fog: bad, haze: bad, smoke: bad,
-                dust: bad, rain: bad, snow: bad, thunder: bad, wind_speed: bad, wind_from: bad,
+                dust: bad, rain: bad, snow: bad, thunder: bad, sleet: bad, hail: bad, wind_speed: bad, wind_from: bad,
             };
             let mut blend = Blend::default();
             for weather in [nonsense, good, nonsense] {
                 let c = blend.step(weather, true, 1.0, 1.0);
-                let amounts = [c.cloud_low, c.cloud_mid, c.cloud_high, c.fog, c.haze, c.smoke, c.dust, c.rain, c.snow, c.thunder];
+                let amounts = [c.cloud_low, c.cloud_mid, c.cloud_high, c.fog, c.haze, c.smoke, c.dust, c.rain, c.snow, c.thunder, c.sleet, c.hail];
                 assert!(amounts.iter().all(|v| (0.0..=1.0).contains(v)), "{bad}: {c:?}");
                 assert!((0.0..=DRIFT_END).contains(&blend.drift[0]) && (0.0..=AIR_TURN).contains(&blend.air), "{bad}");
             }
@@ -307,7 +317,7 @@ mod tests {
     #[test]
     fn rain_stops_completely() {
         let mut blend = Blend::default();
-        blend.step(Conditions { rain: 1.0, snow: 1.0, thunder: 1.0, ..Default::default() }, true, 0.0, 0.0);
+        blend.step(Conditions { rain: 1.0, snow: 1.0, thunder: 1.0, sleet: 1.0, hail: 1.0, ..Default::default() }, true, 0.0, 0.0);
         let mut before = 1.0;
         for _ in 0..10 * 60 * 30 {
             let now = blend.step(Conditions::default(), true, 1.0 / 30.0, 1.0 / 30.0).rain;
@@ -315,7 +325,7 @@ mod tests {
             before = now;
         }
         let dry = blend.step(Conditions::default(), true, 1.0 / 30.0, 1.0 / 30.0);
-        assert_eq!((dry.rain, dry.snow, dry.thunder), (0.0, 0.0, 0.0));
+        assert_eq!((dry.rain, dry.snow, dry.thunder, dry.sleet, dry.hail), (0.0, 0.0, 0.0, 0.0, 0.0));
         assert_eq!(crate::precipitation::particles(&dry, [16.0 / 9.0, 1.0]), 0);
     }
 }
