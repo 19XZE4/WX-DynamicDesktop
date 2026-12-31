@@ -76,12 +76,12 @@ pub fn frame_time(celestial: &Celestial, weather: &Conditions, time: f32) -> Dur
     let p = paint(celestial, weather, time);
     // Looks a little ahead, so that the slow pace cannot sleep through a shooting star.
     let soon = meteor(time + 0.1).1 > 0.0 || p.meteor_light > 0.0;
-    Duration::from_millis(if soon && p.stars > 0.6 {
-        16
+    Duration::from_micros(if soon && p.stars > 0.6 {
+        16_667
     } else if p.stars > 0.02 || p.sun_disc > 0.02 {
-        83
+        83_333
     } else {
-        1000
+        1_000_000
     })
 }
 

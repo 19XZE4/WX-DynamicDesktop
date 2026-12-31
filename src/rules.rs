@@ -10,16 +10,17 @@ use crate::state::Scene;
 const STILL: Duration = Duration::from_secs(60);
 
 /// How often this scene needs drawing to look right when nothing holds it back: whichever
-/// of the sky and the weather needs it more often.
+/// of the sky and the weather needs it more often. Whole shares of a 60 Hz screen: 33 ms
+/// instead of a 30th of a second would show one frame too briefly every other second.
 pub fn wanted(scene: &Scene) -> Duration {
     let w = &scene.weather;
     let any = |amounts: &[f32]| amounts.iter().any(|&a| a > 0.01);
     // Falling drops need every frame down to the very last one.
     let weather = if w.rain > 0.0 || w.snow > 0.0 || w.thunder > 0.0 {
-        Duration::from_millis(33)
+        Duration::from_micros(33_333)
     // Banks of fog pass faster than clouds, but are too soft for the steps to show.
     } else if any(&[w.cloud_low, w.cloud_mid, w.cloud_high, w.fog, w.haze, w.smoke, w.dust]) {
-        Duration::from_millis(66)
+        Duration::from_micros(66_667)
     } else {
         Duration::MAX
     };
