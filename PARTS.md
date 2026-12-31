@@ -11,7 +11,7 @@ Every file has one owner, the thread named here.
 | Skeleton, merging to main | `app.rs` `guard.rs` `compat.rs` `render.rs` `shaders.rs` `usage.rs` `quality.rs` `recovery.rs` `fault.rs` `measure.rs` `state.rs` `shot.rs` `main.rs` `log.rs` `shaders/common.hlsl` `shaders/compose.hlsl` `ci/` `PARTS.md` `Cargo.toml` | Plan live weather wallpaper app |
 | Desktop layer, monitors | `desktop.rs` `span.rs` | Fit the sky to every monitor |
 | Sky, sun, moon, stars, preview | `astro.rs` `sky/` `preview.rs` `shaders/sky.hlsl` `shaders/sky_light.hlsl` | Build day and night sky |
-| Clouds, weather picker | `shaders/weather.hlsl` `weather.rs` `assets/clouds.bin` `tools/cloudbake/` | Build animated clouds, rain and snow |
+| Clouds, weather picker | `shaders/weather.hlsl` `weather.rs` `sky/cloud_colours.rs` `assets/clouds.bin` `tools/cloudbake/` | Build animated clouds, rain and snow |
 | Rain, snow, lightning | `shaders/precipitation.hlsl` `precipitation.rs` | Match Apple's rain, snow and lightning |
 | Fog, haze, smoke | `shaders/fog.hlsl` `live/air.rs` | Match Apple's fog, haze and smoke |
 | Forecast and location | `live/` | Add live local weather |
