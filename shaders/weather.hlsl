@@ -55,7 +55,7 @@ WxLight wx_light() {
     light.shade = cloud_shadow();
     light.glow = 0.35 * day * closed * thunder;
     // On a vertical screen, as on a phone, the clouds take up as much of the width.
-    light.large = 1.0 + 0.64 * (clamp(tall, 1.0, 1.78) - 1.0);
+    light.large = clamp(tall, 1.0, 2.2);
 
     float falls = saturate(4.0 * max(max(rain, snow), thunder));
     float drizzle = closed * smoothstep(0.02, 0.08, rain) * (1.0 - smoothstep(0.12, 0.35, max(max(rain, snow), thunder)));
@@ -65,11 +65,11 @@ WxLight wx_light() {
     float some = smoothstep(0.08, 0.34, cloud_low);
     light.puffs = some * (1.0 - joined) * (1.0 - drizzle);
     light.bank = joined * (1.0 - drizzle);
-    light.puffs_low = lerp(0.37, lerp(0.42, 0.30, falls), closed);
-    light.bank_low = 0.33 - 0.02 * saturate(3.0 * snow) + 0.06 * thunder + 0.045 * (1.0 - closed);
+    light.puffs_low = lerp(0.37, lerp(0.42, 0.38, falls), closed);
+    light.bank_low = 0.33 + 0.05 * closed - 0.02 * saturate(3.0 * snow) + 0.06 * thunder + 0.045 * (1.0 - closed);
     // Behind them a second bank.
     light.far_bank = lerp(smoothstep(0.42, 0.62, cloud_low), 1.0, closed) * (1.0 - 0.5 * drizzle);
-    light.far_low = lerp(0.24, lerp(0.36, 0.21, falls), closed);
+    light.far_low = lerp(0.24, lerp(0.36, 0.26, falls), closed);
     // Flat torn bands: all there is of a lightly clouded sky, and what drizzle falls from.
     light.bands = max(cloud_mid, smoothstep(0.0, 0.35, cloud_low)) * (1.0 - 0.75 * light.puffs) * (1.0 - closed) * (1.0 - joined);
     light.bands = max(light.bands, drizzle);
@@ -150,7 +150,7 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
     }
 
     // Closed cloud melts into the grey below it.
-    float melts = 1.0 - 0.80 * light.closed * light.gaps * smoothstep(0.12, 0.36, uv.y / light.large);
+    float melts = 1.0 - light.closed * lerp(0.60, 0.80, light.gaps) * smoothstep(0.12, 0.36, uv.y / light.large);
 
     // What the far bank fades to: its shaded side, and the sky where it melts.
     float3 far = lerp(behind, light.shade * 0.96, saturate(1.6 * melts - 0.6));
@@ -175,7 +175,7 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
                 float scale = k == 0 ? 0.80 : 1.05;
                 float2 at = wx_at(x, uv.y, light, scale, k == 0 ? 0.22 : light.puffs_low, 0.93, k == 0 ? 0.95 : 1.56, k == 0 ? 0.37 : 0.62);
                 float patch = cloud_shapes.SampleLevel(linear_wrap_u, float3(x * 0.19 - drift.x * (k == 0 ? 0.29 : 0.62) + 0.11 + 0.4 * k, 0.2 + 0.3 * k, 3), 3).b;
-                float show = smoothstep(0.0, 0.15, light.puffs) * (k == 0 ? 1.0 - light.far_bank : 1.0) * smoothstep(0.0, 0.5, 1.2 * light.puffs - light.gaps * (k == 0 ? 1.50 - 0.80 * day : 0.98 - 0.28 * day * (1.0 - light.closed)) + 2.6 * light.gaps * (patch - 0.5));
+                float show = smoothstep(0.0, 0.15, light.puffs) * (k == 0 ? 1.0 - light.far_bank : 1.0) * smoothstep(0.0, 0.5, 1.2 * light.puffs - light.gaps * (k == 0 ? 1.50 - 1.00 * day : 0.98 - 0.45 * day * (1.0 - light.closed)) + 2.6 * light.gaps * (patch - 0.5));
                 [branch] if (show > 0.004) {
                     float4 s = wx_boil(at, 0, swirl, 90.0, 0.010, wx_level(scale * light.large));
                     float a = s.a * show * wx_end(at);
