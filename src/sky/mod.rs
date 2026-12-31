@@ -283,7 +283,8 @@ mod tests {
     #[test]
     fn scenes_change_smoothly() {
         for (latitude, longitude) in
-            [(51.5, 0.0), (40.7, -74.0), (-33.9, 151.2), (69.6, 18.9), (1.3, 103.8), (62.5, 17.0), (78.2, 180.0), (-90.0, 0.0)]
+            [(51.5, 0.0), (40.7, -74.0), (-33.9, 151.2), (69.6, 18.9), (1.3, 103.8), (62.5, 17.0), (78.2, 180.0), (-90.0, 0.0),
+             (90.0, 0.0), (66.5, -180.0), (-66.5, 0.0), (57.0, 0.0), (0.0, 0.0), (23.4, 0.0)]
         {
             for start in [1798700000.0, 1782000000.0, 1790000000.0, 1777000000.0] {
                 let day: Vec<Paint> = (0..4320)
@@ -303,6 +304,48 @@ mod tests {
                     assert!(far(&strengths(a), &strengths(b)) < 0.008, "strengths {at}");
                     assert!(far(&a.sun_pos, &b.sun_pos) < 0.004, "sun {at}");
                 }
+            }
+        }
+    }
+
+    /// Clocks can be decades out, and the preview shows every scene even where it never comes.
+    #[test]
+    fn any_place_and_any_clock_gives_a_sky() {
+        let finite = |p: &Paint| {
+            // Everything in it is an f32.
+            let floats = unsafe { std::slice::from_raw_parts(p as *const Paint as *const f32, size_of::<Paint>() / 4) };
+            floats.iter().all(|v| v.is_finite() && v.abs() < 100.0)
+        };
+        // 1970, 1980, leap day 2028, both sides of New Year 2027, 2038, 2100 and 9999.
+        let clocks = [0.0, 315532800.0, 1835395200.0, 1798761599.0, 1798761600.0, 2147483648.0, 4102444800.0, 253402300799.0];
+        for latitude in [-90.0, -89.99, -66.5, 0.0, 66.5, 89.99, 90.0] {
+            for longitude in [-180.0, 0.0, 180.0] {
+                for unix in clocks {
+                    let p = clear(unix, latitude, longitude);
+                    assert!(finite(&p), "{latitude} {longitude} {unix}: {p:?}");
+                }
+                for scene in 0..scenes::COUNT {
+                    let unix = crate::astro::moment_of(scene, 1798761600.0, Place { latitude, longitude });
+                    assert!((1798761600.0..1798848000.0).contains(&unix));
+                }
+            }
+        }
+    }
+
+    /// The same sky from either side of the date line, and no step at New Year or on a leap day.
+    #[test]
+    fn no_seam_at_the_date_line_or_in_the_calendar() {
+        let far = |a: Paint, b: Paint| {
+            a.stops.as_flattened().iter().zip(b.stops.as_flattened()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
+        };
+        for hour in 0..24 {
+            let unix = 1798700000.0 + hour as f64 * 3600.0;
+            assert!(far(clear(unix, 52.0, 180.0), clear(unix, 52.0, -180.0)) < 1e-4, "{hour}");
+        }
+        for midnight in [1798761600.0, 1835395200.0, 1835481600.0] {
+            for longitude in (-180..=180).step_by(15) {
+                let longitude = longitude as f64;
+                assert!(far(clear(midnight - 0.5, 52.0, longitude), clear(midnight + 0.5, 52.0, longitude)) < 0.002);
             }
         }
     }

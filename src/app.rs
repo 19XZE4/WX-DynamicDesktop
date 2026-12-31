@@ -391,7 +391,7 @@ impl Wallpaper {
     }
 }
 
-fn quality_file() -> std::path::PathBuf {
+pub fn quality_file() -> std::path::PathBuf {
     log::path().with_file_name("quality.txt")
 }
 
