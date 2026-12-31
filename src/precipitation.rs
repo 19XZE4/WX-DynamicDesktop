@@ -12,21 +12,21 @@ pub fn flashing(w: &Conditions) -> bool {
 const MOST_AREA: f32 = 12.0;
 
 /// How many particles to draw in a picture of this size in units, each two triangles. 0 skips the pass.
-/// shaders/precipitation.hlsl splits them up the same way: bolt, rain, streaks,
+/// shaders/precipitation.hlsl splits them up the same way: bolt, rain, far rain,
 /// splashes, snow, lying snow.
 pub fn particles(weather: &Conditions, units: [f32; 2]) -> u32 {
     let area = (units[0] * units[1]).min(MOST_AREA);
     // Whatever a forecast says, and also if it is not a number.
     let amount = |a: f32| if a > 0.0 { a.min(1.0) } else { 0.0 };
     let (rain, snow) = (amount(weather.rain), amount(weather.snow));
-    let share = |most: f32, amount: f32| {
-        (most * amount.powf(0.7) * area / 1.78).ceil() as u32
+    let share = |most: f32, amount: f32, power: f32| {
+        (most * amount.powf(power) * area / 1.78).ceil() as u32
     };
     let bolt = if weather.thunder > 0.0 { 216 } else { 0 };
-    let (drops, flakes) = (share(640.0, rain), share(1500.0, snow));
-    let streaks = (1500.0 * (rain * 2.0 - 1.0).max(0.0) * area / 1.78).ceil() as u32;
-    // One drop in ten splashes into three dots; one flake in five also lies on the ground.
-    bolt + drops + streaks + drops / 10 * 3 + flakes + flakes / 5
+    let (drops, flakes) = (share(400.0, rain, 1.6), share(2800.0, snow, 0.7));
+    let far = share(2700.0, rain, 0.7);
+    // One drop in twenty splashes into three dots; one flake in ten also lies on the ground.
+    bolt + drops + far + drops / 20 * 3 + flakes + flakes / 10
 }
 
 #[cfg(test)]
@@ -65,12 +65,12 @@ mod tests {
         for line in [
             "WX_MOST_AREA = 12.0;",
             "WX_BOLT = 216;",
-            "WX_SPLASHING = 10;",
+            "WX_SPLASHING = 20;",
             "WX_DOTS = 3;",
-            "WX_SETTLING = 5;",
-            "ceil(640.0 * pow(raining, 0.7) * area)",
-            "ceil(1500.0 * saturate(raining * 2.0 - 1.0) * area)",
-            "1500.0 * pow(saturate(snow), 0.7) * area",
+            "WX_SETTLING = 10;",
+            "ceil(400.0 * pow(raining, 1.6) * area)",
+            "ceil(2700.0 * pow(raining, 0.7) * area)",
+            "2800.0 * pow(saturate(snow), 0.7) * area",
         ] {
             assert!(shader.contains(line), "{line}");
         }
