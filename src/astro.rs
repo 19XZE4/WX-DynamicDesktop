@@ -20,17 +20,28 @@ pub fn celestial(unix: f64, place: Place) -> Celestial {
     let b = bodies(unix, place.latitude, place.longitude);
     let facing = if place.latitude < 0.0 { -1.0 } else { 1.0 };
     let view = |d: Dir| [(-facing * d[0]) as f32, d[2] as f32, (-facing * d[1]) as f32];
-    // Blended over a wide band, so that a polar summer, where the sun skims the horizon at
-    // midnight, does not switch from dusk colours to dawn colours at once.
-    let t = ((b.sun[0] + 0.35) / 0.7).clamp(0.0, 1.0) as f32;
+    let sun_altitude = altitude(b.sun) as f32;
     Celestial {
         sun: view(b.sun),
-        sun_altitude: altitude(b.sun) as f32,
-        morning: t * t * (3.0 - 2.0 * t),
+        sun_altitude,
+        scenes: crate::sky::scenes::shares(sun_altitude, b.sun[0] as f32),
+        morning_on_left: place.latitude >= 0.0,
         moon: view(b.moon),
         moon_phase: (b.elongation / 360.0) as f32,
         star_angle: (facing * b.sidereal) as f32,
     }
+}
+
+/// The moment in the day from `start` that shows a scene best: when it holds alone, and of
+/// those the one with the moon highest.
+#[allow(dead_code)] // For the preview.
+pub fn moment_of(scene: usize, start: f64, place: Place) -> f64 {
+    let score = |unix: f64| {
+        let sky = celestial(unix, place);
+        10.0 * sky.scenes[scene] + sky.moon[1]
+    };
+    let times = (0..288).map(|i| start + i as f64 * 300.0);
+    times.max_by(|a, b| score(*a).total_cmp(&score(*b))).unwrap_or(start)
 }
 
 fn dot(a: Dir, b: Dir) -> f64 {
@@ -136,7 +147,7 @@ mod tests {
             assert_eq!(at(-4.0).sun[0] < at(4.0).sun[0], left_first);
             assert!(at(0.0).sun[1] > at(-4.0).sun[1] && at(0.0).sun[1] > at(4.0).sun[1]);
             assert!(at(0.0).sun[2] > 0.0, "the noon sun is in front");
-            assert!(at(-4.0).morning > 0.9 && at(4.0).morning < 0.1);
+            assert_eq!(at(0.0).morning_on_left, left_first);
         }
     }
 

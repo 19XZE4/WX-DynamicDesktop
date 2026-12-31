@@ -105,7 +105,7 @@ float4 clouds(float2 uv) {
         float2 at2 = float2((x - wide * 0.45) / 2.6 + 0.4, uv.y * 0.75 + 0.24 - 0.22 * uv.x);
         ice += 0.35 * cloud_shapes.Sample(linear_wrap_u, float3(at2, 3)).r;
         float a = saturate(ice * (0.5 + 1.1 * cloud_high)) * smoothstep(0.0, 0.25, cloud_high);
-        a *= 0.80 * (1.0 - smoothstep(0.45, 0.85, uv.y));
+        a *= 0.80 * (1.0 - closed) * (1.0 - smoothstep(0.45, 0.85, uv.y));
         float2 to_sun = (uv - sun_screen()) * float2(aspect, 1);
         float3 color = max(lerp(cloud_shadow(), cloud_light(), 0.85), sky_stops[3].rgb * 0.95);
         color += cloud_light() * 0.25 * exp(-dot(to_sun, to_sun) * 6.0) * sun_glow;
@@ -197,7 +197,8 @@ float4 clouds(float2 uv) {
         float3 pale = float3(0.70, 0.72, 0.77) * (0.84 + 0.30 * dot(sum.rgb, 0.333) / 0.35);
         sum = wx_over(sum, float4(min(pale, 0.9) * a, a));
     }
-    return sum;
+    // Half a step of noise: this goes into an 8-bit texture and is then enlarged.
+    return sum + (dither_noise(uv * size) - 0.5) / 255.0 * step(0.004, sum.a);
 }
 
 // Everything soft is already in clouds(), and everything sharp is a particle.
@@ -308,8 +309,8 @@ Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) 
         float width = max(lerp(0.0014, 0.0007, far), 0.55 * pixel);
         at = float2(column + slant * (fall - 0.5), fall) + dir * (corner.y * 0.5 + 0.5) * len
             + float2(dir.y, -dir.x) * corner.x * width;
-        float light = lerp(0.40, 0.17, far) * (0.75 + 0.25 * day);
-        p.tint = float4(lerp(sky_gradient(0.6), float3(0.90, 0.94, 1.0), 0.45 + 0.35 * day), light);
+        float light = lerp(0.40, 0.17, far) * (0.90 + 0.10 * day);
+        p.tint = float4(lerp(sky_gradient(0.6), float3(0.90, 0.94, 1.0), 0.55 + 0.25 * day), light);
         p.kind = float3(0, 0, 0);
     } else {
         float id = instance - bolt - drops + 5000.0;

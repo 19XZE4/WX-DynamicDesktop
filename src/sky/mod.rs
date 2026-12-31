@@ -2,6 +2,7 @@
 //! values the shaders paint with, on the processor, once per frame. Owner: stage 2.
 
 mod palette;
+pub mod scenes;
 
 use crate::state::{Celestial, Conditions};
 use palette::Rgb;
@@ -28,18 +29,21 @@ pub struct Paint {
     stars: f32,
     meteor: [f32; 4],
     meteor_light: f32,
-    pad: f32,
+    lens: f32,
     star_turn: [f32; 2],
     glare: Glare,
+    beams: f32,
+    mist: f32,
+    mist_at: [f32; 2],
+    beam_phase: [f32; 4],
 }
 
-/// Where a direction lands on the screen, as fractions with y down. As in Apple's
-/// backgrounds, the sun stays near the top for most of the day and only drops towards the
-/// horizon in the last hour or so. Positions stay continuous below it.
-fn place(d: [f32; 3], top: f32) -> [f32; 2] {
+/// Where the moon lands on the screen, as fractions with y down. It keeps its real place,
+/// drawn towards the top, and stays continuous below the horizon.
+fn moon_place(d: [f32; 3]) -> [f32; 2] {
     const BEND: f32 = 7.0;
     let climb = if d[1] > 0.0 { 1.0 - (-BEND * d[1]).exp() } else { BEND * d[1] };
-    [0.5 + 0.34 * d[0], 0.90 - (0.90 - top) * climb]
+    [0.5 + 0.34 * d[0], 0.90 - 0.77 * climb]
 }
 
 fn smooth(from: f32, to: f32, x: f32) -> f32 {
@@ -70,9 +74,9 @@ pub fn frame_time(celestial: &Celestial, weather: &Conditions, time: f32) -> Dur
     let p = paint(celestial, weather, time);
     // Looks a little ahead, so that the slow pace cannot sleep through a shooting star.
     let soon = meteor(time + 0.1).1 > 0.0 || p.meteor_light > 0.0;
-    Duration::from_millis(if soon && p.stars > 0.5 {
+    Duration::from_millis(if soon && p.stars > 0.6 {
         16
-    } else if p.stars > 0.02 || p.sun_disc > 0.02 {
+    } else if p.stars > 0.02 || p.sun_disc > 0.02 || p.mist > 0.02 {
         83
     } else {
         1000
@@ -80,57 +84,64 @@ pub fn frame_time(celestial: &Celestial, weather: &Conditions, time: f32) -> Dur
 }
 
 pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
-    let sun_altitude = sky.sun_altitude;
+    let look = scenes::look(&sky.scenes, sky.morning_on_left);
     let moon_altitude = sky.moon[1].clamp(-1.0, 1.0).asin().to_degrees();
     let (hidden, heavy) = cover(weather);
     let clear = 1.0 - hidden;
-    let day = smooth(-8.0, 6.0, sun_altitude);
+    let day = look.day;
 
-    let mut stops = palette::sky(sun_altitude, sky.morning);
+    let mut stops = look.stops;
     for (stop, closed) in stops.iter_mut().zip(palette::overcast(day, heavy)) {
         *stop = mix(*stop, closed, 0.92 * hidden).map(|v| v * (1.0 - 0.06 * weather.thunder));
     }
 
     // How much of the moon is lit, as seen from here.
-    let along = dot(sky.sun, sky.moon);
-    let full = 0.5 - 0.5 * along;
-    let night = 1.0 - smooth(-10.0, 0.0, sun_altitude);
+    let full = 0.5 - 0.5 * dot(sky.sun, sky.moon);
     let moon_up = smooth(-1.5, 4.0, moon_altitude);
-    let moonlight = full * full * moon_up * night * clear;
+    let moonlight = full * full * moon_up * (1.0 - smooth(0.0, 0.5, day)) * clear;
     for stop in &mut stops {
         *stop = std::array::from_fn(|i| stop[i] + [0.010, 0.018, 0.034][i] * moonlight);
     }
 
-    let direct = mix([0.07, 0.08, 0.13], [0.42, 0.50, 0.68], moonlight);
-    let direct = mix(direct, palette::cloud_light(sun_altitude, sky.morning), day);
-    let stars = (1.0 - smooth(-13.0, -4.0, sun_altitude)) * (1.0 - 0.30 * moonlight) * clear;
+    let moon_tint = mix(look.cloud_light, [0.42, 0.50, 0.68], moonlight);
+    let stars = look.stars * (1.0 - 0.30 * moonlight) * clear;
     let (meteor, meteor_light) = meteor(time);
+    let wander = |an_hour: f32| turns(time, an_hour).sin_cos();
+    let ((s1, c1), (s2, c2)) = (wander(70.0), wander(53.0));
     Paint {
         stops: std::array::from_fn(|i| [stops[i][0], stops[i][1], stops[i][2], palette::HEIGHTS[i]]),
-        direct,
+        direct: mix(moon_tint, look.cloud_light, day),
         day,
         shadow: mix(stops[1], stops[2], 0.5).map(|v| v * (0.80 + 0.05 * day)),
         hidden,
-        sun_pos: place(sky.sun, 0.05),
-        moon_pos: place(sky.moon, 0.13),
-        sun_color: palette::sunlight(sun_altitude),
-        sun_disc: smooth(-1.6, 0.6, sun_altitude) * clear,
+        sun_pos: look.sun,
+        moon_pos: moon_place(sky.moon),
+        sun_color: look.sun_color,
+        sun_disc: look.disc * clear,
         moon_lit: moon_lit(sky.sun, sky.moon),
-        moon_disc: moon_up * clear * (1.0 - 0.62 * smooth(-6.0, 8.0, sun_altitude)),
-        sun_glow: smooth(-9.0, 3.0, sun_altitude) * clear,
-        sun_low: 1.0 - smooth(2.0, 22.0, sun_altitude),
+        moon_disc: moon_up * clear * (1.0 - 0.62 * day),
+        sun_glow: look.glow * clear,
+        sun_low: look.low,
         moonlight,
         stars,
         meteor,
-        meteor_light: if stars > 0.5 { meteor_light * stars } else { 0.0 },
-        pad: 0.0,
+        meteor_light: if stars > 0.6 { meteor_light * stars } else { 0.0 },
+        lens: look.lens * clear,
         star_turn: {
             // The slow drift measured in Apple's night sky, one turn an hour, plus the real
-            // turning of the sky, which shows when time is sped up.
+            // turning of the sky.
             let angle = turns(time, 1.0) - sky.star_angle;
             [angle.cos(), angle.sin()]
         },
         glare: glare(time),
+        beams: look.beams * clear,
+        mist: look.mist * clear,
+        // The mist goes round in a wide circle, so that it never comes to an end.
+        mist_at: {
+            let (s, c) = wander(3.0);
+            [6.0 * c, 2.0 * s]
+        },
+        beam_phase: [c1, s1, c2, -s2],
     }
 }
 
@@ -195,9 +206,16 @@ fn moon_lit(sun: [f32; 3], m: [f32; 3]) -> [f32; 3] {
     [dot(across, right), -dot(across, up), -along]
 }
 
+/// Seconds until the next shooting star.
+#[allow(dead_code)] // For the preview.
+pub fn next_meteor(time: f32) -> f32 {
+    (0..6000).map(|i| i as f32 * 0.1).find(|t| meteor((time + t) % 3600.0).1 > 0.0).unwrap_or(0.0)
+}
+
 /// A shooting star now and then: head position, the way back along its tail, brightness.
 fn meteor(time: f32) -> ([f32; 4], f32) {
-    const EVERY: f32 = 75.0;
+    // A few minutes apart, at no fixed beat. A whole number of them fits the clock's hour.
+    const EVERY: f32 = 150.0;
     const LASTS: f32 = 0.9;
     let turn = (time / EVERY).floor();
     let random = |n: u32| {
@@ -231,37 +249,77 @@ mod tests {
         paint(&celestial(unix, Place { latitude, longitude }), &Conditions::default(), 0.0)
     }
 
-    /// A day played in 40 seconds at 30 frames a second must not show a step anywhere.
+    /// Nothing may change visibly from one second to the next, anywhere, in any season.
     #[test]
-    fn a_sped_up_day_has_no_steps() {
+    fn scenes_change_smoothly() {
         for (latitude, longitude) in
             [(51.5, 0.0), (40.7, -74.0), (-33.9, 151.2), (69.6, 18.9), (1.3, 103.8)]
         {
             for start in [1798700000.0, 1782000000.0, 1790000000.0] {
-                let day: Vec<Paint> = (0..1200)
-                    .map(|frame| clear(start + frame as f64 * 72.0, latitude, longitude))
+                let day: Vec<Paint> = (0..4320)
+                    .map(|step| clear(start + step as f64 * 20.0, latitude, longitude))
                     .collect();
-                for (frame, pair) in day.windows(2).enumerate() {
+                for (step, pair) in day.windows(2).enumerate() {
                     let (a, b) = (&pair[0], &pair[1]);
                     let far = |a: &[f32], b: &[f32]| {
-                        a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
+                        a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max) / 20.0
                     };
-                    let at = format!("{latitude} {start} frame {frame}");
-                    assert!(far(a.stops.as_flattened(), b.stops.as_flattened()) < 0.03, "sky {at}");
-                    assert!(far(&a.direct, &b.direct) < 0.06, "direct light {at}");
+                    let at = format!("{latitude} {start} step {step}");
+                    assert!(far(a.stops.as_flattened(), b.stops.as_flattened()) < 0.0015, "sky {at}");
+                    assert!(far(&a.direct, &b.direct) < 0.002, "direct light {at}");
                     let strengths = |p: &Paint| {
-                        [p.stars, p.sun_disc, p.sun_glow, p.moon_disc, p.moonlight, p.sun_low]
+                        [p.stars, p.sun_disc, p.sun_glow, p.moon_disc, p.moonlight, p.sun_low, p.beams, p.lens, p.mist]
                     };
-                    assert!(far(&strengths(a), &strengths(b)) < 0.25, "strengths {at}");
-                    if a.sun_disc > 0.0 {
-                        assert!(far(&a.sun_pos, &b.sun_pos) < 0.04, "sun {at}");
-                    }
-                    if a.moon_disc > 0.0 {
-                        assert!(far(&a.moon_pos, &b.moon_pos) < 0.04, "moon {at}");
-                    }
+                    assert!(far(&strengths(a), &strengths(b)) < 0.004, "strengths {at}");
+                    assert!(far(&a.sun_pos, &b.sun_pos) < 0.004, "sun {at}");
                 }
             }
         }
+    }
+
+    /// Each scene has to hold for most of its time, and every one has to come round.
+    #[test]
+    fn every_scene_has_its_moment() {
+        // Further from the equator, a winter sun may be too low for some.
+        for latitude in [-34.0, 1.3, 40.0] {
+            let place = Place { latitude, longitude: 0.0 };
+            for start in [1798675200.0, 1782000000.0] {
+                for scene in 0..scenes::COUNT {
+                    let unix = crate::astro::moment_of(scene, start, place);
+                    let share = crate::astro::celestial(unix, place).scenes[scene];
+                    assert!(share > 0.95, "{latitude} {start} {}: {share}", scenes::NAMES[scene]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scenes_hold() {
+        let place = Place { latitude: 40.0, longitude: 0.0 };
+        for start in [1782000000.0, 1789992000.0, 1798243200.0] {
+            let mut held = [0; scenes::COUNT];
+            for minute in 0..1440 {
+                let s = celestial(start + minute as f64 * 60.0, place).scenes;
+                if let Some(i) = s.iter().position(|&v| v > 0.999) {
+                    held[i] += 1;
+                }
+            }
+            assert!(held.iter().sum::<i32>() > 1200, "{held:?}");
+            assert!(held.iter().all(|&minutes| minutes >= 15), "{held:?}");
+        }
+    }
+
+    #[test]
+    fn a_shooting_star_every_few_minutes() {
+        let mut seen = 0;
+        let mut before = false;
+        for tenth in 0..36000 {
+            let now = meteor(tenth as f32 * 0.1).1 > 0.0;
+            seen += (now && !before) as i32;
+            before = now;
+        }
+        assert_eq!(seen, 24, "in an hour");
+        assert!(next_meteor(0.0) > 0.0 && next_meteor(3599.0) < 300.0);
     }
 
     #[test]
@@ -294,6 +352,6 @@ mod tests {
 
     #[test]
     fn matches_the_shader_layout() {
-        assert_eq!(size_of::<Paint>(), 17 * 16);
+        assert_eq!(size_of::<Paint>(), 19 * 16);
     }
 }
