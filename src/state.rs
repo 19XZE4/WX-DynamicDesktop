@@ -86,6 +86,14 @@ impl Conditions {
         }
     }
 
+    fn amounts(&self) -> [f32; 12] {
+        let c = self;
+        [
+            c.cloud_low, c.cloud_mid, c.cloud_high, c.fog, c.haze, c.smoke, c.dust, c.rain, c.snow,
+            c.thunder, c.sleet, c.hail,
+        ]
+    }
+
     /// Moves each amount up to `most` further towards `to`, stopping there.
     fn finish(&mut self, to: &Conditions, most: f32) {
         let close = |now: &mut f32, to: f32| *now += (to - *now).clamp(-most, most);
@@ -133,8 +141,8 @@ pub struct Scene {
     /// How far the banks in fog, haze, smoke and dust have moved, and the thin sheet that
     /// crosses them: 0 to `AIR_TURN`.
     pub air: [f32; 2],
-    /// Whether storms may flash.
-    pub lightning: bool,
+    /// How brightly storms may flash, 0 to 1. None in a picture that stands still.
+    pub lightning: f32,
     /// Which part of the sky the monitor shows. `ground` is a share of the whole picture.
     pub view: View,
     /// Where rain and snow land, as a share of the height: the top of the taskbar, or 1.
@@ -143,9 +151,9 @@ pub struct Scene {
 
 /// Where the clouds start: somewhere else on every launch, so that the first sky of the
 /// day is not always the same one.
-pub fn first_drift() -> [f32; 2] {
+pub fn first_drift() -> [f64; 2] {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-    [now.map_or(0.0, |d| (d.as_millis() % 100_000) as f32 / 1000.0), 0.0]
+    [now.map_or(0.0, |d| (d.as_millis() % 100_000) as f64 / 1000.0), 0.0]
 }
 
 /// Where `Scene::air` starts again. shaders/fog.hlsl moves by tenths of it, so nothing jumps.
@@ -167,14 +175,17 @@ pub fn move_air(air: [f32; 2], c: &Conditions, seconds: f32) -> [f32; 2] {
 /// Keeps what is shown moving smoothly towards what is reported.
 pub struct Blend {
     shown: Option<Conditions>,
-    pub drift: [f32; 2],
+    /// Finer than what is drawn, or thousands of small steps would add up to a wrong one.
+    pub drift: [f64; 2],
     pub air: [f32; 2],
+    wind: [f32; 2],
+    fading: bool,
 }
 
 impl Default for Blend {
     fn default() -> Blend {
         let drift = first_drift();
-        Blend { shown: None, drift, air: [drift[0] % AIR_TURN; 2] }
+        Blend { shown: None, drift, air: [drift[0] as f32 % AIR_TURN; 2], wind: [0.0; 2], fading: false }
     }
 }
 
@@ -202,17 +213,30 @@ impl Blend {
         let wind = screen_wind(&shown, south);
         self.drift = drifted(self.drift, wind, moving);
         self.air = move_air(self.air, &shown, moving);
+        self.wind = wind;
+        self.fading = shown.amounts().iter().zip(target.amounts()).any(|(a, b)| (a - b).abs() > 0.004);
         shown
+    }
+
+    /// Whether the weather is on its way to something visibly different.
+    pub fn fading(&self) -> bool {
+        self.fading
+    }
+
+    /// `drift` and `air` as they were some seconds of movement ago.
+    pub fn earlier(&self, seconds: f32) -> ([f32; 2], [f32; 2]) {
+        let air = self.shown.map_or(self.air, |shown| move_air(self.air, &shown, -seconds));
+        (drifted(self.drift, self.wind, -seconds).map(|d| d as f32), air)
     }
 }
 
 /// Moves the clouds on. Starting over at `DRIFT_END` keeps the numbers small: without it the
 /// clouds would move in steps after some days, and then stop. The shaders hide the jump.
-pub fn drifted(drift: [f32; 2], wind: [f32; 2], seconds: f32) -> [f32; 2] {
-    let on = |i: usize| (drift[i] + wind[i] * seconds).rem_euclid(DRIFT_END);
+pub fn drifted(drift: [f64; 2], wind: [f32; 2], seconds: f32) -> [f64; 2] {
+    let on = |i: usize| (drift[i] + (wind[i] * seconds) as f64).rem_euclid(DRIFT_END);
     [on(0), on(1)]
 }
-const DRIFT_END: f32 = 100.0;
+const DRIFT_END: f64 = 100.0;
 
 /// Wind as cloud movement across the picture, in widths of a 16:9 picture per second. `south`
 /// is whether the view faces that way: `Celestial::morning_on_left`.
@@ -247,7 +271,7 @@ mod tests {
                 assert!((0.0..=DRIFT_END).contains(&drift[0]));
             }
             let moved = (drift[0] - start + 1.5 * DRIFT_END).rem_euclid(DRIFT_END) - 0.5 * DRIFT_END;
-            assert!((moved / (wind[0] * 100.0) - 1.0).abs() < 0.05, "{start}: {moved}");
+            assert!((moved / (wind[0] as f64 * 100.0) - 1.0).abs() < 0.05, "{start}: {moved}");
         }
     }
 
@@ -257,7 +281,7 @@ mod tests {
     fn clouds_follow_the_sun_in_an_east_wind() {
         let east = Conditions { wind_speed: 5.0, wind_from: 90.0, ..Default::default() };
         let noon = 1_805_889_600.0;
-        let mut blend = Blend { shown: Some(east), drift: [50.0, 50.0], air: [0.0; 2] };
+        let mut blend = Blend { shown: Some(east), drift: [50.0, 50.0], air: [0.0; 2], ..Default::default() };
         for latitude in [50.0, -50.0] {
             let sky = |hours: f64| crate::astro::celestial(noon + hours * 3600.0, Place { latitude, longitude: 0.0 });
             let sun = sky(4.0).sun[0] - sky(-4.0).sun[0];
@@ -293,8 +317,7 @@ mod tests {
             let mut blend = Blend::default();
             for weather in [nonsense, good, nonsense] {
                 let c = blend.step(weather, true, 1.0, 1.0);
-                let amounts = [c.cloud_low, c.cloud_mid, c.cloud_high, c.fog, c.haze, c.smoke, c.dust, c.rain, c.snow, c.thunder, c.sleet, c.hail];
-                assert!(amounts.iter().all(|v| (0.0..=1.0).contains(v)), "{bad}: {c:?}");
+                assert!(c.amounts().iter().all(|v| (0.0..=1.0).contains(v)), "{bad}: {c:?}");
                 assert!((0.0..=DRIFT_END).contains(&blend.drift[0]) && blend.air.iter().all(|air| (0.0..=AIR_TURN).contains(air)), "{bad}");
             }
             for _ in 0..3600 {
@@ -314,6 +337,27 @@ mod tests {
         // Small steps must not get lost next to a large number.
         let end = (0..30 * 600).fold([9.0; 2], |air, _| move_air(air, &fog, 1.0 / 30.0));
         assert!(end.iter().all(|end| (end - 0.56).abs() < 0.02), "{end:?}");
+    }
+
+    /// A monitor that stood still is drawn some seconds behind the others.
+    #[test]
+    fn earlier_is_where_the_sky_was() {
+        let weather = Conditions { cloud_low: 0.5, fog: 0.5, wind_speed: 8.0, wind_from: 250.0, ..Default::default() };
+        for drift in [0.001, 50.0] {
+            let mut blend = Blend { drift: [drift; 2], air: [0.001; 2], ..Default::default() };
+            blend.step(weather, true, 0.0, 0.0);
+            let was = (blend.drift.map(|d| d as f32), blend.air);
+            for _ in 0..150 {
+                blend.step(weather, true, 1.0 / 30.0, 1.0 / 30.0);
+            }
+            let (drift, air) = blend.earlier(5.0);
+            for (a, b) in drift.into_iter().chain(air).zip(was.0.into_iter().chain(was.1)) {
+                assert!((a - b).abs() < 2e-4, "{a} {b}");
+            }
+            assert!(!blend.fading());
+            blend.step(Conditions::default(), true, 1.0, 1.0);
+            assert!(blend.fading());
+        }
     }
 
     #[test]

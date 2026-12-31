@@ -156,6 +156,7 @@ pub fn menu(window: HWND) -> Command {
         Item::MonitorsSpan => settings::update(|s| s.monitors = Monitors::Span),
         Item::MonitorsEach => settings::update(|s| s.monitors = Monitors::Each),
         Item::Lightning => settings::update(|s| s.lightning = !s.lightning),
+        Item::PauseCovered => settings::update(|s| s.pause_covered = !s.pause_covered),
         Item::LockScreen => {
             if settings.lock_screen || lockscreen::agreed(window) {
                 settings::update(|s| s.lock_screen = !settings.lock_screen);
@@ -211,6 +212,7 @@ enum Item {
     MonitorsEach,
     Lightning,
     Pause,
+    PauseCovered,
     LockScreen,
     StartWithWindows,
     Preview,
@@ -218,7 +220,7 @@ enum Item {
     Quit,
 }
 
-const ITEMS: [Item; 16] = {
+const ITEMS: [Item; 17] = {
     use Item::*;
     [
         Automatic,
@@ -232,6 +234,7 @@ const ITEMS: [Item; 16] = {
         MonitorsEach,
         Lightning,
         Pause,
+        PauseCovered,
         LockScreen,
         StartWithWindows,
         Preview,
@@ -303,6 +306,8 @@ unsafe fn fill(menu: HMENU, state: &State) -> Result<()> {
 
     add(menu, Item::Lightning, "L&ightning flashes", Mark::check(settings.lightning))?;
     add(menu, Item::Pause, "&Pause animation", Mark::check(state.paused))?;
+    let covered = Mark::check(settings.pause_covered);
+    add(menu, Item::PauseCovered, "Pause &behind maximized windows", covered)?;
     let lock_screen = format!("Show on loc&k screen{}", lockscreen::trouble());
     add(menu, Item::LockScreen, &lock_screen, Mark::check(settings.lock_screen))?;
     separator(menu)?;

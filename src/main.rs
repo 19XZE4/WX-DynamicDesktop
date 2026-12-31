@@ -12,6 +12,8 @@ mod guard;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod log;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod motion;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod rules;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod settings;

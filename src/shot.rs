@@ -31,7 +31,7 @@ fn draw(renderer: &Renderer, path: &str, options: &[String]) -> Result<(), Strin
     let (mut time, mut unix, mut sun) = (10.0f32, 1_782_057_600.0f64, None);
     let mut place = Place { latitude: 40.0, longitude: -75.0 };
     let (mut scene_only, mut quality) = (None, 0);
-    let (mut drift, mut air, mut lightning) = (None, None, true);
+    let (mut drift, mut air, mut lightning) = (None, None, 1.0);
     let mut view = View::default();
     let (mut monitors, mut monitor, mut each) = (Vec::<Edges>::new(), 0, false);
     let mut ground = 1.0f32;
@@ -58,7 +58,7 @@ fn draw(renderer: &Renderer, path: &str, options: &[String]) -> Result<(), Strin
             "sun" => sun = Some(f),
             "drift" => drift = Some([f, 0.0]),
             "air" => air = Some([f, f]),
-            "lightning" => lightning = v != 0.0,
+            "lightning" => lightning = v as f32,
             "ground" => ground = f,
             "quality" => quality = v as usize,
             "scene" => scene_only = Some(v as usize),
