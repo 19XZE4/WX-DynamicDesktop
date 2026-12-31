@@ -8,7 +8,7 @@ Every file has one owner, the thread named here.
 
 | Part | Files | Owner |
 | --- | --- | --- |
-| Skeleton, merging to main | `app.rs` `guard.rs` `render.rs` `shaders.rs` `usage.rs` `quality.rs` `measure.rs` `state.rs` `shot.rs` `main.rs` `log.rs` `shaders/common.hlsl` `shaders/compose.hlsl` `ci/` `PARTS.md` `Cargo.toml` | Plan live weather wallpaper app |
+| Skeleton, merging to main | `app.rs` `guard.rs` `compat.rs` `render.rs` `shaders.rs` `usage.rs` `quality.rs` `measure.rs` `state.rs` `shot.rs` `main.rs` `log.rs` `shaders/common.hlsl` `shaders/compose.hlsl` `ci/` `PARTS.md` `Cargo.toml` | Plan live weather wallpaper app |
 | Desktop layer, monitors | `desktop.rs` `span.rs` | Fit the sky to every monitor |
 | Sky, sun, moon, stars, preview | `astro.rs` `sky/` `preview.rs` `shaders/sky.hlsl` `shaders/sky_light.hlsl` | Build day and night sky |
 | Clouds, weather picker | `shaders/weather.hlsl` `weather.rs` `assets/clouds.bin` `tools/cloudbake/` | Build animated clouds, rain and snow |
@@ -29,6 +29,8 @@ Nick compared two cloud styles and picked the one on main; the second is not mer
 graphics use" own no files: they report to the owner, or send a small pull request the owner agrees to.
 
 Rules every part relies on:
+- The app starts on Windows 10 version 1607 (build 14393) and newer. Look up any function newer
+  than the first Windows 10 in `compat.rs`: importing it stops the app from starting at all.
 - Nothing called from the loop may block. Network and location run on their own thread.
 - Files marked as free of Windows in `main.rs` must still pass `cargo test` on Linux. Put
   Windows calls in them behind `#[cfg(windows)]`.
