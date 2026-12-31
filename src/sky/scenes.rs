@@ -57,6 +57,13 @@ pub fn shares(altitude: f32, hour: f32) -> [f32; COUNT] {
     s
 }
 
+/// For a scene picked by hand: by day the sun is at least high enough to show.
+pub fn raise_sun(sky: &mut crate::state::Celestial, scene: usize) {
+    if (MORNING..=AFTERNOON).contains(&scene) {
+        sky.sun_altitude = sky.sun_altitude.max(20.0);
+    }
+}
+
 /// Everything that sets one scene apart. Strengths run from 0 to 1.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Look {
@@ -72,8 +79,6 @@ pub struct Look {
     pub lens: f32,
     /// Broad shafts of light that wander round the sun.
     pub beams: f32,
-    /// Light that drifts along the horizon.
-    pub mist: f32,
 }
 
 struct Design {
@@ -88,7 +93,6 @@ struct Design {
     stars: f32,
     lens: f32,
     beams: f32,
-    mist: f32,
 }
 
 // Only the day scenes light the air: in every recording Apple's low-sun skies are plain,
@@ -99,42 +103,42 @@ const DESIGNS: [Design; COUNT] = [
         stops: [0x01010D, 0x0D0F27, 0x19223D, 0x263655],
         sun_color: 0x6F8FD8, day: 0.0,
         sun: [0.5, 1.6], disc: 0.0, glow: 0.0, low: 1.0,
-        stars: 1.0, lens: 0.0, beams: 0.0, mist: 0.0,
+        stars: 1.0, lens: 0.0, beams: 0.0,
     },
     // Dawn: still nearly night, the last stars over a band of aubergine.
     Design {
         stops: [0x0F1736, 0x212A4B, 0x3D3C5F, 0x60507B],
         sun_color: 0x9A70A8, day: 0.06,
         sun: [0.24, 1.14], disc: 0.0, glow: 0.0, low: 1.0,
-        stars: 0.55, lens: 0.0, beams: 0.0, mist: 0.0,
+        stars: 0.55, lens: 0.0, beams: 0.0,
     },
     // Sunrise: navy to rose. The sun itself stays below the picture, as in Apple's.
     Design {
         stops: [0x112D55, 0x3E416F, 0x726083, 0xA05667],
         sun_color: 0xE0808A, day: 0.40,
         sun: [0.24, 1.10], disc: 0.0, glow: 0.0, low: 1.0,
-        stars: 0.0, lens: 0.0, beams: 0.0, mist: 0.0,
+        stars: 0.0, lens: 0.0, beams: 0.0,
     },
     // Morning: fresh and clear, pale at the bottom, a bright sun on the left.
     Design {
         stops: [0x06448A, 0x2365A7, 0x5890C6, 0x9BBFE2],
         sun_color: 0xFFEBCF, day: 1.0,
         sun: [0.23, 0.08], disc: 1.0, glow: 1.0, low: 0.15,
-        stars: 0.0, lens: 0.85, beams: 0.70, mist: 0.0,
+        stars: 0.0, lens: 0.85, beams: 0.70,
     },
     // Midday: deep blue, the sun at the very top with its rainbow ring.
     Design {
         stops: [0x054486, 0x1C5EA6, 0x387CC5, 0x5398E2],
         sun_color: 0xFFF8EC, day: 1.0,
         sun: [0.50, 0.05], disc: 1.0, glow: 1.0, low: 0.0,
-        stars: 0.0, lens: 1.0, beams: 0.55, mist: 0.0,
+        stars: 0.0, lens: 1.0, beams: 0.55,
     },
     // Afternoon: softer and a little warmer, the sun high on the right.
     Design {
         stops: [0x054487, 0x1F62A6, 0x4886C5, 0x77ACE2],
         sun_color: 0xFFF0D6, day: 1.0,
         sun: [0.77, 0.06], disc: 1.0, glow: 1.0, low: 0.0,
-        stars: 0.0, lens: 1.0, beams: 0.70, mist: 0.0,
+        stars: 0.0, lens: 1.0, beams: 0.70,
     },
     // Golden hour: Apple's colours for a sunny early evening. No sun: it has
     // faded out where it stood, as it does there.
@@ -142,21 +146,21 @@ const DESIGNS: [Design; COUNT] = [
         stops: [0x263F6F, 0x4F6AA2, 0x8C93B1, 0xDDBA9C],
         sun_color: 0xF6C090, day: 0.85,
         sun: [0.77, 0.06], disc: 0.0, glow: 0.0, low: 0.60,
-        stars: 0.0, lens: 0.0, beams: 0.0, mist: 0.0,
+        stars: 0.0, lens: 0.0, beams: 0.0,
     },
     // Sunset: navy, then mauve, then peach, with the light coming from below the picture.
     Design {
         stops: [0x102A56, 0x454C7C, 0x7B6C83, 0xBD8E75],
         sun_color: 0xF0A070, day: 0.45,
         sun: [0.77, 1.10], disc: 0.0, glow: 0.0, low: 1.0,
-        stars: 0.0, lens: 0.0, beams: 0.0, mist: 0.0,
+        stars: 0.0, lens: 0.0, beams: 0.0,
     },
     // Dusk: the afterglow sinks to a dim band and the first stars come out.
     Design {
         stops: [0x091228, 0x131D39, 0x292A46, 0x4A3C52],
         sun_color: 0xC07858, day: 0.06,
         sun: [0.77, 1.15], disc: 0.0, glow: 0.0, low: 1.0,
-        stars: 0.60, lens: 0.0, beams: 0.0, mist: 0.0,
+        stars: 0.60, lens: 0.0, beams: 0.0,
     },
 ];
 
@@ -185,7 +189,6 @@ pub fn look(shares: &[f32; COUNT], morning_on_left: bool) -> Look {
         add(&mut out.stars, design.stars);
         add(&mut out.lens, design.lens);
         add(&mut out.beams, design.beams);
-        add(&mut out.mist, design.mist);
     }
     out
 }

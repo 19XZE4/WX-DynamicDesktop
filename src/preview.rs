@@ -103,6 +103,7 @@ impl Preview {
         if let Some((scene, moment)) = self.picked {
             sky = astro::celestial(moment, self.place);
             sky.scenes = std::array::from_fn(|i| (i == scene) as i32 as f32);
+            scenes::raise_sun(&mut sky, scene);
         }
         let t = (self.since / FADE).min(1.0) as f32;
         let t = t * t * (3.0 - 2.0 * t);
@@ -110,6 +111,7 @@ impl Preview {
         sky.scenes = std::array::from_fn(|i| ease(self.before.scenes[i], sky.scenes[i]));
         sky.sun = std::array::from_fn(|i| ease(self.before.sun[i], sky.sun[i]));
         sky.moon = std::array::from_fn(|i| ease(self.before.moon[i], sky.moon[i]));
+        sky.sun_altitude = ease(self.before.sun_altitude, sky.sun_altitude);
         sky.star_angle = today.star_angle;
         sky
     }

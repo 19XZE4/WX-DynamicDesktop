@@ -228,14 +228,6 @@ float3 draw_sun(float3 color, float2 at) {
     return screen(color, flare * lens);
 }
 
-// Light drifting along the horizon, thickest at the bottom.
-float3 horizon_mist(float3 color, float2 uv) {
-    float2 p = float2(sky_row(uv) * 1.1, uv.y * tall * 3.2) + mist_at;
-    float cloud = 0.65 * sky_noise(p) + 0.35 * sky_noise(p * 2.3 + 17 + mist_at);
-    float low = smoothstep(0.35, 1.0, uv.y);
-    return screen(color, sun_color * (sky_mist * 0.42 * low * smoothstep(0.25, 0.85, cloud)));
-}
-
 float3 sky(float2 uv, SkyRamp ramp) {
     float px = tall / size.y;
     float2 at = uv * float2(aspect, tall);
@@ -244,7 +236,6 @@ float3 sky(float2 uv, SkyRamp ramp) {
     [branch] if (stars > 0.004) color = screen(color, star_field(uv, px) * stars);
     [branch] if (moon_disc > 0.004) color = draw_moon(color, behind, at, px);
     [branch] if (meteor_light > 0) color = screen(color, shooting_star(at));
-    [branch] if (sky_mist > 0.004 && uv.y > 0.35) color = horizon_mist(color, uv);
     [branch] if (sun_glow > 0.004) color = draw_sun(color, at);
     return color;
 }
