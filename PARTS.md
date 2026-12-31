@@ -6,7 +6,7 @@ that `desktop.rs` placed behind the icons.
 
 | Part | Files | Owner |
 | --- | --- | --- |
-| Skeleton, desktop layer | `app.rs` `desktop.rs` `render.rs` `state.rs` `shot.rs` `main.rs` `log.rs` `shaders/common.hlsl` `shaders/compose.hlsl` `ci/` | Stage 1 |
+| Skeleton, desktop layer | `app.rs` `desktop.rs` `render.rs` `shaders.rs` `usage.rs` `measure.rs` `state.rs` `shot.rs` `main.rs` `log.rs` `shaders/common.hlsl` `shaders/compose.hlsl` `ci/` | Stage 1 |
 | Sky, sun, moon, stars, preview | `astro.rs` `sky/` `preview.rs` `shaders/sky.hlsl` `shaders/sky_light.hlsl` | Stage 2 |
 | Clouds, rain, snow, fog, storms | `shaders/weather.hlsl` `weather.rs` `assets/clouds.bin` `tools/cloudbake/` | Stage 3 |
 | Forecast and location | `live/` | Stage 4 |
@@ -20,6 +20,19 @@ Rules every part relies on:
 - Nothing called from the loop may block. Network and location run on their own thread.
 - Files marked as free of Windows in `main.rs` must still pass `cargo test` on Linux. Put
   Windows calls in them behind `#[cfg(windows)]`.
+
+## What it costs
+
+The targets are in the build plan. `log.txt` gets a "used over" line one minute after starting
+and every ten minutes after that. `wx-dynamicdesktop.exe --measure` fills the screen with one
+sky after another for about a minute and opens a table. Only figures from a real PC count:
+under Wine there is no graphics card, and the cloud pass looks many times dearer than it is.
+
+- Clouds are drawn, and their texture is in memory, only while `weather::clouds_showing` says
+  so. If you change when `clouds()` draws something, change that function too.
+- In rain and snow the clouds are redrawn about 15 times a second, not on every frame. In
+  thunder, and when they move fast, on every frame.
+- Compiled shaders are kept in `shaders.bin` next to the log. It renews itself when they change.
 
 ## Building and looking at it on Linux
 
