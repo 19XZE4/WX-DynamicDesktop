@@ -450,7 +450,8 @@ fn tidy(w: usize, h: usize, px: &mut [u8]) {
 }
 
 /// Closes the holes right through a bank of cloud. The few there are would come round again and
-/// again, and each looks like a dark slit in a closed sky.
+/// again, and each looks like a dark slit in a closed sky. The cloud turns solid gradually, from
+/// its edge inwards: all at once, that would draw a hard line inside its soft underside.
 fn close(w: usize, h: usize, px: &mut [u8]) {
     let mut open = vec![false; w * h];
     let mut next: Vec<usize> = (0..w).chain((h - 1) * w..w * h).collect();
@@ -462,10 +463,21 @@ fn close(w: usize, h: usize, px: &mut [u8]) {
         let (x, y) = (i % w, i / w);
         next.extend([y * w + (x + 1) % w, y * w + (x + w - 1) % w, i.saturating_sub(w), (i + w).min(w * h - 1)]);
     }
-    for (i, open) in open.iter().enumerate() {
-        if !open {
-            px[i * 4 + 3] = 255;
+    const DEEP: u32 = 40;
+    let mut depth: Vec<u32> = open.iter().map(|&open| if open { 0 } else { DEEP }).collect();
+    let mut next: std::collections::VecDeque<usize> = (0..w * h).filter(|&i| open[i]).collect();
+    while let Some(i) = next.pop_front() {
+        let (x, y) = (i % w, i / w);
+        for n in [y * w + (x + 1) % w, y * w + (x + w - 1) % w, i.saturating_sub(w), (i + w).min(w * h - 1)] {
+            if depth[i] + 1 < depth[n] {
+                depth[n] = depth[i] + 1;
+                next.push_back(n);
+            }
         }
+    }
+    for (i, &depth) in depth.iter().enumerate() {
+        let a = px[i * 4 + 3] as f32;
+        px[i * 4 + 3] = (a + (255.0 - a) * smooth(0.0, DEEP as f32, depth as f32)).round() as u8;
     }
 }
 
@@ -508,4 +520,21 @@ fn pack(from: &Path, to: &Path) {
     let small = miniz_oxide::deflate::compress_to_vec(&out, 10);
     println!("{} bytes, {} packed", out.len(), small.len());
     std::fs::write(to, small).unwrap();
+}
+
+#[test]
+fn closing_holes_leaves_the_edge_soft() {
+    // Cloud that thins out over 100 pixels, with a hole deep inside.
+    let (w, h) = (64, 256);
+    let mut px = vec![0; w * h * 4];
+    for i in 0..w * h {
+        let y = i / w;
+        px[i * 4 + 3] = if (120..124).contains(&y) && i % w < 4 { 90 } else { ((y.min(h - 1 - y)) as f32 * 2.55).min(255.0) as u8 };
+    }
+    close(w, h, &mut px);
+    let at = |y: usize| px[(y * w + 1) * 4 + 3];
+    assert_eq!(at(122), 255);
+    for y in 1..h {
+        assert!(at(y).abs_diff(at(y - 1)) <= 6, "{y}: {} then {}", at(y - 1), at(y));
+    }
 }
