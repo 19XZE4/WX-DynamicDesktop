@@ -202,7 +202,7 @@ impl Preview {
             ground: 1.0,
         };
         let (_, surface, _) = self.picture.as_ref().unwrap();
-        self.renderer.draw(surface, &scene).map(|_| ())
+        self.renderer.draw(surface, &scene, None).map(|_| ())
     }
 
     fn drop_picture(&mut self) {

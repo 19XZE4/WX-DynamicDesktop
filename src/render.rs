@@ -87,6 +87,8 @@ pub struct Renderer {
     shapes: RefCell<Shapes>,
     both_sides: ID3D11RasterizerState,
     premultiplied: ID3D11BlendState,
+    /// Lays one picture over another, as strongly as the blend factor says.
+    fade: ID3D11BlendState,
     timer: Option<GpuTimer>,
     /// A picture the graphics card is still busy with, see `start_image`.
     coming: RefCell<Option<(ID3D11Texture2D, (u32, u32))>>,
@@ -130,6 +132,9 @@ struct Clouds {
     used: Instant,
 }
 
+/// A finished picture, to fade from.
+pub struct Kept(ID3D11ShaderResourceView);
+
 /// A window's drawing surface.
 pub struct Surface {
     chain: IDXGISwapChain1,
@@ -145,6 +150,7 @@ struct Programs {
     ps_compose: ID3D11PixelShader,
     vs_particles: ID3D11VertexShader,
     ps_particles: ID3D11PixelShader,
+    ps_kept: ID3D11PixelShader,
 }
 
 impl Programs {
@@ -159,7 +165,7 @@ impl Programs {
             unsafe { device.CreatePixelShader(code, None, Some(&mut made))? };
             Ok(made.unwrap())
         };
-        let [vs, ps_clouds, ps_fog, ps_compose, vs_particles, ps_particles] = code;
+        let [vs, ps_clouds, ps_fog, ps_compose, vs_particles, ps_particles, ps_kept] = code;
         Ok(Programs {
             vs: vertex(vs)?,
             ps_clouds: pixel(ps_clouds)?,
@@ -167,6 +173,7 @@ impl Programs {
             ps_compose: pixel(ps_compose)?,
             vs_particles: vertex(vs_particles)?,
             ps_particles: pixel(ps_particles)?,
+            ps_kept: pixel(ps_kept)?,
         })
     }
 }
@@ -230,6 +237,11 @@ impl Renderer {
             };
             let mut premultiplied = None;
             device.CreateBlendState(&blend, Some(&mut premultiplied))?;
+            let target = &mut blend.RenderTarget[0];
+            (target.SrcBlend, target.DestBlend) = (D3D11_BLEND_BLEND_FACTOR, D3D11_BLEND_INV_BLEND_FACTOR);
+            (target.SrcBlendAlpha, target.DestBlendAlpha) = (target.SrcBlend, target.DestBlend);
+            let mut fade = None;
+            device.CreateBlendState(&blend, Some(&mut fade))?;
             Ok(Renderer {
                 programs,
                 uniforms: constants(&device, size_of::<Uniforms>())?,
@@ -239,6 +251,7 @@ impl Renderer {
                 shapes: RefCell::new(Shapes::Absent),
                 both_sides: both_sides.unwrap(),
                 premultiplied: premultiplied.unwrap(),
+                fade: fade.unwrap(),
                 timer: GpuTimer::new(&device).ok(),
                 coming: RefCell::new(None),
                 step: Cell::new(0),
@@ -300,7 +313,9 @@ impl Renderer {
 
     /// False when the graphics card was too busy to take the frame. Waiting for it could
     /// hold the whole app up.
-    pub fn draw(&self, surface: &Surface, scene: &Scene) -> Result<bool> {
+    ///
+    /// `over` is an earlier picture to lay over this one, and how much of it still shows.
+    pub fn draw(&self, surface: &Surface, scene: &Scene, over: Option<(&Kept, f32)>) -> Result<bool> {
         fault::check("lost")?;
         let mut canvas = surface.canvas.borrow_mut();
         if canvas.as_ref().is_none_or(|c| c.quality != self.quality()) {
@@ -316,12 +331,47 @@ impl Renderer {
             };
             *canvas = Some(self.canvas(&buffer, size)?);
         }
-        self.paint(canvas.as_ref().unwrap(), scene)?;
+        let canvas = canvas.as_ref().unwrap();
+        self.paint(canvas, scene)?;
+        if let Some((kept, strength)) = over {
+            self.lay_over(canvas, scene, kept, strength);
+        }
         let shown = fault::check("busy")
             .and_then(|_| unsafe { surface.chain.Present(0, DXGI_PRESENT_DO_NOT_WAIT).ok() });
         match shown {
             Err(error) if error.code() == DXGI_ERROR_WAS_STILL_DRAWING => Ok(false),
             shown => shown.map(|_| true),
+        }
+    }
+
+    /// Draws the picture that was last on this surface once more, to keep it.
+    pub fn keep(&self, surface: &Surface, scene: &Scene, over: Option<(&Kept, f32)>) -> Result<Kept> {
+        let size = self.quality().picture_size(surface.monitor);
+        let bind = D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0;
+        let texture = self.texture(size, D3D11_USAGE_DEFAULT, bind as u32, 0, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+        let canvas = self.canvas(&texture, size)?;
+        self.paint(&canvas, scene)?;
+        if let Some((kept, strength)) = over {
+            self.lay_over(&canvas, scene, kept, strength);
+        }
+        let mut view = None;
+        unsafe {
+            // It cannot be read while it is still being drawn into.
+            self.context.OMSetRenderTargets(None, None);
+            self.device.CreateShaderResourceView(&texture, None, Some(&mut view))?;
+        }
+        Ok(Kept(view.unwrap()))
+    }
+
+    fn lay_over(&self, canvas: &Canvas, scene: &Scene, kept: &Kept, strength: f32) {
+        let c = &self.context;
+        unsafe {
+            c.VSSetShader(&self.programs.vs, None);
+            c.OMSetBlendState(&self.fade, Some(&[strength; 4]), u32::MAX);
+            c.PSSetShaderResources(0, Some(&[Some(kept.0.clone())]));
+            self.pass(&canvas.target, canvas.size, &self.programs.ps_kept, scene);
+            c.PSSetShaderResources(0, Some(&[None]));
+            c.OMSetBlendState(None, None, u32::MAX);
         }
     }
 

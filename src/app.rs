@@ -20,7 +20,7 @@ use crate::lockscreen::LockScreen;
 use crate::{guard, log};
 use crate::quality::{self, Governor};
 use crate::recovery::{self, Recovery};
-use crate::render::{Renderer, Surface};
+use crate::render::{Kept, Renderer, Surface};
 use crate::settings::{self, Monitors, Settings};
 use crate::span::{self, Edges, View};
 use crate::state::{Blend, Conditions, Place, Scene};
@@ -42,6 +42,8 @@ const SETTLE_MOST: Duration = Duration::from_secs(2);
 /// How long the old windows stay under new ones, which take a moment to appear.
 const OVERLAP: Duration = Duration::from_millis(250);
 const MISSING: Duration = Duration::from_secs(15);
+/// A fade needs frames at least this often.
+const SMOOTH: Duration = Duration::from_micros(33_333);
 /// In plain view, the weather moves on by no more than this from one frame to the next.
 const WEATHER_STEP: Duration = Duration::from_secs(2);
 /// How often the log says what the app is using: soon after starting, then now and then.
@@ -99,6 +101,14 @@ struct Screen {
     surface: Surface,
     pace: Pace,
     motion: Motion,
+    /// What is on it now, and since when.
+    shown: (Scene, Instant),
+    /// When it was last this monitor's turn.
+    turn: Instant,
+    /// The picture it stood still on, and for how many seconds that has been fading out.
+    leaving: Option<(Kept, f32)>,
+    /// Hidden since that was drawn.
+    slept: bool,
     /// How long the last frame was meant to stay up.
     wait: Duration,
     next_frame: Instant,
@@ -414,19 +424,18 @@ impl Wallpaper {
         let passed = now.saturating_duration_since(self.last_scene);
         self.last_scene = now;
         let screens = self.attached.iter_mut().flat_map(|a| &mut a.screens);
-        let (mut planned, mut seen, mut stopped) = (None, false, true);
+        let (mut planned, mut seen) = (None, false);
         let mut motions = Vec::new();
         for screen in screens {
             if screen.motion.moving() {
                 planned = Some(planned.map_or(screen.wait, |p: Duration| p.min(screen.wait)));
             }
-            seen |= pace::of(screen.monitor, &self.settings) > Pace::Hidden;
-            stopped &= screen.pace == Pace::Stopped;
+            seen |= !screen.slept;
             motions.push(&mut screen.motion);
         }
         let moving = motion::advance(&mut motions, motion::counted(passed, planned.unwrap_or_default()));
-        // After a night's sleep the old weather is not worth fading from.
-        let real = if seen && !stopped { passed.min(WEATHER_STEP) } else { passed }.as_secs_f32();
+        // When nobody was looking, the new weather comes with the new picture.
+        let real = if seen { passed.min(WEATHER_STEP) } else { passed }.as_secs_f32();
         self.time = (self.time + moving as f64) % 3600.0;
         if self.testing {
             // Noon at the fallback place under a clear sky, so CI knows what to look for.
@@ -509,19 +518,25 @@ impl Wallpaper {
             let what = format!("monitor {}x{} at {},{}", size.0, size.1, rect.left, rect.top);
             let old = || self.attached.iter().flat_map(|a| &a.screens);
             let same = old().find(|s| s.monitor == rect).map(|s| s.motion);
-            let motion = same.unwrap_or_else(|| Motion::beside(old().map(|s| s.motion)));
+            let mut motion = same.unwrap_or_else(|| Motion::beside(old().map(|s| s.motion)));
+            if motion.stale(Duration::ZERO) {
+                motion.level();
+            }
             let part = self.part(&scene, motion, view, ground);
             let mut open = || -> Result<Screen> {
                 let window = layer.create_window(rect)?;
                 attached.windows.push(window);
                 let surface = renderer.surface(window, size)?;
                 // Draw before showing, so there is never an empty flash.
-                renderer.draw(&surface, &part)?;
+                renderer.draw(&surface, &part, None)?;
                 unsafe {
                     let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
                 }
                 let (pace, now) = (Pace::Full, Instant::now());
-                Ok(Screen { window, monitor: rect, view, ground, surface, pace, motion, wait: Duration::ZERO, next_frame: now })
+                Ok(Screen {
+                    window, monitor: rect, view, ground, surface, pace, motion,
+                    shown: (part, now), turn: now, leaving: None, slept: false, wait: Duration::ZERO, next_frame: now,
+                })
             };
             match open() {
                 Ok(screen) => {
@@ -579,10 +594,6 @@ impl Wallpaper {
     fn draw(&mut self) -> Result<Duration> {
         let now = Instant::now();
         let due = |s: &Screen| s.next_frame <= now;
-        // A hidden monitor's new picture may be a little further on, so it must still be hidden.
-        if self.attached.iter().flat_map(|a| &a.screens).any(|s| due(s) && s.pace == Pace::Hidden) {
-            pace::look_now();
-        }
         if pace::changed() {
             for screen in self.attached.iter_mut().flat_map(|a| &mut a.screens) {
                 screen.next_frame = now;
@@ -605,33 +616,62 @@ impl Wallpaper {
                     aim => aim,
                 });
             }
-            let others_move = attached.screens.iter().any(|s| s.motion.moving());
             let mut result = Ok(());
             for screen in attached.screens.iter_mut().filter(|s| s.next_frame <= soon) {
-                if screen.pace == Pace::Hidden {
-                    screen.motion.level();
+                if screen.pace <= Pace::Hidden {
+                    screen.slept = true;
+                    screen.next_frame = now + IDLE;
+                    continue;
                 }
+                let renderer = self.renderer.as_ref().unwrap();
+                let (shown, since) = &screen.shown;
+                let stood = now.duration_since(*since);
+                let passed = now.duration_since(std::mem::replace(&mut screen.turn, now));
+                if screen.slept && screen.motion.stale(stood) {
+                    let over = screen.leaving.as_ref().map(|(kept, seconds)| (kept, motion::left(*seconds)));
+                    match renderer.keep(&screen.surface, shown, over) {
+                        Ok(kept) => screen.leaving = Some((kept, 0.0)),
+                        // Then the new picture comes at once.
+                        Err(error) if renderer.lost().is_none() => {
+                            log::write(&format!("no memory to fade: {error}"));
+                            screen.leaving = None;
+                        }
+                        Err(error) => {
+                            result = Err(error);
+                            break;
+                        }
+                    }
+                    screen.motion.level();
+                } else if let Some((_, seconds)) = &mut screen.leaving {
+                    *seconds += motion::counted(passed, screen.wait);
+                }
+                screen.slept = false;
+                screen.leaving.take_if(|(_, seconds)| motion::left(*seconds) <= 0.0);
                 let part = self.part(&scene, screen.motion, screen.view, screen.ground);
-                let moment = Moment { moving: screen.motion.moving(), others_move, fading };
+                let moment = Moment { moving: screen.motion.moving(), fading };
                 let Some(wait) = screen.pace.interval(rules::wanted(&part), moment) else {
                     screen.next_frame = now + IDLE;
                     continue;
                 };
                 // Never fewer than one a second: that would look stuck.
                 screen.wait = (wait * slower).min(IDLE).max(wait);
-                match self.renderer.as_ref().unwrap().draw(&screen.surface, &part) {
-                    // Nobody is waiting for a hidden picture, and behind the lock screen
-                    // Windows may refuse them all.
-                    Ok(false) if screen.pace != Pace::Hidden => {
+                if screen.leaving.is_some() {
+                    screen.wait = screen.wait.min(SMOOTH);
+                }
+                let over = screen.leaving.as_ref().map(|(kept, seconds)| (kept, motion::left(*seconds)));
+                match renderer.draw(&screen.surface, &part, over) {
+                    Ok(false) => {
                         screen.next_frame = now + BUSY;
                         continue;
                     }
-                    Err(error) if !pace::away() => {
+                    Err(error) => {
                         result = Err(error);
                         break;
                     }
-                    Ok(true) => self.frames += 1,
-                    _ => {}
+                    Ok(true) => {
+                        self.frames += 1;
+                        screen.shown = (part, now);
+                    }
                 }
                 // Counted from when it was due, so small delays do not add up.
                 screen.next_frame = (screen.next_frame + screen.wait).max(now);
@@ -648,7 +688,7 @@ impl Wallpaper {
         }
         let next = self.attached.iter().flat_map(|a| &a.screens).map(|s| s.next_frame).min();
         let now = Instant::now();
-        Ok(next.map_or(IDLE, |n| n.saturating_duration_since(now)).min(IDLE))
+        Ok(next.map_or(IDLE, |n| n.saturating_duration_since(now)).min(IDLE).min(pace::patience()))
     }
 
     fn detach(&mut self) {
@@ -791,6 +831,7 @@ fn start() -> Result<()> {
         TRAY.with(|t| *t.borrow_mut() = Some(tray));
 
         let alarm = Alarm::new()?;
+        let mut next = Instant::now();
         loop {
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
@@ -800,8 +841,14 @@ fn start() -> Result<()> {
                 }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
+                next = Instant::now();
             }
-            alarm.wait(tick())?;
+            // News of the window in front can come with every move of the mouse. It gets in
+            // without a message, and mostly changes nothing.
+            if Instant::now() >= next || pace::urgent() {
+                next = Instant::now() + tick();
+            }
+            alarm.wait(next.saturating_duration_since(Instant::now()))?;
         }
     }
 }

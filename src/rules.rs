@@ -9,8 +9,6 @@ use crate::state::Scene;
 
 /// How often a still sky is refreshed, so that it keeps following the time of day.
 const STILL: Duration = Duration::from_secs(60);
-/// The same for a hidden monitor while the sky moves on others: as far as it can fall behind.
-const NEAR: Duration = Duration::from_secs(2);
 /// Weather fades in over minutes. In a still picture these steps are too small to see.
 const FADE: Duration = Duration::from_secs(1);
 
@@ -47,8 +45,9 @@ pub fn shooting_star(scene: &Scene) -> bool {
 pub enum Pace {
     /// The screen is off or shows someone else's desktop: draw nothing.
     Stopped,
-    /// Behind a window, or behind the lock screen. No movement, and a new picture now and then,
-    /// so that the sky is never hours old at the moment it comes back into view.
+    /// Behind a window, or behind the lock screen: draw nothing either. Windows may or may not
+    /// take pictures nobody sees, so the one that was last in view would no longer be known,
+    /// and a new one can make the window in front of it blink.
     Hidden,
     /// In view but not moving. The light and the weather still follow the day.
     Still,
@@ -100,9 +99,7 @@ impl Pace {
     /// Time between frames, given what the current sky asks for. None means do not draw.
     pub fn interval(self, wanted: Duration, now: Moment) -> Option<Duration> {
         match self {
-            Pace::Stopped => None,
-            // Close behind the others, so that it soon catches up once it can be seen.
-            Pace::Hidden => Some(wanted.max(if now.others_move { NEAR } else { STILL })),
+            Pace::Stopped | Pace::Hidden => None,
             Pace::Still if now.moving => Some(wanted),
             Pace::Still => Some(wanted.max(if now.fading { FADE } else { STILL })),
             // Half speed, but not below 10 frames a second, where drifting turns to stepping.
@@ -117,7 +114,6 @@ impl Pace {
 pub struct Moment {
     /// This monitor has not come to rest yet.
     pub moving: bool,
-    pub others_move: bool,
     /// The weather is changing.
     pub fading: bool,
 }
@@ -273,7 +269,6 @@ mod tests {
         // It slows down in view, and changing weather must not come in steps.
         assert_eq!(Pace::Still.interval(ms(33), Moment { moving: true, ..rest }), Some(ms(33)));
         assert_eq!(Pace::Still.interval(ms(33), Moment { fading: true, ..rest }), Some(FADE));
-        assert_eq!(Pace::Hidden.interval(ms(33), rest), Some(STILL));
-        assert_eq!(Pace::Hidden.interval(ms(33), Moment { others_move: true, ..rest }), Some(NEAR));
+        assert_eq!(Pace::Hidden.interval(ms(33), rest), None);
     }
 }
