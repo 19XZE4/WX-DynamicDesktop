@@ -70,17 +70,17 @@ float4 wx_curtains(float4 sum, float2 uv) {
     return sum;
 }
 
-// Drawn last of all, over clouds and fog.
-float4 wx_strike_glow(float4 sum) {
+// The light of a strike, to lay over clouds and fog: how white, and how much of it.
+float2 wx_strike_glow() {
     float3 strike = wx_strike();
+    float a = 0;
     // A strike lays an even white over the whole sky, half see-through at its brightest.
     // Some strikes are weaker. While the bolt is still on its way down there is only a glow.
     if (strike.y >= 0.0) {
-        float a = strike.x * lerp(0.42, 0.53, wx_hash(strike.z * 1.7 + 4.4));
+        a = strike.x * lerp(0.42, 0.53, wx_hash(strike.z * 1.7 + 4.4));
         a = max(a, 0.03 * saturate(strike.y / WX_LEADER) * step(strike.y, WX_LEADER));
-        sum = wx_over(sum, float4(float3(0.965, 0.965, 0.98) * a, a));
     }
-    return sum;
+    return float2(0.965, a);
 }
 
 // Everything soft is already in clouds(), and everything sharp is a particle.

@@ -150,6 +150,11 @@ pub fn urgent() -> bool {
     LOOK_NOW.get() && !away() || ASK_AGAIN.get()
 }
 
+/// Running on a battery, with the plug out.
+pub fn on_battery() -> bool {
+    ON_BATTERY.get()
+}
+
 /// For changes made in the menu.
 pub fn ask_again() {
     ASK_AGAIN.set(true);

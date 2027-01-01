@@ -4,6 +4,8 @@
 #[cfg_attr(not(windows), allow(dead_code))]
 mod astro;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod between;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod live;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod lockscreen;
@@ -35,6 +37,8 @@ mod weather;
 
 #[cfg(windows)]
 mod app;
+#[cfg(windows)]
+mod cards;
 #[cfg(windows)]
 mod city;
 #[cfg(windows)]

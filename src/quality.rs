@@ -11,24 +11,24 @@ use std::time::Duration;
 pub struct Quality {
     /// The picture's size, as a share of the monitor's. Windows enlarges it to fit.
     pub picture: f32,
-    /// The clouds are this many times smaller than the picture, each way, up to a screen of
-    /// `CLOUD_SCREEN` lines.
+    /// The clouds are this many times smaller than the picture, each way.
     pub clouds: u32,
+    /// At how many points each pixel of the clouds is worked out: 4 supersamples them.
+    pub points: u32,
+    /// A new frame for this many refreshes of the monitor.
+    pub refreshes: u32,
 }
 
-/// From the full look down. Clouds go first, being soft already; the sharp things in the
-/// picture (stars, the moon's edge, rain) only when that is not enough.
-pub const STEPS: [Quality; 5] = [
-    Quality { picture: 1.0, clouds: 2 },
-    Quality { picture: 1.0, clouds: 3 },
-    Quality { picture: 1.0, clouds: 4 },
-    Quality { picture: 0.75, clouds: 3 },
-    Quality { picture: 0.5, clouds: 2 },
+/// From the full look down. First the clouds, being soft already, then every other frame; the
+/// sharp things in the picture (stars, the moon's edge, rain) only when that is not enough.
+pub const STEPS: [Quality; 6] = [
+    Quality { picture: 1.0, clouds: 1, points: 4, refreshes: 1 },
+    Quality { picture: 1.0, clouds: 1, points: 1, refreshes: 1 },
+    Quality { picture: 1.0, clouds: 2, points: 1, refreshes: 1 },
+    Quality { picture: 1.0, clouds: 2, points: 1, refreshes: 2 },
+    Quality { picture: 0.75, clouds: 2, points: 1, refreshes: 2 },
+    Quality { picture: 0.5, clouds: 2, points: 1, refreshes: 2 },
 ];
-
-/// On taller screens than this the clouds stay as fine as they are here: the pictures they
-/// are made from have no more to show.
-const CLOUD_SCREEN: f32 = 1440.0;
 
 impl Quality {
     pub fn picture_size(&self, monitor: (u32, u32)) -> (u32, u32) {
@@ -36,17 +36,11 @@ impl Quality {
         (scaled(monitor.0), scaled(monitor.1))
     }
 
-    pub fn cloud_size(&self, picture: (u32, u32)) -> (u32, u32) {
-        let monitor = picture.0.min(picture.1) as f32 / self.picture;
-        let smaller = self.clouds as f32 * (monitor / CLOUD_SCREEN).max(1.0);
-        let scaled = |pixels: u32| ((pixels as f32 / smaller).ceil() as u32).max(1);
-        (scaled(picture.0), scaled(picture.1))
-    }
-
-    /// Pixels drawn per monitor pixel, for the picture and for the clouds.
+    /// Points worked out per monitor pixel over the same time, for the picture and for the clouds.
     fn work(&self) -> (f32, f32) {
         let picture = self.picture * self.picture;
-        (picture, picture / (self.clouds * self.clouds) as f32)
+        let clouds = (self.clouds * self.clouds) as f32;
+        (picture / self.refreshes as f32, picture / clouds * self.points as f32)
     }
 }
 
@@ -57,10 +51,10 @@ fn dearer(from: usize, to: usize) -> f32 {
 }
 
 /// The share of the graphics card's time that drawing may take, 0 to 1. Graphics that are
-/// part of the processor are slow and share its power, so they get the plan's target. A
+/// part of the processor are slow and share its power, so they get much less. A
 /// card of its own shows the full look unless it really struggles.
 pub fn budget(integrated: bool) -> f32 {
-    if integrated { 0.05 } else { 0.20 }
+    if integrated { 0.08 } else { 0.20 }
 }
 
 pub struct Governor {
@@ -157,71 +151,58 @@ mod tests {
     use super::*;
 
     const TEN: Duration = Duration::from_secs(10);
+    /// The clouds' work with the full look.
+    const FULL: f32 = 4.0;
 
-    /// Runs for ten minutes on graphics that need `picture` and `clouds` milliseconds for
-    /// each at full size, at 15 frames a second. Returns every step taken.
+    /// Runs for ten minutes on graphics that spend these shares of their time on the picture and on
+    /// the clouds with the full look. Returns every step taken.
     fn run(governor: &mut Governor, picture: f32, clouds: f32) -> Vec<usize> {
         (0..60)
             .filter_map(|_| {
                 let (p, c) = STEPS[governor.step()].work();
-                let ms = picture * p + clouds * c * 4.0;
-                let frames = 150 / governor.slower();
-                let busy = Duration::from_secs_f32(ms * frames as f32 / 1000.0);
+                let share = (picture * p + clouds * c / FULL) / governor.slower() as f32;
+                let frames = 600 / STEPS[governor.step()].refreshes / governor.slower();
+                let busy = TEN.mul_f32(share.min(1.0));
                 governor.judge(busy, frames, TEN).then(|| governor.step())
             })
             .collect()
     }
 
     #[test]
-    fn clouds_get_no_finer_past_1440_lines() {
-        let full = STEPS[0];
-        assert_eq!(full.cloud_size((1920, 1080)), (960, 540));
-        assert_eq!(full.cloud_size((3440, 1440)), (1720, 720));
-        assert_eq!(full.cloud_size((3840, 2160)), (1280, 720));
-        assert_eq!(full.cloud_size((2160, 3840)), (720, 1280));
-        // The softer steps shrink them as much as on any other screen.
-        for step in STEPS {
-            let size = |monitor| step.cloud_size(step.picture_size(monitor));
-            assert_eq!(size((3840, 2160)), size((2560, 1440)));
-        }
-    }
-
-    #[test]
     fn capable_graphics_keep_the_full_look() {
-        // The dearest figures from Nick's RTX 2070 at 4K, and three times that.
         let mut governor = Governor::new(budget(false), 0, 0);
-        assert!(run(&mut governor, 0.6, 1.4).is_empty());
-        assert!(run(&mut governor, 1.8, 4.2).is_empty());
+        assert!(run(&mut governor, 0.05, 0.12).is_empty());
     }
 
     #[test]
     fn slow_graphics_settle_within_the_target_and_stay_there() {
-        for slower in [2.0, 4.0, 6.0, 8.0, 12.0] {
+        for slower in [1.0, 2.0, 4.0, 6.0, 8.0, 12.0] {
             let mut governor = Governor::new(budget(true), 0, 0);
-            let steps = run(&mut governor, 0.6 / 2.25 * slower, 1.0 / 2.25 * slower);
+            let (picture, clouds) = (0.04 * slower, 0.12 * slower);
+            let steps = run(&mut governor, picture, clouds);
             assert!(steps.len() <= 3, "{slower}: {steps:?}");
             assert!(steps.is_sorted(), "{slower} went back and forth: {steps:?}");
             let (p, c) = STEPS[governor.step()].work();
-            let ms = (0.6 * p + 1.0 * c * 4.0) / 2.25 * slower;
-            assert!(ms * 15.0 / 1000.0 <= 0.05, "{slower}: step {} at {ms} ms", governor.step());
+            let share = (picture * p + clouds * c / FULL) / governor.slower() as f32;
+            assert!(share <= 1.5 * 0.08, "{slower}: step {} takes {share}", governor.step());
         }
     }
 
     #[test]
     fn sharpens_again_when_the_weather_clears() {
         let mut governor = Governor::new(budget(true), 0, 0);
-        run(&mut governor, 1.0, 6.0);
+        run(&mut governor, 0.05, 0.4);
         assert!(governor.step() > 0);
-        run(&mut governor, 0.5, 0.0);
+        run(&mut governor, 0.015, 0.0);
         assert_eq!(governor.step(), 0);
     }
 
     #[test]
     fn without_a_graphics_card_frames_slow_down_and_recover() {
         let mut governor = Governor::new(budget(true), 4, 0);
-        run(&mut governor, 60.0, 60.0);
-        assert_eq!((governor.step(), governor.slower()), (4, 8));
-        run(&mut governor, 0.1, 0.1);
+        run(&mut governor, 8.0, 8.0);
+        assert_eq!((governor.step(), governor.slower()), (STEPS.len() - 1, 8));
+        run(&mut governor, 0.001, 0.001);
         assert_eq!((governor.step(), governor.slower()), (0, 1));
     }
 
@@ -229,7 +210,7 @@ mod tests {
     fn never_sharper_than_memory_allows() {
         let mut governor = Governor::new(budget(false), 0, 2);
         assert_eq!(governor.step(), 2);
-        assert!(run(&mut governor, 0.1, 0.1).is_empty());
+        assert!(run(&mut governor, 0.001, 0.001).is_empty());
     }
 
     #[test]

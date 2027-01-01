@@ -25,8 +25,9 @@ pub struct Part {
     pub units: [f32; 2],
 }
 
-/// Direct3D draws no picture larger than this many pixels either way, not even a part of it.
-const LARGEST: i32 = 32767;
+/// Direct3D draws no picture larger than 32767 pixels either way, not even a part of it. Clouds
+/// need a few more on either side.
+const LARGEST: i32 = 32700;
 
 const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 

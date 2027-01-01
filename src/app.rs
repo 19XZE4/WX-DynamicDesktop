@@ -21,14 +21,14 @@ use crate::{guard, log};
 use crate::quality::{self, Governor};
 use crate::recovery::{self, Recovery};
 use crate::render::{Kept, Renderer, Surface};
-use crate::settings::{self, Monitors, Settings};
+use crate::settings::{self, Card, Monitors, Settings};
 use crate::span::{self, Edges, View};
 use crate::state::{Blend, Conditions, Place, Scene};
 use crate::tray::{self, Command, Tray};
 use crate::motion::{self, Aim, Motion};
 use crate::rules::{self, Moment, Pace};
 use crate::usage::{self, Meter};
-use crate::{astro, fault, pace, startup, theme, update};
+use crate::{astro, cards, fault, pace, startup, theme, update};
 
 /// Longest wait between turns of the loop, so that paused monitors notice they can go on.
 const IDLE: Duration = Duration::from_secs(1);
@@ -42,6 +42,8 @@ const SETTLE_MOST: Duration = Duration::from_secs(2);
 /// How long the old windows stay under new ones, which take a moment to appear.
 const OVERLAP: Duration = Duration::from_millis(250);
 const MISSING: Duration = Duration::from_secs(15);
+/// How long to wait for a monitor to ask for its next frame before drawing it anyway.
+const UNASKED: Duration = Duration::from_millis(100);
 /// A fade needs frames at least this often.
 const SMOOTH: Duration = Duration::from_micros(33_333);
 /// In plain view, the weather moves on by no more than this from one frame to the next.
@@ -110,6 +112,10 @@ struct Screen {
     /// How long the last frame was meant to stay up.
     wait: Duration,
     next_frame: Instant,
+    /// How long one picture of the monitor lasts.
+    refresh: Duration,
+    /// The next frame is due as soon as the monitor asks for it.
+    asking: bool,
 }
 
 struct Wallpaper {
@@ -120,6 +126,8 @@ struct Wallpaper {
     /// The weather in the last frame.
     shown: Conditions,
     renderer: Option<Renderer>,
+    /// Which card it was asked to draw on.
+    card: Card,
     /// What to do about failures of it.
     recovery: Recovery,
     /// Set while the mark is up that says this start may yet be brought down.
@@ -162,6 +170,7 @@ impl Wallpaper {
             blend: Blend::default(),
             shown: Conditions::default(),
             renderer: None,
+            card: Card::Automatic,
             recovery: Recovery::default(),
             unproven: None,
             sharpest: 0,
@@ -385,6 +394,15 @@ impl Wallpaper {
             self.recovery.changed(Instant::now());
             return false;
         }
+        if self.card != self.settings.card.now(pace::on_battery()) && cards::several() {
+            log::write("changing to the other graphics card");
+            return false;
+        }
+        let renderer = self.renderer.as_ref().unwrap();
+        if !attached.screens.iter().all(|s| renderer.still_fits(&s.surface, s.window)) {
+            log::write("a screen takes other colours now");
+            return false;
+        }
         if attached.monitors != desktop::monitors() {
             log::write("windows no longer fit the monitors");
             return false;
@@ -491,7 +509,9 @@ impl Wallpaper {
     fn attach(&mut self) -> std::result::Result<(), String> {
         let layer = Layer::find()?;
         // After a driver update this may be the software stand-in, or a device that is gone.
-        if self.renderer.as_ref().is_some_and(|r| !r.is_current()) {
+        let card = self.settings.card.now(pace::on_battery());
+        let other = self.card != card && cards::several();
+        if self.renderer.as_ref().is_some_and(|r| !r.is_current() || other) {
             self.renderer = None;
         }
         if self.renderer.is_none() {
@@ -500,7 +520,7 @@ impl Wallpaper {
             if !software {
                 let _ = fault::check("crash").and(fault::check("trap"));
             }
-            let renderer = match if software { Renderer::software() } else { Renderer::new() } {
+            let renderer = match if software { Renderer::software() } else { Renderer::new(card) } {
                 Ok(renderer) => renderer,
                 Err(error) => {
                     self.graphics_failed("Direct3D", &error);
@@ -522,6 +542,7 @@ impl Wallpaper {
             };
             log::write(&format!("graphics: {} ({kind}), quality step {step}", renderer.adapter));
             self.renderer = Some(renderer);
+            self.card = card;
             self.judged = (Instant::now(), self.time_drawing());
         }
         let scene = self.scene(Instant::now());
@@ -547,19 +568,20 @@ impl Wallpaper {
                 attached.windows.push(window);
                 let surface = renderer.surface(window, size)?;
                 // Draw before showing, so there is never an empty flash.
-                renderer.draw(&surface, &part, None)?;
+                renderer.draw(&surface, &part, None, 1)?;
                 unsafe {
                     let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
                 }
                 let (pace, now) = (Pace::Full, Instant::now());
+                let refresh = Duration::from_secs_f32(1.0 / cards::refresh_rate(window));
                 Ok(Screen {
                     window, monitor: rect, view, surface, pace, motion,
-                    shown: (part, now), turn: now, leaving: None, slept: false, wait: Duration::ZERO, next_frame: now,
+                    shown: (part, now), turn: now, leaving: None, slept: false, wait: Duration::ZERO, next_frame: now, refresh, asking: false,
                 })
             };
             match open() {
                 Ok(screen) => {
-                    log::write(&what);
+                    log::write(&format!("{what}, {:.0} Hz{}", 1.0 / screen.refresh.as_secs_f32(), screen.surface.depth()));
                     attached.screens.push(screen);
                 }
                 // The others can do without it.
@@ -612,6 +634,11 @@ impl Wallpaper {
 
     fn draw(&mut self) -> Result<Duration> {
         let now = Instant::now();
+        for screen in self.attached.iter_mut().flat_map(|a| &mut a.screens).filter(|s| s.asking) {
+            if screen.surface.asked() {
+                (screen.asking, screen.next_frame) = (false, now);
+            }
+        }
         let due = |s: &Screen| s.next_frame <= now;
         if pace::changed() {
             for screen in self.attached.iter_mut().flat_map(|a| &mut a.screens) {
@@ -636,7 +663,8 @@ impl Wallpaper {
                 });
             }
             let mut result = Ok(());
-            for screen in attached.screens.iter_mut().filter(|s| s.next_frame <= soon) {
+            for screen in attached.screens.iter_mut().filter(|s| s.next_frame <= if s.asking { now } else { soon }) {
+                screen.asking = false;
                 if screen.pace <= Pace::Hidden {
                     screen.slept = true;
                     screen.next_frame = now + IDLE;
@@ -667,8 +695,14 @@ impl Wallpaper {
                 screen.slept = false;
                 screen.leaving.take_if(|(_, seconds)| motion::left(*seconds) <= 0.0);
                 let part = self.part(&scene, screen.motion, screen.view);
+                let renderer = self.renderer.as_ref().unwrap();
+                let wanted = if renderer.in_software {
+                    rules::wanted_at_least(&part)
+                } else {
+                    rules::wanted(&part, screen.refresh * renderer.quality().refreshes)
+                };
                 let moment = Moment { moving: screen.motion.moving(), fading };
-                let Some(wait) = screen.pace.interval(rules::wanted(&part), moment) else {
+                let Some(wait) = screen.pace.interval(wanted, moment) else {
                     screen.next_frame = now + IDLE;
                     continue;
                 };
@@ -678,7 +712,10 @@ impl Wallpaper {
                     screen.wait = screen.wait.min(SMOOTH);
                 }
                 let over = screen.leaving.as_ref().map(|(kept, seconds)| (kept, motion::left(*seconds)));
-                match renderer.draw(&screen.surface, &part, over) {
+                // A whole number of the monitor's own pictures, which keeps the movement even.
+                let refreshes = (screen.wait.as_secs_f32() / screen.refresh.as_secs_f32()).round() as u32;
+                let paced = refreshes <= 4 && screen.surface.ready().is_some();
+                match renderer.draw(&screen.surface, &part, over, if paced { refreshes } else { 1 }) {
                     Ok(false) => {
                         screen.next_frame = now + BUSY;
                         continue;
@@ -694,6 +731,9 @@ impl Wallpaper {
                 }
                 // Counted from when it was due, so small delays do not add up.
                 screen.next_frame = (screen.next_frame + screen.wait).max(now);
+                if paced {
+                    (screen.asking, screen.next_frame) = (true, now + screen.wait + UNASKED);
+                }
                 self.resting = false;
             }
             // A game may have better use for the memory.
@@ -708,6 +748,12 @@ impl Wallpaper {
         let next = self.attached.iter().flat_map(|a| &a.screens).map(|s| s.next_frame).min();
         let now = Instant::now();
         Ok(next.map_or(IDLE, |n| n.saturating_duration_since(now)).min(IDLE).min(pace::patience()))
+    }
+
+    /// What tells that a monitor wants its next frame.
+    fn waiting_for(&self) -> Vec<HANDLE> {
+        let screens = self.attached.iter().flat_map(|a| &a.screens);
+        screens.filter(|s| s.asking).filter_map(|s| s.surface.ready()).collect()
     }
 
     fn detach(&mut self) {
@@ -865,13 +911,24 @@ fn start() -> Result<()> {
             if Instant::now() >= next || pace::urgent() {
                 next = Instant::now() + tick();
             }
-            alarm.wait(next.saturating_duration_since(Instant::now()))?;
+            let frames = WALLPAPER.with(|w| w.try_borrow().map_or(Vec::new(), |w| w.waiting_for()));
+            if let Some(frame) = alarm.wait(next.saturating_duration_since(Instant::now()), &frames)? {
+                WALLPAPER.with(|w| {
+                    if let Ok(w) = w.try_borrow() {
+                        let mut screens = w.attached.iter().flat_map(|a| &a.screens);
+                        if let Some(screen) = screens.find(|s| s.surface.ready() == Some(frame)) {
+                            screen.surface.was_asked();
+                        }
+                    }
+                });
+                next = Instant::now();
+            }
         }
     }
 }
 
-/// Waits for a time or for a message, whichever comes first. Ordinary waits are only good
-/// to 16 ms, which turns 30 frames a second into 20.
+/// Waits for a time, for a message or for a monitor, whichever comes first. Ordinary waits are
+/// only good to 16 ms, which turns 30 frames a second into 20.
 pub struct Alarm(Owned<HANDLE>);
 
 impl Alarm {
@@ -885,13 +942,17 @@ impl Alarm {
         }
     }
 
-    pub fn wait(&self, wait: Duration) -> Result<()> {
+    /// Returns which of `frames` ended the wait, if one did. It counts as asked for then.
+    pub fn wait(&self, wait: Duration, frames: &[HANDLE]) -> Result<Option<HANDLE>> {
         let due = -((wait.as_nanos() / 100) as i64).max(1);
+        // Windows waits for no more than 63 things at a time.
+        let handles: Vec<HANDLE> = frames.iter().copied().take(62).chain([*self.0]).collect();
         unsafe {
             SetWaitableTimer(*self.0, &due, 0, None, None, false)?;
-            MsgWaitForMultipleObjectsEx(Some(&[*self.0]), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            let ended = MsgWaitForMultipleObjectsEx(Some(&handles), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            let which = ended.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
+            Ok(handles[..handles.len() - 1].get(which).copied())
         }
-        Ok(())
     }
 }
 
@@ -902,7 +963,7 @@ unsafe fn open_menu(control: HWND) {
         return;
     }
     // The open menu runs its own message loop; the timer keeps the sky moving.
-    SetTimer(Some(control), MENU_TIMER, 33, None);
+    SetTimer(Some(control), MENU_TIMER, USER_TIMER_MINIMUM, None);
     let chosen = tray::menu(control);
     let _ = KillTimer(Some(control), MENU_TIMER);
     MENU_OPEN.set(false);

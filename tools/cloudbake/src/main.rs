@@ -1,6 +1,6 @@
 //! Renders the cloud textures that shaders/weather.hlsl lights and moves.
 //!
-//!     cargo run --release -- draw <folder> [width]     at 1536, about 2 minutes and 5 GB for each
+//!     cargo run --release -- draw <folder> [width]     at 3072, about 20 minutes and 8 GB for each
 //!     cargo run --release -- pack <folder> ../../assets/clouds.bin
 //!
 //! Each picture is noise, bent by slow swirls into a block of cloud, lit by marching light
@@ -19,16 +19,31 @@ use std::{fs::File, io::BufWriter, path::Path};
 /// Box: x repeats over 0..1, y is up over 0..0.5, z is away from the viewer over 0..DEPTH.
 const DEPTH: f32 = 0.36;
 
-struct Block {
-    n: [usize; 3],
-    cell: f32,
-    d: Vec<f32>,
+/// What a block is made of: bytes for the finest one, which would not fit into memory otherwise.
+trait Cell: Copy + Default + Send + Sync {
+    fn value(self) -> f32;
+}
+impl Cell for f32 {
+    fn value(self) -> f32 {
+        self
+    }
+}
+impl Cell for u8 {
+    fn value(self) -> f32 {
+        self as f32 / 255.0
+    }
 }
 
-impl Block {
-    fn new(width: usize) -> Block {
+struct Block<T = f32> {
+    n: [usize; 3],
+    cell: f32,
+    d: Vec<T>,
+}
+
+impl<T: Cell> Block<T> {
+    fn new(width: usize) -> Block<T> {
         let n = [width, width / 2, (width as f32 * DEPTH) as usize];
-        Block { n, cell: 1.0 / width as f32, d: vec![0.0; n[0] * n[1] * n[2]] }
+        Block { n, cell: 1.0 / width as f32, d: vec![T::default(); n[0] * n[1] * n[2]] }
     }
     fn layer(&self) -> usize {
         self.n[0] * self.n[2]
@@ -42,7 +57,8 @@ impl Block {
         let x1 = (x0 + 1) % self.n[0];
         let row = |z: usize| &self.d[y * self.layer() + z * self.n[0]..];
         let (a, b) = (row(zf as usize), row(zf as usize + 1));
-        (a[x0] * (1.0 - fx) + a[x1] * fx) * (1.0 - fz) + (b[x0] * (1.0 - fx) + b[x1] * fx) * fz
+        (a[x0].value() * (1.0 - fx) + a[x1].value() * fx) * (1.0 - fz)
+            + (b[x0].value() * (1.0 - fx) + b[x1].value() * fx) * fz
     }
     fn sample(&self, p: [f32; 3]) -> f32 {
         let y = (p[1] / self.cell - 0.5).clamp(0.0, self.n[1] as f32 - 1.001);
@@ -77,6 +93,8 @@ struct Mass {
     soft: f32,
     /// How strong the finest lumps are.
     grain: f32,
+    /// Detail finer than all of that, for screens of 4K and more: too small to change a shape.
+    fine: f32,
     /// Made of separate round heaps instead of clumps.
     round: bool,
     /// Where in the picture it hangs, from and to.
@@ -136,7 +154,7 @@ fn inside(domes: &[Dome], p: [f32; 3]) -> f32 {
 }
 
 /// Broad cloud with torn edges, the way a layer looks from below.
-fn mass(width: usize, m: &Mass) -> Block {
+fn mass(width: usize, m: &Mass) -> Block<u8> {
     let domes = if m.round { domes(m.seed) } else { Vec::new() };
     let mut b = Block::new(width);
     let (n, cell, layer) = (b.n, b.cell, b.layer());
@@ -181,8 +199,12 @@ fn mass(width: usize, m: &Mass) -> Block {
                     v += m.grain * ( 1.7 * (billows(q, 34, 3, m.seed + 60) - 0.5) + 0.6 * fbm(q, 80, 2, m.seed + 70));
                     soft *= 1.0 + 1.2 * (1.0 - smooth(0.10, 0.19, y));
                 }
+                // Only where it can show: in the soft skin of the cloud.
+                if v > -m.fine && v < soft + m.fine {
+                    v += m.fine * fbm(q, 320, 3, m.seed + 80);
+                }
                 let d = smooth(0.0, soft, v);
-                plane[z * n[0] + x] = d * (0.25 + 0.75 * d);
+                plane[z * n[0] + x] = (d * (0.25 + 0.75 * d) * 255.0 + 0.5) as u8;
             }
         }
     });
@@ -193,11 +215,11 @@ fn mass(width: usize, m: &Mass) -> Block {
 fn masses() -> [(&'static str, Mass, f32, f32); 3] {
     [
         ("heaps", Mass { seed: 207, clumps: 8, flat: 1.3, cover: 0.10, clump: 1.8, lumps: 1.5, lump_size: 15,
-            torn: 1.2, comb: 1.2, soft: 0.80, grain: 1.0, round: true, low: [0.02, 0.06], high: [0.25, 0.32] }, 60.0, 0.12),
+            torn: 1.2, comb: 1.2, soft: 0.80, grain: 1.0, fine: 0.50, round: true, low: [0.02, 0.06], high: [0.25, 0.32] }, 60.0, 0.12),
         ("bank", Mass { seed: 11, clumps: 6, flat: 1.4, cover: 0.62, clump: 1.9, lumps: 1.3, lump_size: 16,
-            torn: 0.90, comb: 1.1, soft: 0.60, grain: 0.65, round: false, low: [0.03, 0.13], high: [0.25, 0.32] }, 60.0, 0.12),
+            torn: 0.90, comb: 1.1, soft: 0.60, grain: 0.65, fine: 0.40, round: false, low: [0.03, 0.13], high: [0.25, 0.32] }, 60.0, 0.12),
         ("bands", Mass { seed: 640, clumps: 6, flat: 3.4, cover: 0.12, clump: 1.8, lumps: 0.6, lump_size: 16,
-            torn: 1.50, comb: 3.2, soft: 0.65, grain: 0.0, round: false, low: [0.03, 0.10], high: [0.40, 0.48] }, 50.0, 0.22),
+            torn: 1.50, comb: 3.2, soft: 0.65, grain: 0.0, fine: 0.45, round: false, low: [0.03, 0.10], high: [0.40, 0.48] }, 50.0, 0.22),
     ]
 }
 
@@ -206,18 +228,22 @@ fn smooth(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn halved(b: &Block) -> Block {
-    let mut h = Block::new(b.n[0] / 2);
+/// Light is soft, so shadows are worked out in a block of this width at most.
+const SHADOWS: usize = 768;
+
+fn reduced(b: &Block<u8>) -> Block {
+    let by = (b.n[0] / SHADOWS).max(2);
+    let mut h = Block::new(b.n[0] / by);
     let (n, layer) = (h.n, h.layer());
     h.d.par_chunks_mut(layer).enumerate().for_each(|(y, plane)| {
         for z in 0..n[2] {
             for x in 0..n[0] {
-                let mut s = 0.0;
-                for c in 0..8 {
-                    let q = [x * 2 + (c & 1), y * 2 + (c >> 1 & 1), z * 2 + (c >> 2)];
-                    s += b.d[q[1] * b.layer() + q[2].min(b.n[2] - 1) * b.n[0] + q[0]];
+                let mut s = 0u32;
+                for c in 0..by * by * by {
+                    let q = [x * by + c % by, y * by + c / by % by, z * by + c / by / by];
+                    s += b.d[q[1] * b.layer() + q[2].min(b.n[2] - 1) * b.n[0] + q[0]] as u32;
                 }
-                plane[z * n[0] + x] = s / 8.0;
+                plane[z * n[0] + x] = s as f32 / (255 * by * by * by) as f32;
             }
         }
     });
@@ -254,9 +280,9 @@ fn through(tau: f32) -> f32 {
     0.55 * (-tau).exp() + 0.28 * (-tau * 0.28).exp() + 0.17 * (-tau * 0.07).exp()
 }
 
-fn photograph(block: Block, look: &Look) -> Vec<[f32; 4]> {
+fn photograph(block: Block<u8>, look: &Look) -> Vec<[f32; 4]> {
     let width = block.n[0];
-    let half = halved(&block);
+    let half = reduced(&block);
     let left = shadow(&half, look.thick, [-0.75, -0.55], true);
     let right = shadow(&half, look.thick, [0.75, -0.55], true);
     let above = shadow(&half, look.thick, [0.0, 0.0], true);
@@ -363,7 +389,7 @@ fn main() {
     if job == "pack" {
         return pack(out, Path::new(&args.next().expect("file to write")));
     }
-    let width: usize = args.next().map_or(1536, |v| v.parse().unwrap());
+    let width: usize = args.next().map_or(3072, |v| v.parse().unwrap());
     let only = args.next();
     let want = |n: &str| only.as_deref().map_or(true, |o| o == n);
     for (name, m, thick, tilt) in masses() {
@@ -426,7 +452,7 @@ fn smaller(w: usize, h: usize, px: &[u8]) -> Vec<u8> {
 /// Clears away the scraps that float below the main body of cloud: hanging alone in the open
 /// sky, they would catch the eye every time the texture comes round.
 fn tidy(w: usize, h: usize, px: &mut [u8]) {
-    const REACH: u32 = 14;
+    let reach = 14 * (w as u32 / 1536).max(1);
     // Steps from the main body, which is all solid cloud connected to the middle row.
     let mut steps = vec![u32::MAX; w * h];
     let mut next: std::collections::VecDeque<usize> =
@@ -437,15 +463,15 @@ fn tidy(w: usize, h: usize, px: &mut [u8]) {
         for n in [y * w + (x + 1) % w, y * w + (x + w - 1) % w, i.saturating_sub(w), (i + w).min(w * h - 1)] {
             let solid = steps[i] == 0 && px[n * 4 + 3] > 120;
             let far = if solid { 0 } else { steps[i] + 1 };
-            if far < steps[n] && far <= REACH {
+            if far < steps[n] && far <= reach {
                 steps[n] = far;
                 if solid { next.push_front(n) } else { next.push_back(n) }
             }
         }
     }
     for i in w * h / 2..w * h {
-        let left = REACH - steps[i].min(REACH);
-        px[i * 4 + 3] = (px[i * 4 + 3] as u32 * left / REACH) as u8;
+        let left = reach - steps[i].min(reach);
+        px[i * 4 + 3] = (px[i * 4 + 3] as u32 * left / reach) as u8;
     }
 }
 
@@ -463,8 +489,8 @@ fn close(w: usize, h: usize, px: &mut [u8]) {
         let (x, y) = (i % w, i / w);
         next.extend([y * w + (x + 1) % w, y * w + (x + w - 1) % w, i.saturating_sub(w), (i + w).min(w * h - 1)]);
     }
-    const DEEP: u32 = 40;
-    let mut depth: Vec<u32> = open.iter().map(|&open| if open { 0 } else { DEEP }).collect();
+    let deep = 40 * (w as u32 / 1536).max(1);
+    let mut depth: Vec<u32> = open.iter().map(|&open| if open { 0 } else { deep }).collect();
     let mut next: std::collections::VecDeque<usize> = (0..w * h).filter(|&i| open[i]).collect();
     while let Some(i) = next.pop_front() {
         let (x, y) = (i % w, i / w);
@@ -477,7 +503,7 @@ fn close(w: usize, h: usize, px: &mut [u8]) {
     }
     for (i, &depth) in depth.iter().enumerate() {
         let a = px[i * 4 + 3] as f32;
-        px[i * 4 + 3] = (a + (255.0 - a) * smooth(0.0, DEEP as f32, depth as f32)).round() as u8;
+        px[i * 4 + 3] = (a + (255.0 - a) * smooth(0.0, deep as f32, depth as f32)).round() as u8;
     }
 }
 

@@ -24,7 +24,7 @@ pub struct Paint {
     sun_disc: f32,
     moon_lit: [f32; 3],
     moon_disc: f32,
-    sun_glow: f32,
+    pub sun_glow: f32,
     sun_low: f32,
     moonlight: f32,
     stars: f32,
