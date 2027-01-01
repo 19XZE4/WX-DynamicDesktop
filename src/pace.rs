@@ -28,6 +28,9 @@ use crate::settings::Settings;
 
 /// Window changes that matter usually announce themselves; this catches the rest.
 const LOOK: Duration = Duration::from_secs(1);
+/// While a monitor is covered: how often to check the size of the window in front, in case
+/// Windows does not tell, as with programs run as administrator.
+const PEEK: Duration = Duration::from_millis(200);
 /// How long to trust a message that nobody is looking. Then Windows is asked now and again,
 /// in case the message that ends it never comes.
 const DOUBT: Duration = Duration::from_secs(5);
@@ -43,6 +46,10 @@ thread_local! {
     /// The control window, until Windows has agreed to tell it about locking.
     static UNTOLD: Cell<Option<HWND>> = const { Cell::new(None) };
     static PAUSED: Cell<bool> = const { Cell::new(false) };
+    /// Tells of changes in the size of windows of one process, the one in front.
+    static WATCH: Cell<(u32, HWINEVENTHOOK)> = const { Cell::new((0, HWINEVENTHOOK(std::ptr::null_mut()))) };
+    /// Whether the window in front fills its monitor.
+    static FILLS: Cell<bool> = const { Cell::new(false) };
     static LOOK_NOW: Cell<bool> = const { Cell::new(true) };
     static NEXT_LOOK: Cell<Option<Instant>> = const { Cell::new(None) };
     static ASK_AGAIN: Cell<bool> = const { Cell::new(false) };
@@ -93,9 +100,13 @@ pub fn changed() -> bool {
         doubt(session(), input_since_off());
         changed |= ASK_AGAIN.take();
     }
+    if patience() == PEEK && unsafe { fills(GetForegroundWindow()) } != FILLS.get() {
+        LOOK_NOW.set(true);
+    }
     // Nothing to look at while away.
     if !away() && (LOOK_NOW.take() || NEXT_LOOK.get().is_none_or(|next| now >= next)) {
         NEXT_LOOK.set(Some(now + LOOK));
+        watch();
         let windows = opaque_windows();
         let filled = full_screen_app();
         let hidden = |m: RECT| filled == Some(area(m)) || rules::covered(work_area(m), &windows);
@@ -127,9 +138,16 @@ pub fn do_not_disturb() -> bool {
     DISPLAY_OFF.get() || SWITCHED_AWAY.get() || !away() && busy()
 }
 
-/// Look at the windows afresh in the next [`changed`].
-pub fn look_now() {
-    LOOK_NOW.set(true);
+
+/// The longest wait until [`changed`] should be asked again.
+pub fn patience() -> Duration {
+    let covered = SEEN.with_borrow(|seen| seen.monitors.iter().any(|m| m.1));
+    if covered && !away() { PEEK } else { LOOK }
+}
+
+/// The next turn of the loop should not wait.
+pub fn urgent() -> bool {
+    LOOK_NOW.get() && !away() || ASK_AGAIN.get()
 }
 
 /// For changes made in the menu.
@@ -328,6 +346,53 @@ unsafe extern "system" fn windows_changed(
     _: u32,
 ) {
     LOOK_NOW.set(true);
+}
+
+/// Maximizing a window and back sends none of the messages above, and a second later is too
+/// late: the sky would stand still in plain view. Only the window in front is listened to,
+/// because every caret and mouse pointer reports its moves in the same way.
+fn watch() {
+    unsafe {
+        let front = GetForegroundWindow();
+        FILLS.set(fills(front));
+        let mut process = 0;
+        GetWindowThreadProcessId(front, Some(&mut process));
+        let (before, hook) = WATCH.get();
+        if process == before {
+            return;
+        }
+        if !hook.is_invalid() {
+            let _ = UnhookWinEvent(hook);
+        }
+        let hook = if process == 0 { HWINEVENTHOOK::default() } else {
+            let event = EVENT_OBJECT_LOCATIONCHANGE;
+            let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+            SetWinEventHook(event, event, None, Some(front_resized), process, 0, flags)
+        };
+        // Not remembered when it failed, so that the next look tries again.
+        WATCH.set((if hook.is_invalid() { 0 } else { process }, hook));
+    }
+}
+
+unsafe extern "system" fn front_resized(
+    _: HWINEVENTHOOK,
+    _: u32,
+    window: HWND,
+    object: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    if object == OBJID_WINDOW.0 && window == GetForegroundWindow() && fills(window) != FILLS.get() {
+        LOOK_NOW.set(true);
+    }
+}
+
+unsafe fn fills(window: HWND) -> bool {
+    let mut info = monitor_info();
+    let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+    GetMonitorInfoW(monitor, &mut info).as_bool()
+        && frame(window).is_some_and(|f| rules::covered(area(info.rcWork), &[f]))
 }
 
 fn screen_saver() -> bool {
