@@ -8,7 +8,7 @@ Every file belongs to one part.
 
 | Part | Files |
 | --- | --- |
-| Skeleton, merging to main | `app.rs` `guard.rs` `compat.rs` `render.rs` `shaders.rs` `between.rs` `cards.rs` `usage.rs` `quality.rs` `recovery.rs` `fault.rs` `measure.rs` `state.rs` `shot.rs` `main.rs` `log.rs` `shaders/common.hlsl` `shaders/compose.hlsl` `ci/` `PARTS.md` `Cargo.toml` |
+| Skeleton, merging to main | `app.rs` `guard.rs` `compat.rs` `render.rs` `shaders.rs` `between.rs` `ticks.rs` `cards.rs` `usage.rs` `quality.rs` `recovery.rs` `fault.rs` `measure.rs` `state.rs` `shot.rs` `main.rs` `log.rs` `shaders/common.hlsl` `shaders/compose.hlsl` `ci/` `PARTS.md` `Cargo.toml` |
 | Desktop layer, monitors | `desktop.rs` `span.rs` |
 | Sky, sun, moon, stars, preview | `astro.rs` `sky/` `preview.rs` `shaders/sky.hlsl` `shaders/sky_light.hlsl` |
 | Clouds, weather picker | `shaders/weather.hlsl` `weather.rs` `sky/cloud_colours.rs` `assets/clouds.bin` `tools/cloudbake/` |
@@ -43,6 +43,10 @@ under Wine there is no graphics card, and the cloud pass looks many times dearer
   second (`between.rs`), a strip on each frame. Every displayed frame slides each cloud between two
   of those pictures by that cloud's own speed, so movement is as smooth as the monitor allows and
   what is shown is half a second old. Lightning is added at the end, so it isn't late.
+- Windows may ask every monitor for frames at the pace of the fastest one. `ticks.rs` counts, and keeps
+  each frame up for as many of those signals as the monitor itself needs.
+- After half a minute of standing still, `Renderer::let_go` frees the cloud pictures, most of the
+  memory. The next frame draws them again just as they were, all at once.
 - Whatever moves clouds in `weather.hlsl` must also say how fast, in `WxMoves`, or they blur.
 - Fog, shafts of light and far rain are soft, so they are drawn 360 pixels high and enlarged smoothly.
 - Everything is worked out in 16 bits a color and rounded once at the end, without dithering. HDR and

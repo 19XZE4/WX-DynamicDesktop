@@ -112,8 +112,8 @@ pub struct Usage {
     pub processor: f64,
     /// Average time the graphics card spent on a frame, in milliseconds.
     pub frame_cost: Option<f64>,
-    /// Graphics memory in MB.
-    pub graphics_memory: Option<f64>,
+    /// Graphics memory in MB, and how much of it is not on the card.
+    pub graphics_memory: Option<(f64, f64)>,
     pub memory: Memory,
 }
 
@@ -146,8 +146,8 @@ impl std::fmt::Display for Usage {
             Some(mb) => write!(f, ", memory {mb:.0} MB ({with_shared:.0} with shared, {reserved:.0} reserved)")?,
             None => write!(f, ", memory {with_shared:.0} MB with shared ({reserved:.0} reserved)")?,
         }
-        if let Some(mb) = self.graphics_memory {
-            write!(f, ", graphics memory {mb:.0} MB")?;
+        if let Some((mb, elsewhere)) = self.graphics_memory {
+            write!(f, ", graphics memory {mb:.0} MB ({elsewhere:.0} not on the card)")?;
         }
         Ok(())
     }
@@ -185,7 +185,10 @@ impl Meter {
             frames: (frames - self.frames) as f64,
             processor: (next.busy.saturating_sub(self.busy)).as_secs_f64() / seconds / cores as f64 * 100.0,
             frame_cost: frame_cost.map(|d| d.as_secs_f64() * 1000.0),
-            graphics_memory: renderer.and_then(|r| r.memory()).filter(|&b| b > 0).map(|b| b as f64 / MB),
+            graphics_memory: renderer.and_then(|r| r.memory()).filter(|m| *m != [0; 2]).map(|m| {
+                let [on_card, elsewhere] = m.map(|b| b as f64 / MB);
+                (on_card + elsewhere, elsewhere)
+            }),
             memory: memory(),
         };
         *self = next;

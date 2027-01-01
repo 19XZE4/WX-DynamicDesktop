@@ -25,6 +25,8 @@ mod span;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod state;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod ticks;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod precipitation;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod quality;

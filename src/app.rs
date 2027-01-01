@@ -24,6 +24,7 @@ use crate::render::{Kept, Renderer, Surface};
 use crate::settings::{self, Card, Monitors, Settings};
 use crate::span::{self, Edges, View};
 use crate::state::{self, Blend, Conditions, Follow, Place, Scene};
+use crate::ticks::Ticks;
 use crate::tray::{self, Command, Tray};
 use crate::motion::{self, Aim, Motion};
 use crate::rules::{self, Pace};
@@ -55,6 +56,8 @@ const PROVEN: Duration = Duration::from_secs(60);
 const LATE: Duration = Duration::from_millis(10);
 /// When a frame was not taken, the next try.
 const BUSY: Duration = Duration::from_millis(8);
+/// Once the sky has stood still for this long, it gives back the memory that only movement needs.
+const SETTLED: Duration = Duration::from_secs(30);
 const MENU_TIMER: usize = 1;
 /// To the control window, from a second copy.
 const OPENED_AGAIN: u32 = WM_APP + 2;
@@ -114,6 +117,9 @@ struct Screen {
     refresh: Duration,
     /// The next frame is due as soon as the monitor asks for it.
     asking: bool,
+    /// How often it asks, and for how many times the last frame was meant to stay.
+    ticks: Ticks,
+    stays: u32,
 }
 
 struct Wallpaper {
@@ -157,6 +163,8 @@ struct Wallpaper {
     next_usage: Instant,
     /// Windows were not where they belong when last checked.
     misplaced: bool,
+    /// Since when the sky has stood still, if it does.
+    quiet: Option<Instant>,
     /// The renderer has given its working memory back.
     resting: bool,
     testing: bool,
@@ -195,6 +203,7 @@ impl Wallpaper {
             judged: (now, (Duration::ZERO, 0), 0),
             next_usage: now + FIRST_USAGE,
             misplaced: false,
+            quiet: None,
             resting: false,
             testing: std::env::var_os("WXDD_TEST").is_some(),
             next_check: now,
@@ -597,6 +606,7 @@ impl Wallpaper {
                 Ok(Screen {
                     window, monitor: rect, view, surface,
                     shown: (part, now), turn: now, leaving: None, slept: false, wait: Duration::ZERO, next_frame: now, refresh, asking: false,
+                    ticks: Ticks::new(refresh), stays: 1,
                 })
             };
             match open() {
@@ -732,7 +742,8 @@ impl Wallpaper {
                 // A whole number of the monitor's own pictures, which keeps the movement even.
                 let refreshes = (screen.wait.as_secs_f32() / screen.refresh.as_secs_f32()).round() as u32;
                 let paced = refreshes <= 4 && screen.surface.ready().is_some();
-                match renderer.draw(&screen.surface, &part, over, if paced { refreshes } else { 1 }) {
+                let stays = if paced { screen.ticks.in_time(screen.wait) } else { 1 };
+                match renderer.draw(&screen.surface, &part, over, stays) {
                     Ok(false) => {
                         screen.next_frame = now + BUSY;
                         continue;
@@ -750,22 +761,37 @@ impl Wallpaper {
                 // Counted from when it was due, so small delays do not add up.
                 screen.next_frame = (screen.next_frame + screen.wait).max(now);
                 if paced {
+                    screen.ticks.handed(now, std::mem::replace(&mut screen.stays, stays));
                     (screen.asking, screen.next_frame) = (true, now + screen.wait + UNASKED);
                 }
                 self.resting = false;
             }
             // A game may have better use for the memory.
             let unseen = (pace == Pace::Stopped || pace::do_not_disturb()) && attached.screens.iter().all(|s| s.slept);
+            let quiet = resting && attached.screens.iter().all(|s| s.leaving.is_none());
+            self.quiet = quiet.then(|| self.quiet.unwrap_or(now));
             self.attached = Some(attached);
             result?;
             if unseen && !self.resting {
+                let surfaces = self.attached.iter().flat_map(|a| &a.screens).map(|s| &s.surface);
+                self.renderer.as_ref().unwrap().let_go(surfaces);
                 self.renderer.as_ref().unwrap().rest();
                 self.resting = true;
             }
         }
+        self.let_go(now);
         let next = self.attached.iter().flat_map(|a| &a.screens).map(|s| s.next_frame).min();
         let now = Instant::now();
         Ok(next.map_or(IDLE, |n| n.saturating_duration_since(now)).min(IDLE))
+    }
+
+    /// Gives back what only a moving sky needs, once it has stood still for a while.
+    fn let_go(&self, now: Instant) {
+        if self.quiet.is_some_and(|since| now.duration_since(since) >= SETTLED) {
+            if let (Some(renderer), Some(attached)) = (&self.renderer, &self.attached) {
+                renderer.let_go(attached.screens.iter().map(|s| &s.surface));
+            }
+        }
     }
 
     /// What tells that a monitor wants its next frame.

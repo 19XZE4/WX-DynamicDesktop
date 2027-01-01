@@ -506,6 +506,7 @@ impl Renderer {
         let canvas = surface.canvas.borrow();
         let Some(canvas) = canvas.as_ref() else { return Err(DXGI_ERROR_NOT_FOUND.into()) };
         let picture = self.picture(canvas.size, DEEP)?;
+        let had_clouds = canvas.clouds.borrow().is_some();
         // With the clouds of the surface itself, or they would not be where they were.
         self.timed(|| {
             self.paint_onto(&picture.target, canvas, scene, over)?;
@@ -513,6 +514,10 @@ impl Renderer {
             unsafe { self.context.OMSetRenderTargets(None, None) };
             Ok(())
         })?;
+        if !had_clouds {
+            // Made for this, in the light of then. The next frame needs them as they are by now.
+            *canvas.clouds.borrow_mut() = None;
+        }
         Ok(Kept(picture.view))
     }
 
@@ -887,20 +892,20 @@ impl Renderer {
         self.timer.as_ref().map_or_else(Default::default, |t| t.total())
     }
 
-    /// Graphics memory this program is using now, in bytes.
-    pub fn memory(&self) -> Option<u64> {
+    /// Graphics memory this program is using now, in bytes: on the card itself, and in the PC's own
+    /// memory, which is all that graphics built into the processor have.
+    pub fn memory(&self) -> Option<[u64; 2]> {
         unsafe {
             let adapter: IDXGIAdapter3 =
                 self.device.cast::<IDXGIDevice>().ok()?.GetAdapter().ok()?.cast().ok()?;
-            let mut sum = 0;
-            // On the card itself, and in the PC's own memory, which is all that graphics
-            // built into the processor have.
-            for group in [DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL] {
+            let mut used = [0; 2];
+            let groups = [DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL];
+            for (group, used) in groups.into_iter().zip(&mut used) {
                 let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
                 adapter.QueryVideoMemoryInfo(0, group, &mut info).ok()?;
-                sum += info.CurrentUsage;
+                *used = info.CurrentUsage;
             }
-            Some(sum)
+            Some(used)
         }
     }
 
@@ -917,6 +922,25 @@ impl Renderer {
     /// False once graphics cards or their drivers have come or gone since this was made.
     pub fn is_current(&self) -> bool {
         unsafe { self.factory.IsCurrent().as_bool() }
+    }
+
+    /// Gives back what only a moving sky needs, which is most of the memory. The next frame makes
+    /// it again, and looks the same. The cloud texture stays: unpacking it takes a moment.
+    pub fn let_go<'a>(&self, surfaces: impl Iterator<Item = &'a Surface>) {
+        let mut held = self.bench.borrow_mut().take().is_some();
+        for canvas in surfaces.map(|s| s.canvas.borrow()) {
+            let Some(canvas) = canvas.as_ref() else { continue };
+            held |= canvas.clouds.borrow_mut().take().is_some();
+            held |= canvas.soft.borrow_mut().take().is_some();
+            held |= canvas.sun.borrow_mut().take().is_some();
+        }
+        if held {
+            unsafe {
+                // Nothing goes before the card is done with it and has been told.
+                self.context.ClearState();
+                self.context.Flush();
+            }
+        }
     }
 
     /// Hands working memory back while nothing is being drawn. The next frame takes it again.
