@@ -29,6 +29,5 @@ makensis -V2 -WX -DVERSION="$version" -DOUT="$setup" \
 printf 'version = %s\nsize = %s\nsha256 = %s\n' "$version" "$(stat -c %s "$setup")" \
     "$(sha256sum "$setup" | cut -d' ' -f1)" >"$out/update.txt"
 rm -f "${setup%.exe}.zip"
-# Measure.cmd runs the installed app with --measure.
-zip -j -q "${setup%.exe}.zip" "$setup" installer/Measure.cmd
+zip -j -q "${setup%.exe}.zip" "$setup"
 ls -l "$setup" "${setup%.exe}.zip"
