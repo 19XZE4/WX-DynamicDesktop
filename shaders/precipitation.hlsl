@@ -20,11 +20,21 @@ float wx_charge() {
     return smoothstep(0.01, 0.20, thunder) * lightning;
 }
 
+// Everything in a strike dims by this as the sky comes to rest, so none goes out half way.
+float wx_bright() {
+    return lightning * (struck >= 0.0 ? 1.0 : by_clock);
+}
+
 // x: how lit the sky is, 0 to 1. y: seconds since the bolt set out. z: which strike.
 float3 wx_strike() {
     float turn = floor(time / WX_STRIKE_EVERY);
     float age = time - turn * WX_STRIKE_EVERY - 0.5 - 4.5 * wx_hash(turn + 3.7);
-    float happens = step(wx_hash(turn + 9.1), (0.35 + 0.65 * thunder) * wx_charge()) * step(0.01, thunder) * lightning;
+    float happens = step(wx_hash(turn + 9.1), (0.35 + 0.65 * thunder) * smoothstep(0.01, 0.20, thunder)) * step(0.01, thunder) * wx_bright();
+    if (struck >= 0.0) {
+        turn = 361.0 + floor(left * 7.0);
+        age = struck;
+        happens = wx_bright();
+    }
     float lit = step(WX_LEADER, age) * saturate(1.0 - (age - WX_LEADER - WX_HOLD) / WX_DIM);
     return float3(happens * lit, happens > 0.0 ? age : -1.0, turn);
 }
@@ -48,7 +58,7 @@ float3 wx_flicker() {
     float3 strike = wx_strike();
     float since = strike.y - WX_LEADER;
     float after = strike.y >= 0.0 ? smoothstep(WX_HOLD, 0.35, since) * (1.0 - smoothstep(0.50, 0.90, since)) : 0.0;
-    if (after > 0.0) return float3(wx_bolt_start(wx_bolt_seed(strike.z)), 0.12, 0.30 * after);
+    if (after > 0.0) return float3(wx_bolt_start(wx_bolt_seed(strike.z)), 0.12, 0.30 * after * wx_bright());
     return float3(wx_hash(turn + 2.2), 0.05 + 0.35 * wx_hash(turn + 7.4), lit);
 }
 
@@ -78,7 +88,7 @@ float2 wx_strike_glow() {
     // Some strikes are weaker. While the bolt is still on its way down there is only a glow.
     if (strike.y >= 0.0) {
         a = strike.x * lerp(0.42, 0.53, wx_hash(strike.z * 1.7 + 4.4));
-        a = max(a, 0.03 * saturate(strike.y / WX_LEADER) * step(strike.y, WX_LEADER));
+        a = max(a, 0.03 * saturate(strike.y / WX_LEADER) * step(strike.y, WX_LEADER) * wx_bright());
     }
     return float2(0.965, a);
 }
@@ -304,7 +314,7 @@ Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) 
         float glow = twig < 0 && struck >= 0.0 ? 0.022 : 0.010;
         float half_width = thick + glow;
         at = here + float2(-way.y, way.x) * corner.x * half_width;
-        p.tint = float4(1.0, 0.985, 0.97, light);
+        p.tint = float4(1.0, 0.985, 0.97, light * wx_bright());
         p.kind = float4(2, thick / half_width, max(pixel, twig < 0 && struck >= 0.0 ? 0.30 * thick : 0.0009) / half_width, 0);
     } else if (instance < bolt + drops) {
         Drop d = wx_drop(instance - bolt);

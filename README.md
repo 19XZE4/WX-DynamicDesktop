@@ -6,7 +6,8 @@ Windows 11, and Windows 10 from version 1607. Tray only.
 It draws the sun, moon and stars where they are now, with clouds, rain, snow, lightning, fog
 and haze from the live forecast. The place comes from Windows or from a city you pick.
 If Windows doesn't say, it is the town your internet address points to: see [Privacy](#privacy). Settings
-are in the menu of the tray icon. It freezes on battery and pauses on each monitor that is hidden behind a window.
+are in the menu of the tray icon. It moves while the desktop is
+clear. With a window open it slows to a stop, and then moves only for as long as the weather takes to change.
 
 To install it, download `WX-DynamicDesktop-setup.exe` from the
 [latest release](https://github.com/19XZE4/WX-DynamicDesktop/releases/latest). It keeps itself up to date.

@@ -1,15 +1,14 @@
-//! How often each monitor is redrawn, and when not at all. Owner: stage 5.
+//! When the sky moves, and when it is not drawn at all. Owner: stage 5.
 //! This part watches what Windows is doing; rules.rs makes the decision.
 //!
 //! State lives in plain cells, because the window procedure can run in the middle of
 //! anything else on this thread.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
-use windows::core::{BOOL, PWSTR};
+use windows::core::{w, Owned, BOOL, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -17,20 +16,20 @@ use windows::Win32::System::Power::*;
 use windows::Win32::System::RemoteDesktop::*;
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::SystemServices::*;
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::desktop::{self, class_name};
-use crate::rules::{self, Area, Conditions, Pace};
+use crate::rules::{self, Area, Conditions, Pace, Window};
 use crate::settings::Settings;
 
 /// Window changes that matter usually announce themselves; this catches the rest.
 const LOOK: Duration = Duration::from_secs(1);
-/// While a monitor is covered: how often to check the size of the window in front, in case
-/// Windows does not tell, as with programs run as administrator.
-const PEEK: Duration = Duration::from_millis(200);
 /// How long to trust a message that nobody is looking. Then Windows is asked now and again,
 /// in case the message that ends it never comes.
 const DOUBT: Duration = Duration::from_secs(5);
@@ -46,25 +45,23 @@ thread_local! {
     /// The control window, until Windows has agreed to tell it about locking.
     static UNTOLD: Cell<Option<HWND>> = const { Cell::new(None) };
     static PAUSED: Cell<bool> = const { Cell::new(false) };
-    /// Tells of changes in the size of windows of one process, the one in front.
-    static WATCH: Cell<(u32, HWINEVENTHOOK)> = const { Cell::new((0, HWINEVENTHOOK(std::ptr::null_mut()))) };
-    /// Whether the window in front fills its monitor.
-    static FILLS: Cell<bool> = const { Cell::new(false) };
     static LOOK_NOW: Cell<bool> = const { Cell::new(true) };
     static NEXT_LOOK: Cell<Option<Instant>> = const { Cell::new(None) };
     static ASK_AGAIN: Cell<bool> = const { Cell::new(false) };
-    // Each monitor's current pace by its corner, only to log when it changes.
-    static PACES: RefCell<BTreeMap<(i32, i32), Pace>> = const { RefCell::new(BTreeMap::new()) };
-    // Only touched in changed() and of(), which the window procedure never calls
+    /// Only to log when it changes.
+    static PACE: Cell<Option<Pace>> = const { Cell::new(None) };
+    // Only touched in changed(), now() and covered(), which the window procedure never calls
     // while they run.
     static SEEN: RefCell<Seen> = const {
-        RefCell::new(Seen { full_screen: false, saver: false, remote: false, monitors: Vec::new() })
+        RefCell::new(Seen { open: false, full_screen: false, saver: false, remote: false, monitors: Vec::new() })
     };
 }
 
 /// What the last look at the windows found.
 #[derive(Clone, PartialEq, Default)]
 struct Seen {
+    /// There are windows on the desktop.
+    open: bool,
     /// A game, film or other full-screen app is in front.
     full_screen: bool,
     saver: bool,
@@ -74,22 +71,26 @@ struct Seen {
     monitors: Vec<(Area, bool)>,
 }
 
-/// What this monitor's sky should be doing now.
-pub fn of(monitor: RECT, settings: &Settings) -> Pace {
-    let covered = settings.pause_covered && SEEN.with_borrow(|seen| {
-        seen.monitors.iter().any(|&(place, covered)| place == area(monitor) && covered)
-    });
-    let pace = Pace::choose(conditions(), covered, settings.battery);
-    PACES.with_borrow_mut(|paces| {
-        let at = (monitor.left, monitor.top);
-        if paces.insert(at, pace) != Some(pace) {
-            crate::log::write(&format!("pace at {},{}: {pace:?}", at.0, at.1));
-        }
-    });
+/// What the sky should be doing now.
+pub fn now(settings: &Settings) -> Pace {
+    let pace = Pace::choose(conditions(), settings.battery);
+    if PACE.replace(Some(pace)) != Some(pace) {
+        crate::log::write(&format!("pace: {pace:?}"));
+    }
     pace
 }
 
-/// True when something happened that may change the answers of [`of`], so every
+/// Whether the sky may move for a change of weather while it is at rest.
+pub fn plays_changes() -> bool {
+    conditions().plays_changes()
+}
+
+/// Whether windows hide all of this monitor but its taskbar.
+pub fn covered(monitor: RECT) -> bool {
+    SEEN.with_borrow(|seen| seen.monitors.iter().any(|&(place, covered)| place == area(monitor) && covered))
+}
+
+/// True when something happened that may change the answer of [`now`], so every
 /// monitor should be asked again now. Called on every turn of the loop.
 pub fn changed() -> bool {
     let mut changed = ASK_AGAIN.take();
@@ -100,17 +101,15 @@ pub fn changed() -> bool {
         doubt(session(), input_since_off());
         changed |= ASK_AGAIN.take();
     }
-    if patience() == PEEK && unsafe { fills(GetForegroundWindow()) } != FILLS.get() {
-        LOOK_NOW.set(true);
-    }
     // Nothing to look at while away.
     if !away() && (LOOK_NOW.take() || NEXT_LOOK.get().is_none_or(|next| now >= next)) {
         NEXT_LOOK.set(Some(now + LOOK));
-        watch();
         let windows = opaque_windows();
         let filled = full_screen_app();
         let hidden = |m: RECT| filled == Some(area(m)) || rules::covered(work_area(m), &windows);
+        let open = open_window();
         let seen = Seen {
+            open: open.is_some(),
             full_screen: filled.is_some(),
             saver: screen_saver(),
             remote: unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0,
@@ -119,6 +118,10 @@ pub fn changed() -> bool {
         let before = SEEN.replace(seen.clone());
         if before != seen {
             changed = true;
+            if before.open != seen.open {
+                // Its program says what keeps the sky from moving, if someone wonders.
+                crate::log::write(&format!("open window: {}", open.as_deref().unwrap_or("none")));
+            }
             let hidden = seen.monitors.iter().filter(|m| m.1).count();
             crate::log::write(&format!(
                 "covered: {hidden} of {}, full screen: {}, remote: {}",
@@ -136,13 +139,6 @@ pub fn do_not_disturb() -> bool {
     // Nothing is looked at while the PC is locked, so what was in front then does not count.
     let busy = || SEEN.with_borrow(|seen| seen.full_screen || seen.saver);
     DISPLAY_OFF.get() || SWITCHED_AWAY.get() || !away() && busy()
-}
-
-
-/// The longest wait until [`changed`] should be asked again.
-pub fn patience() -> Duration {
-    let covered = SEEN.with_borrow(|seen| seen.monitors.iter().any(|m| m.1));
-    if covered && !away() { PEEK } else { LOOK }
 }
 
 /// The next turn of the loop should not wait.
@@ -172,8 +168,8 @@ pub fn set_paused(paused: bool) {
 
 fn conditions() -> Conditions {
     Conditions {
-        away: SWITCHED_AWAY.get() || DISPLAY_OFF.get(),
-        hidden: LOCKED.get() || SEEN.with_borrow(|seen| seen.saver),
+        away: away() || SEEN.with_borrow(|seen| seen.saver),
+        open: SEEN.with_borrow(|seen| seen.open),
         paused: paused(),
         remote: SEEN.with_borrow(|seen| seen.remote),
         on_battery: ON_BATTERY.get(),
@@ -353,53 +349,6 @@ unsafe extern "system" fn windows_changed(
     LOOK_NOW.set(true);
 }
 
-/// Maximizing a window and back sends none of the messages above, and a second later is too
-/// late: the sky would stand still in plain view. Only the window in front is listened to,
-/// because every caret and mouse pointer reports its moves in the same way.
-fn watch() {
-    unsafe {
-        let front = GetForegroundWindow();
-        FILLS.set(fills(front));
-        let mut process = 0;
-        GetWindowThreadProcessId(front, Some(&mut process));
-        let (before, hook) = WATCH.get();
-        if process == before {
-            return;
-        }
-        if !hook.is_invalid() {
-            let _ = UnhookWinEvent(hook);
-        }
-        let hook = if process == 0 { HWINEVENTHOOK::default() } else {
-            let event = EVENT_OBJECT_LOCATIONCHANGE;
-            let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
-            SetWinEventHook(event, event, None, Some(front_resized), process, 0, flags)
-        };
-        // Not remembered when it failed, so that the next look tries again.
-        WATCH.set((if hook.is_invalid() { 0 } else { process }, hook));
-    }
-}
-
-unsafe extern "system" fn front_resized(
-    _: HWINEVENTHOOK,
-    _: u32,
-    window: HWND,
-    object: i32,
-    _: i32,
-    _: u32,
-    _: u32,
-) {
-    if object == OBJID_WINDOW.0 && window == GetForegroundWindow() && fills(window) != FILLS.get() {
-        LOOK_NOW.set(true);
-    }
-}
-
-unsafe fn fills(window: HWND) -> bool {
-    let mut info = monitor_info();
-    let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
-    GetMonitorInfoW(monitor, &mut info).as_bool()
-        && frame(window).is_some_and(|f| rules::covered(area(info.rcWork), &[f]))
-}
-
 fn screen_saver() -> bool {
     let mut running = BOOL::default();
     let out = Some(&mut running as *mut _ as *mut c_void);
@@ -434,6 +383,91 @@ fn full_screen_app() -> Option<Area> {
     }
 }
 
+/// The program of the first window found that is open on the desktop, if any is.
+fn open_window() -> Option<String> {
+    unsafe extern "system" fn look(hwnd: HWND, out: LPARAM) -> BOOL {
+        let found = &mut *(out.0 as *mut Option<String>);
+        *found = program_if_open(hwnd);
+        found.is_none().into()
+    }
+    let mut found = None;
+    unsafe {
+        // An error only means that the search ended early.
+        let _ = EnumWindows(Some(look), LPARAM(&mut found as *mut _ as isize));
+    }
+    found
+}
+
+unsafe fn program_if_open(hwnd: HWND) -> Option<String> {
+    if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() || cloaked(hwnd) {
+        return None;
+    }
+    let frame = frame(hwnd)?;
+    let place = RECT { left: frame.left, top: frame.top, right: frame.right, bottom: frame.bottom };
+    if MonitorFromRect(&place, MONITOR_DEFAULTTONULL).is_invalid() {
+        return None;
+    }
+    let style = WINDOW_STYLE(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32);
+    let more = WINDOW_EX_STYLE(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32);
+    let (mut alpha, mut flags) = (255u8, LAYERED_WINDOW_ATTRIBUTES_FLAGS(0));
+    if more.contains(WS_EX_LAYERED) {
+        let _ = GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags));
+    }
+    let invisible = flags.contains(LWA_ALPHA) && alpha == 0;
+    let in_taskbar = more.contains(WS_EX_APPWINDOW);
+    let class = class_name(hwnd);
+    let (mut process, mut shell) = (0, 0);
+    GetWindowThreadProcessId(hwnd, Some(&mut process));
+    GetWindowThreadProcessId(GetShellWindow(), Some(&mut shell));
+    let mut window = Window {
+        class: &class,
+        program: "",
+        title: "",
+        shell: process != 0 && process == shell,
+        tool: more.contains(WS_EX_TOOLWINDOW) && !in_taskbar,
+        framed: style.contains(WS_CAPTION) || style.contains(WS_THICKFRAME),
+        overlay: invisible || more.contains(WS_EX_TRANSPARENT) || more.contains(WS_EX_NOACTIVATE) && !in_taskbar,
+        size: (frame.right - frame.left, frame.bottom - frame.top),
+    };
+    // Most windows are settled before their program has to be looked up.
+    if !window.is_open() {
+        return None;
+    }
+    // The frame of a Store app belongs to Windows, and the app is inside it.
+    if class == "ApplicationFrameWindow" {
+        if let Ok(app) = FindWindowExW(Some(hwnd), None, w!("Windows.UI.Core.CoreWindow"), None) {
+            GetWindowThreadProcessId(app, Some(&mut process));
+        }
+    }
+    let program = program(process).unwrap_or_else(|| "unknown".into());
+    let mut title = [0u16; 128];
+    // Asks Windows, not the program, so one that hangs does not hold this up.
+    let length = GetWindowTextW(hwnd, &mut title).max(0) as usize;
+    let title = String::from_utf16_lossy(&title[..length]);
+    (window.program, window.title) = (&program, &title);
+    window.is_open().then_some(program)
+}
+
+/// The name of a process's file, in small letters.
+fn program(process: u32) -> Option<String> {
+    unsafe {
+        let process = Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).ok()?);
+        let mut path = [0u16; 1024];
+        let mut length = path.len() as u32;
+        QueryFullProcessImageNameW(*process, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut length).ok()?;
+        let path = String::from_utf16_lossy(&path[..length as usize]);
+        path.rsplit('\\').next().map(str::to_lowercase)
+    }
+}
+
+/// On another virtual desktop, or a suspended Store app.
+unsafe fn cloaked(hwnd: HWND) -> bool {
+    let mut cloaked = 0u32;
+    let out = &mut cloaked as *mut _ as *mut c_void;
+    let _ = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out, size_of::<u32>() as u32);
+    cloaked != 0
+}
+
 fn opaque_windows() -> Vec<Area> {
     unsafe extern "system" fn add(hwnd: HWND, out: LPARAM) -> BOOL {
         if hides_what_is_behind(hwnd) {
@@ -450,8 +484,7 @@ fn opaque_windows() -> Vec<Area> {
     list
 }
 
-/// When in doubt the answer is no: drawing unseen costs a little, a frozen sky in plain
-/// view looks broken.
+/// When in doubt the answer is no: drawing unseen costs a little.
 unsafe fn hides_what_is_behind(hwnd: HWND) -> bool {
     if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
         return false;
@@ -471,18 +504,10 @@ unsafe fn hides_what_is_behind(hwnd: HWND) -> bool {
             return false;
         }
     }
-    // Cloaked: on another virtual desktop, or a suspended Store app.
-    let mut cloaked = 0u32;
-    let _ = DwmGetWindowAttribute(
-        hwnd,
-        DWMWA_CLOAKED,
-        &mut cloaked as *mut _ as *mut c_void,
-        size_of::<u32>() as u32,
-    );
     // The desktop itself (#32769 is the root window, in front when nothing else is), and
     // see-through parts of Windows that can fill the screen: Start, search and notifications,
     // then Alt+Tab and Task View. A Store app's own top-level window has another class.
-    cloaked == 0
+    !cloaked(hwnd)
         && !matches!(
             class_name(hwnd).as_str(),
             "Progman" | "WorkerW" | "#32769" | "Windows.UI.Core.CoreWindow"
@@ -541,11 +566,12 @@ mod tests {
     #[test]
     fn unplugging_freezes_and_plugging_in_resumes_at_once() {
         let settings = Settings::default();
-        let pace = || Pace::choose(conditions(), false, settings.battery);
         changed();
+        // Whatever is open on this desktop.
+        let pace = || Pace::choose(Conditions { open: false, ..conditions() }, settings.battery);
         assert_eq!(pace(), Pace::Full);
         plug(1);
-        assert!(changed(), "every monitor is asked again in the next turn of the loop");
+        assert!(changed(), "the sky is asked again in the next turn of the loop");
         assert_eq!(pace(), Pace::Still);
         assert!(!changed());
         plug(0);

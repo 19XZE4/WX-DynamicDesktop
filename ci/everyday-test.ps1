@@ -90,20 +90,21 @@ Start-App
 
 # Covered and uncovered.
 Check (LogSays 'covered:' 'covered: 0 of 1, full screen: false, remote: false') 'an empty desktop counts as visible'
-Check (LogSays 'pace at' 'pace at 0,0: Full') 'and gets every frame'
+Check (LogSays 'pace:' 'pace: Full') 'and gets every frame'
 $note = Start-Process powershell -PassThru -ArgumentList '-NoProfile', '-Command', "Add-Type -AssemblyName System.Windows.Forms; `$f = New-Object Windows.Forms.Form; `$f.Text = 'cover'; `$f.WindowState = 'Maximized'; [void]`$f.ShowDialog()"
 Check (LogSays 'covered:' 'covered: 1 of 1, full screen: false, remote: false') 'a maximized window counts as covering'
-Check (LogSays 'pace at' 'pace at 0,0: Hidden') 'and holds the sky still'
+Check (LogSays 'pace:' 'pace: Still') 'and holds the sky still'
 Check ((Cpu 'covered') -lt 2) 'almost no work while covered'
 $cover = [Desk]::FindWindowW([NullString]::Value, 'cover')
 [void][Desk]::ShowWindow($cover, 6)
 Check (LogSays 'covered:' 'covered: 0 of 1, full screen: false, remote: false') 'minimizing uncovers it'
+Check (LogSays 'pace:' 'pace: Full') 'and lets the sky move again'
 Stop-Process $note
 
 # A borderless full-screen window, as many games use.
 $game = Start-Process powershell -PassThru -ArgumentList '-NoProfile', '-Command', "Add-Type -AssemblyName System.Windows.Forms; `$f = New-Object Windows.Forms.Form; `$f.Text = 'game'; `$f.FormBorderStyle = 'None'; `$f.WindowState = 'Maximized'; `$f.TopMost = `$true; `$f.Add_Shown({ `$f.Activate() }); [void]`$f.ShowDialog()"
 Check (LogSays 'covered:' 'covered: 1 of 1, full screen: true, remote: false') 'a borderless full-screen app is noticed'
-Check (LogSays 'pace at' 'pace at 0,0: Hidden') 'and holds the sky still too'
+Check (LogSays 'pace:' 'pace: Still') 'and holds the sky still too'
 Stop-Process $game
 Check (LogSays 'covered:' 'covered: 0 of 1, full screen: false, remote: false') 'closing it is noticed'
 
@@ -120,9 +121,9 @@ Menu '{DOWN} {RIGHT}' 'menu-light'
 # By arrow keys: Pause and Preview share a first letter, which then only selects.
 $pause = '{DOWN} {DOWN} {DOWN} {DOWN} {ENTER}'
 Menu $pause ''
-Check (LogSays 'pace at' 'pace at 0,0: Still') 'pausing from the menu holds the sky still'
+Check (LogSays 'pace:' 'pace: Still') 'pausing from the menu holds the sky still'
 Menu $pause ''
-Check (LogSays 'pace at' 'pace at 0,0: Full') 'and unpausing starts it again'
+Check (LogSays 'pace:' 'pace: Full') 'and unpausing starts it again'
 
 Menu 's' ''
 Start-Sleep 1

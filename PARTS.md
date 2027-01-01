@@ -92,7 +92,7 @@ rules against a stand-in and everything else needs a real PC.
 `installer/release.sh` publishes what `installer/build.sh` made as a GitHub release. **Every installed copy
 then installs it by itself**, so publish only builds of `main` that were checked. `update.rs` looks at
 the latest release twice a day, downloads the setup, checks its sum and runs it with `/S` when the
-desktop is out of sight: screen off or locked, every monitor covered, or the app just starting.
+desktop is out of sight: screen off or locked, windows over every monitor, or the app just starting.
 Copies that the installer didn't put there never update. To take a bad release back, publish a newer
 one: the app never goes back a version. `installer/update-test.sh` tries it all with Wine.
 A new library needs its line in `installer/licenses.txt`, which the setup installs.
