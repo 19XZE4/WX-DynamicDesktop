@@ -6,6 +6,8 @@ set -e
 cd "$(dirname "$0")/.."
 out=$(mkdir -p "${1:-target/installer}" && cd "${1:-target/installer}" && pwd)
 target=x86_64-pc-windows-gnu
+# A clone without the whole history would count too few, and installed copies never go back.
+[ "$(git rev-parse --is-shallow-repository)" = false ] || { echo "run: git fetch --unshallow"; exit 1; }
 # The last number counts the commits, so that setup and the log can tell builds apart.
 version=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\)\..*/\1/p' Cargo.toml | head -1).$(git rev-list --count HEAD)
 export WXDD_VERSION=$version
