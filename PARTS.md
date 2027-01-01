@@ -39,10 +39,10 @@ under Wine there is no graphics card, and the cloud pass looks many times dearer
 
 - Clouds are drawn, and their texture is in memory, only while `weather::clouds_showing` says
   so. If you change when `clouds()` draws something, change that function too.
-- Clouds are drawn at the monitor's own resolution, four points to a pixel, but only for 8 moments a
+- Clouds are drawn at the monitor's own resolution, four points to a pixel, but only for 4 moments a
   second (`between.rs`), a strip on each frame. Every displayed frame slides each cloud between two
   of those pictures by that cloud's own speed, so movement is as smooth as the monitor allows and
-  what is shown is a quarter of a second old. Lightning is added at the end, so it isn't late.
+  what is shown is half a second old. Lightning is added at the end, so it isn't late.
 - Whatever moves clouds in `weather.hlsl` must also say how fast, in `WxMoves`, or they blur.
 - Fog, shafts of light and far rain are soft, so they are drawn 360 pixels high and enlarged smoothly.
 - Everything is worked out in 16 bits a color and rounded once at the end, without dithering. HDR and
@@ -54,8 +54,8 @@ under Wine there is no graphics card, and the cloud pass looks many times dearer
   start and keep them in `shaders.bin` next to the log, which renews itself when they change.
 
 - Slow graphics: `quality.rs` watches the graphics time and makes the picture softer in steps,
-  aiming for 8% on integrated graphics. A card with its own memory keeps the full look unless
-  drawing takes over 20%. `--render out.bmp quality=4` and `--measure quality=4` show a step.
+  aiming for 8% on integrated graphics. A card with its own memory may take 40%, a share of the low
+  speed it idles at, and stays as sharp as the monitor unless drawing takes over 65%. `--render out.bmp quality=4` and `--measure quality=4` show a step.
 
 ## When the graphics fail
 

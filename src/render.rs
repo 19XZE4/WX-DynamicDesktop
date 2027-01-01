@@ -36,7 +36,7 @@ const CLOUDS_OLD: Duration = Duration::from_millis(900);
 /// Clouds hang no lower than this, in units of the shorter side times `large` in weather.hlsl.
 const CLOUDS_REACH: f32 = 0.57;
 /// Pixels drawn to the left and right of the monitor, where clouds are about to come in.
-const MARGIN: u32 = 8;
+const MARGIN: u32 = 16;
 /// Fog and far rain are so soft that they are drawn only this many pixels high, or wide on a vertical monitor.
 const SOFT_SIZE: u32 = 360;
 /// As many as the processor's numbers have, in every step up to the finished picture.
