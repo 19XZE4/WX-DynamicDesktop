@@ -7,9 +7,9 @@
 
 use crate::state::drifted;
 
-/// Seconds of movement from one moment to the next. The nearest clouds cross about 4 pixels of a
+/// Seconds of movement from one moment to the next. The nearest clouds cross about 8 pixels of a
 /// 4K screen in that time. What is shown is twice this behind.
-pub const APART: f32 = 0.125;
+pub const APART: f32 = 0.25;
 /// More movement than this since the last frame is no movement but another picture.
 const JUMP: f32 = 2.0 * APART;
 
@@ -138,7 +138,7 @@ mod tests {
     #[test]
     fn a_jump_starts_over() {
         let now = Moment { time: 10.0, drift: [5.0, 1.0] };
-        for to in [10.5, 9.5, 2000.0] {
+        for to in [10.6, 9.5, 2000.0] {
             let mut between = Between::new(now, WIND);
             assert_eq!(between.go_on(Moment { time: to, ..now }), Moved::Elsewhere);
         }

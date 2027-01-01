@@ -531,7 +531,7 @@ impl Wallpaper {
             let step = quality::remembered(&start, &renderer.adapter);
             // Software drawing starts light and works its way up.
             let step = if renderer.in_software { quality::STEPS.len() - 1 } else { step };
-            let governor = Governor::new(quality::budget(renderer.integrated), step, self.sharpest);
+            let governor = Governor::new(renderer.integrated, step, self.sharpest);
             let step = governor.step();
             renderer.set_quality(step);
             self.governor = Some(governor);
