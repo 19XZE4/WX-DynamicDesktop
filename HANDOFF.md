@@ -43,7 +43,5 @@ and at 3.4° down the bottom is about 20 too bright. The stills are of different
 - To take one of the gaps above, write it here on `main` or in the pull request: the Duet Claude looks before each one.
 
 ## Branches
-- `claude/clouds-fair`, `claude/clouds-heavy`, `claude/clouds-low-sun`, `claude/clouds-reference`: notes and
-  drawing tools from early on December 31, overtaken by #46 to #66. Don't merge them.
-- `claude/unfinished-southern-wind`: overtaken, `main` already turns the wind round south of the equator.
-- `claude/session-tools`: test programs, not for merging.
+Only `main` is kept. Work happens on a short-lived branch with a pull request, and the branch goes once it
+is merged. The old branches were deleted on December 31, 2026: nothing in them was missing from the app.
