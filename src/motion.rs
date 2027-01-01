@@ -1,6 +1,6 @@
 //! How fast each monitor's sky moves: it eases to a stop and back into motion instead of
-//! cutting, and a monitor that stood still while the others moved catches up with them
-//! unnoticed. Plain arithmetic, no Windows. Owner: stage 5.
+//! cutting. A monitor that stood still while the others moved catches up with them unnoticed,
+//! or after a longer time fades from its old picture to where they are. Plain arithmetic, no Windows. Owner: stage 5.
 //!
 //! All monitors follow one clock, the leader. Each remembers how many seconds it is behind.
 
@@ -12,6 +12,12 @@ const STOP: f32 = 1.5;
 /// How much faster than the others a monitor moves while it catches up, at most. Rain or
 /// clouds this much faster on one monitor are hard to tell apart from the rest.
 const HURRY: f32 = 0.2;
+/// Further behind than this, a monitor does not catch up but fades over to where the others
+/// are. The same after a picture has stood for so long that the light or weather may differ.
+const FAR: f32 = 3.0;
+const OLD: Duration = Duration::from_secs(5);
+/// How long that fade takes.
+const FADE: f32 = 2.0;
 /// Less than this many seconds behind is the same picture.
 const LEVEL: f32 = 0.001;
 /// How much longer than planned a frame may take before the sky waits for it. Whatever held
@@ -66,7 +72,13 @@ impl Motion {
         self.behind
     }
 
-    /// Joins the others at once. Only for a monitor whose sky cannot be seen.
+    /// Whether the picture it stood still on is too far from the present one to carry on from.
+    /// `stood` is how long that was.
+    pub fn stale(&self, stood: Duration) -> bool {
+        self.behind > FAR || stood > OLD
+    }
+
+    /// Joins the others at once, which has to be hidden by a fade.
     pub fn level(&mut self) {
         self.behind = 0.0;
     }
@@ -85,6 +97,12 @@ impl Motion {
         };
         self.way = (self.way + change).clamp(0.0, 1.0);
     }
+}
+
+/// How much of an old picture is left, 1 to 0, once it has been fading for some seconds.
+pub fn left(seconds: f32) -> f32 {
+    let way = (seconds / FADE).clamp(0.0, 1.0);
+    1.0 - way * way * (3.0 - 2.0 * way)
 }
 
 /// The part of the time since the last frame that counts as movement. `planned` is how long
@@ -167,6 +185,21 @@ mod tests {
         assert!(two.at(1) - stopped < 0.02, "no jump at the start");
         two.run(90.0, false);
         assert_eq!(two.motions[1].behind(), 0.0, "in step again");
+    }
+
+    #[test]
+    fn a_monitor_hidden_for_long_fades_over_instead() {
+        let mut two = Two::new();
+        two.motions[1].aim(Aim::Freeze);
+        two.run(2.0, false);
+        assert!(!two.motions[1].stale(Duration::from_secs(2)));
+        assert!(two.motions[1].stale(Duration::from_secs(60)), "the light has changed");
+        two.run(2.0, false);
+        assert!(two.motions[1].stale(Duration::from_secs(4)));
+        // Starts from the old picture alone and ends without it, with no sudden step.
+        assert_eq!((left(0.0), left(FADE), left(99.0)), (1.0, 0.0, 0.0));
+        let steps = (0..60).map(|i| left(i as f32 * FRAME) - left((i + 1) as f32 * FRAME));
+        assert!(steps.into_iter().all(|step| (0.0..0.03).contains(&step)));
     }
 
     #[test]
