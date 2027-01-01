@@ -7,7 +7,7 @@
 mod air;
 mod clouds;
 mod forecast;
-mod http;
+pub mod http;
 mod known;
 mod location;
 mod met;

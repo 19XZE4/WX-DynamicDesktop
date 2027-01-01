@@ -29,6 +29,8 @@ mod quality;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod recovery;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod update;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod weather;
 
 #[cfg(windows)]

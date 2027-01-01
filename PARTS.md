@@ -18,6 +18,7 @@ Every file has one owner, the thread named here.
 | Tray, settings, pause rules | `tray.rs` `city.rs` `theme.rs` `settings.rs` `startup.rs` `pace.rs` `rules.rs` `motion.rs` | Build tray menu and settings |
 | Lock screen | `lockscreen.rs` | Show the sky on the lock screen |
 | Installer, app icon | `installer/` `build.rs` | Build Windows installer |
+| Updates | `update.rs` `installer/update-test.sh` `installer/release.sh` | Add automatic app updates |
 
 Keep to your own files. If you need a new field in `state.rs`, a new shader input or another
 drawing pass, ask the skeleton's owner: they merge everything. A part may become a folder (`live/mod.rs`) if it needs more files.
@@ -82,6 +83,16 @@ its owner if any of those change.
 The uninstaller runs `wx-dynamicdesktop.exe --restore-lock-screen` before deleting anything, which
 puts the old lock screen picture back. Wine has no lock screen, so `lockscreen.rs` tests its
 rules against a stand-in and everything else needs a real PC.
+
+## Releases and updates
+
+`installer/release.sh` publishes what `installer/build.sh` made as a GitHub release. **Every installed copy
+then installs it by itself**, so publish only builds of `main` that were checked. `update.rs` looks at
+the latest release twice a day, downloads the setup, checks its sum and runs it with `/S` when the
+desktop is out of sight: screen off or locked, every monitor covered, or the app just starting.
+Copies that the installer didn't put there never update. To take a bad release back, publish a newer
+one: the app never goes back a version. `installer/update-test.sh` tries it all with Wine.
+A new library needs its line in `installer/licenses.txt`, which the setup installs.
 
 There are no automatic GitHub test runs: Nick does not want to pay for them, so do not add a
 workflow. Before pushing, run `cargo test` and the Windows build above. `ci/` holds the

@@ -78,6 +78,15 @@ pub fn days(year: i64, month: i64, day: i64) -> i64 {
 
 #[cfg(windows)]
 pub fn get(url: &Url) -> Result<Reply, Error> {
+    let (body, date) = bytes(url, LIMIT, PATIENCE)?;
+    let body = String::from_utf8(body)
+        .map_err(|_| Error::Unreadable(format!("{} sent something that isn't text", url.host)))?;
+    Ok(Reply { body, date })
+}
+
+/// Anything, text or not, up to `limit` bytes. Cut off a little after that.
+#[cfg(windows)]
+pub fn bytes(url: &Url, limit: usize, patience: std::time::Duration) -> Result<(Vec<u8>, Option<f64>), Error> {
     use std::ffi::c_void;
     use windows::core::{w, Error as Failure, HSTRING, PCWSTR};
     use windows::Win32::Networking::WinHttp::*;
@@ -154,14 +163,14 @@ pub fn get(url: &Url) -> Result<Reply, Error> {
             step = "reading the answer";
             let mut body = Vec::new();
             let mut chunk = [0u8; 8192];
-            while body.len() < LIMIT {
+            while body.len() < limit {
                 let mut read = 0;
                 let buffer = chunk.as_mut_ptr() as *mut c_void;
                 WinHttpReadData(request.0, buffer, chunk.len() as u32, &mut read)?;
                 if read == 0 {
                     break;
                 }
-                if started.elapsed() > PATIENCE {
+                if started.elapsed() > patience {
                     step = "giving up on a slow answer";
                     return Err(Failure::from_hresult(windows::Win32::Foundation::E_ABORT));
                 }
@@ -181,9 +190,7 @@ pub fn get(url: &Url) -> Result<Reply, Error> {
         let refused = status == 429 || status >= 500;
         return Err(if refused { Error::Refused(why) } else { Error::Denied(why) });
     }
-    let body = String::from_utf8(body)
-        .map_err(|_| Error::Unreadable(format!("{host} sent something that isn't text")))?;
-    Ok(Reply { body, date })
+    Ok((body, date))
 }
 
 #[cfg(not(windows))]
