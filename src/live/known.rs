@@ -32,6 +32,8 @@ pub struct Job {
     pub locate: bool,
     /// Where to fetch for, or to fall back on if Windows can't say just now.
     pub place: Option<Place>,
+    /// That place is from the internet address, so it is no better than asking again.
+    pub rough: bool,
     pub source: Source,
     /// Ask another source if this one fails.
     pub stand_in: bool,
@@ -40,8 +42,10 @@ pub struct Job {
 /// What a fetch came back with.
 pub struct Outcome {
     pub place: Result<Place, NoPlace>,
-    /// Windows was asked and answered.
+    /// Somebody was asked and answered.
     pub located: bool,
+    /// It was not Windows, and the place is from the internet address.
+    pub rough: bool,
     pub forecast: Result<Fresh, Trouble>,
 }
 
@@ -72,6 +76,9 @@ pub struct Known {
     guess: Place,
     place: Option<Place>,
     located_at: f64,
+    rough: bool,
+    /// Fetch again as soon as the one that is out comes back.
+    again: bool,
     forecast: Option<Forecast>,
     fetched: Option<f64>,
     next: f64,
@@ -93,6 +100,8 @@ impl Known {
             guess,
             place: city,
             located_at: 0.0,
+            rough: false,
+            again: false,
             forecast: None,
             fetched: None,
             next: 0.0,
@@ -130,6 +139,7 @@ impl Known {
         if wanted {
             self.place = Some(place);
             self.located_at = located_at;
+            self.rough = saved["rough"].as_bool().unwrap_or(false);
             self.forecast = Some(forecast);
             self.fetched = Some(fetched);
             self.next = fetched + REFRESH;
@@ -149,10 +159,16 @@ impl Known {
     }
 
     pub fn status(&self) -> Status {
-        Status { updated: self.fetched, problem: self.problem }
+        Status { updated: self.fetched, problem: self.problem, rough: self.rough && self.place.is_some() }
+    }
+
+    /// Whether the place is from the internet address.
+    pub fn rough(&self) -> bool {
+        self.rough
     }
 
     pub fn refresh(&mut self) {
+        self.again = self.running.is_some();
         self.next = 0.0;
         self.located_at = 0.0;
     }
@@ -203,7 +219,7 @@ impl Known {
         // Two failures in a row, because the first after a sleep is only the Wi-Fi.
         let old = self.fetched.is_none_or(|at| !(0.0..STAND_IN).contains(&(unix - at)));
         let stand_in = self.borrowed || old && self.failures >= 2;
-        Some(Job { locate, place: self.place, source: self.source.clone(), stand_in })
+        Some(Job { locate, place: self.place, rough: self.rough, source: self.source.clone(), stand_in })
     }
 
     /// The number of the fetch that `due` last asked for.
@@ -224,6 +240,14 @@ impl Known {
     /// Takes in a finished fetch. Returns what to save, if there is something new.
     pub fn finish(&mut self, outcome: Outcome, unix: f64) -> Option<Value> {
         self.running = None;
+        let saved = self.take_in(outcome, unix);
+        if self.again {
+            self.refresh();
+        }
+        saved
+    }
+
+    fn take_in(&mut self, outcome: Outcome, unix: f64) -> Option<Value> {
         let place = match outcome.place {
             Ok(place) => place,
             Err(reason) => {
@@ -245,6 +269,7 @@ impl Known {
             self.forget();
         }
         self.place = Some(place);
+        self.rough = outcome.rough;
         let Fresh { reply, forecast, ahead, borrowed } = match outcome.forecast {
             Ok(fresh) => fresh,
             Err(trouble) => {
@@ -265,6 +290,7 @@ impl Known {
             "longitude": place.longitude,
             "automatic": self.city.is_none(),
             "located": self.located_at,
+            "rough": self.rough,
             "fetched": unix,
             "ahead": self.ahead,
             "borrowed": borrowed,
@@ -316,11 +342,11 @@ mod tests {
             "time": time, "weather_code": vec![3; 168], "cloud_cover": vec![percent; 168],
         }});
         let forecast = Forecast::parse(&reply).unwrap();
-        Outcome { place: Ok(place), located: true, forecast: Ok(Fresh { reply, forecast, ahead: 0.0, borrowed: false }) }
+        Outcome { place: Ok(place), located: true, rough: false, forecast: Ok(Fresh { reply, forecast, ahead: 0.0, borrowed: false }) }
     }
 
     fn offline() -> Outcome {
-        Outcome { place: Ok(LEEDS), located: false, forecast: Err(Trouble::NoAnswer) }
+        Outcome { place: Ok(LEEDS), located: false, rough: false, forecast: Err(Trouble::NoAnswer) }
     }
 
     #[test]
@@ -378,9 +404,9 @@ mod tests {
         known.finish(fetched(LEEDS, 100), T);
         known.refresh();
         assert_eq!(known.due(T + 60.0), Some(Job { locate: true, place: Some(LEEDS), ..Job::default() }));
-        let denied = Outcome { place: Err(NoPlace::Denied), located: false, forecast: Err(Trouble::NoAnswer) };
+        let denied = Outcome { place: Err(NoPlace::Denied), located: false, rough: false, forecast: Err(Trouble::NoAnswer) };
         known.finish(denied, T + 60.0);
-        let status = Status { updated: None, problem: Some(Problem::LocationOff) };
+        let status = Status { problem: Some(Problem::LocationOff), ..Status::default() };
         assert_eq!(known.status(), status);
         assert_eq!((known.place(), known.conditions(T)), (GUESS, Conditions::default()));
     }
@@ -392,7 +418,7 @@ mod tests {
             known.due(T);
             known.finish(fetched(LEEDS, 100), T);
             let place = Place { latitude, longitude: -1.55 };
-            known.finish(Outcome { place: Ok(place), located: true, forecast: Err(Trouble::NoAnswer) }, T + 11_000.0);
+            known.finish(Outcome { place: Ok(place), located: true, rough: false, forecast: Err(Trouble::NoAnswer) }, T + 11_000.0);
             assert_eq!((known.place(), known.conditions(T + 11_000.0).cloud_low), (place, cloud));
         }
     }
@@ -550,5 +576,22 @@ mod tests {
             }
         }
         assert_eq!(tries[..3], [(0, false), (60, false), (180, true)]);
+    }
+
+    #[test]
+    fn an_answer_during_a_fetch_is_not_forgotten() {
+        let mut known = Known::new(None, GUESS, None);
+        known.due(T);
+        // Windows answers just after the internet address was used instead.
+        known.refresh();
+        assert!(known.due(T + 1.0).is_none(), "one at a time");
+        let saved = known.finish(Outcome { rough: true, ..fetched(LEEDS, 100) }, T + 2.0).unwrap();
+        assert!(known.status().rough);
+        let job = known.due(T + 2.1).unwrap();
+        assert!(job.locate && job.rough);
+        known.finish(fetched(LEEDS, 100), T + 3.0);
+        assert!(!known.status().rough);
+        assert!(known.due(T + 4.0).is_none(), "only once");
+        assert!(Known::new(None, GUESS, Some(&saved)).status().rough, "after a restart too");
     }
 }

@@ -8,6 +8,7 @@ mod air;
 mod clouds;
 mod forecast;
 pub mod http;
+mod ip;
 mod known;
 mod location;
 mod met;
@@ -36,6 +37,8 @@ pub struct Status {
     /// When the forecast was fetched, in seconds since 1970.
     pub updated: Option<f64>,
     pub problem: Option<Problem>,
+    /// The place is only about right, because Windows doesn't say.
+    pub rough: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -121,7 +124,7 @@ impl Live {
             if let Err(error) = thread.spawn(move || live.finish(id, fetch(&job, &live.file))) {
                 note(&format!("could not start a fetch: {error}"));
                 let forecast = Err(Trouble::NoAnswer);
-                let nothing = Outcome { place: Err(NoPlace::Unknown), located: false, forecast };
+                let nothing = Outcome { place: Err(NoPlace::Unknown), located: false, rough: false, forecast };
                 lock(&self.known).finish(nothing, clock());
             }
         }
@@ -139,7 +142,7 @@ impl Live {
         if !self.is_current() {
             return;
         }
-        let denied = matches!(outcome.place, Err(NoPlace::Denied));
+        let refused = matches!(outcome.place, Err(NoPlace::Denied));
         let guess = outcome.place.is_err().then(location::guess);
         let saved = {
             let mut known = lock(&self.known);
@@ -149,12 +152,13 @@ impl Live {
             if let Some(guess) = guess {
                 known.guess_again(guess);
             }
+            // The internet address only takes over from Windows when Windows says no.
+            if refused || outcome.rough && !known.rough() {
+                // It holds where the PC was, and the next start would go by it.
+                let _ = std::fs::remove_file(&self.file);
+            }
             known.finish(outcome, clock())
         };
-        if denied {
-            // It holds where the PC was, and the next start would go by it.
-            let _ = std::fs::remove_file(&self.file);
-        }
         if let Some(saved) = saved {
             if let Err(error) = save(&self.file, &saved.to_string()) {
                 note(&format!("forecast not saved: {error}"));
@@ -206,31 +210,47 @@ fn real(place: Place) -> bool {
     place.latitude.abs() <= 90.0 && place.longitude.abs() <= 180.0
 }
 
-fn fetch(job: &Job, file: &Path) -> Outcome {
-    let mut located = false;
-    let place = if job.locate {
-        match location::find(refresh) {
-            Found::At(place) => {
-                located = true;
-                // About 1 km: plenty for weather, and all that ever leaves the PC.
-                let round = |v: f64| (v * 100.0).round() / 100.0;
-                Ok(Place {
-                    latitude: round(place.latitude),
-                    longitude: round(place.longitude),
-                })
-            }
-            Found::Denied => {
-                note("Windows says no to location");
-                Err(NoPlace::Denied)
-            }
-            Found::Failed(error) => {
-                note(&format!("location not found: {error}"));
-                job.place.ok_or(NoPlace::Unknown)
-            }
+/// How long Windows may take while there is nothing to show yet. Its question can be on the
+/// screen for as long as the person likes, and the weather need not wait for that.
+const FIRST: Duration = Duration::from_secs(4);
+const LATER: Duration = Duration::from_secs(45);
+
+/// Where to fetch for, whether anybody just said so, and whether it was not Windows.
+fn locate(job: &Job, ask: impl FnOnce(Duration) -> Found, by_address: impl FnOnce() -> Option<Place>) -> (Result<Place, NoPlace>, bool, bool) {
+    if !job.locate {
+        return (job.place.ok_or(NoPlace::Unknown), false, job.rough);
+    }
+    let known = job.place.filter(|_| !job.rough);
+    let missing = match ask(if known.is_some() { LATER } else { FIRST }) {
+        Found::At(place) => return (Ok(round(place)), true, false),
+        Found::Denied => {
+            note("Windows says no to location");
+            NoPlace::Denied
         }
-    } else {
-        job.place.ok_or(NoPlace::Unknown)
+        Found::Failed(error) => {
+            note(&format!("location not found: {error}"));
+            // Windows knew it before, and better than anybody else would.
+            if let Some(place) = known {
+                return (Ok(place), false, false);
+            }
+            NoPlace::Unknown
+        }
     };
+    match by_address() {
+        Some(place) => (Ok(round(place)), true, true),
+        None => (job.place.filter(|_| job.rough).ok_or(missing), false, job.rough),
+    }
+}
+
+/// About 1 km: plenty for weather, and all that ever leaves the PC.
+fn round(place: Place) -> Place {
+    let round = |v: f64| (v * 100.0).round() / 100.0;
+    Place { latitude: round(place.latitude), longitude: round(place.longitude) }
+}
+
+fn fetch(job: &Job, file: &Path) -> Outcome {
+    let ask = |patience| location::find(patience, refresh);
+    let (place, located, rough) = locate(job, ask, || ip::find(location::guess()));
     let forecast = match &place {
         Ok(place) => forecast_for(place, job, file).map_err(|error| {
             note(&format!("no forecast: {error}"));
@@ -244,7 +264,7 @@ fn fetch(job: &Job, file: &Path) -> Outcome {
     if forecast.is_ok() {
         note("forecast updated");
     }
-    Outcome { place, located, forecast }
+    Outcome { place, located, rough, forecast }
 }
 
 /// Asks the chosen source, and if need be the one that stands in for it.
@@ -376,7 +396,7 @@ mod tests {
             let hour = (clock() / 3600.0).floor() * 3600.0;
             let json = serde_json::json!({ "hourly": { "time": [hour, hour + 3600.0], "weather_code": [3, 3] } });
             let forecast = Forecast::parse(&json).unwrap();
-            Outcome { place: Ok(leeds), located: true, forecast: Ok(Fresh { reply: json, forecast, ahead: 0.0, borrowed: false }) }
+            Outcome { place: Ok(leeds), located: true, rough: false, forecast: Ok(Fresh { reply: json, forecast, ahead: 0.0, borrowed: false }) }
         };
         // Only a service that has asked for a fetch takes one in.
         let begin = |live: &Live| {
@@ -390,7 +410,7 @@ mod tests {
         assert_eq!(Live::start_in(&folder, None).place(), leeds, "remembered after a restart");
 
         let live = Live::start_in(&folder, None);
-        live.finish(begin(&live), Outcome { place: Err(NoPlace::Denied), located: false, forecast: Err(Trouble::NoAnswer) });
+        live.finish(begin(&live), Outcome { place: Err(NoPlace::Denied), located: false, rough: false, forecast: Err(Trouble::NoAnswer) });
         assert!(!file.exists(), "the refused location is still on disk");
         assert_eq!(Live::start_in(&folder, None).place(), location::guess());
 
@@ -518,6 +538,38 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
+    #[test]
+    fn windows_goes_before_the_internet_address() {
+        let (home, town) = (Place { latitude: 53.801, longitude: -1.551 }, Place { latitude: 53.7, longitude: -1.5 });
+        let nobody = || -> Option<Place> { panic!("asked by address") };
+        let said = |(place, located, rough): (Result<Place, NoPlace>, bool, bool)| (place.ok(), located, rough);
+        let job = |place, rough| Job { locate: true, place, rough, ..Job::default() };
+        let silent = || Found::Failed("no answer".into());
+
+        let first = job(None, false);
+        assert_eq!(said(locate(&first, |_| Found::At(home), nobody)), (Some(round(home)), true, false));
+        // A question on the screen must not keep the sky waiting.
+        let asked = |patience| { assert_eq!(patience, FIRST); silent() };
+        assert_eq!(said(locate(&first, asked, || Some(town))), (Some(town), true, true));
+        assert_eq!(said(locate(&first, |_| Found::Denied, || Some(town))), (Some(town), true, true));
+        assert!(matches!(locate(&first, |_| Found::Denied, || None).0, Err(NoPlace::Denied)));
+        assert!(matches!(locate(&first, |_| silent(), || None).0, Err(NoPlace::Unknown)));
+
+        // Windows said so before, and only fails to this time.
+        let known = job(Some(home), false);
+        assert_eq!(said(locate(&known, |_| silent(), nobody)), (Some(home), false, false));
+        assert_eq!(said(locate(&known, |_| Found::Denied, || Some(town))), (Some(town), true, true));
+        assert!(locate(&known, |_| Found::Denied, || None).0.is_err(), "no longer allowed to know");
+
+        let rough = job(Some(town), true);
+        assert_eq!(said(locate(&rough, |_| Found::At(home), nobody)), (Some(round(home)), true, false));
+        assert_eq!(said(locate(&rough, |_| Found::Denied, || None)), (Some(town), false, true));
+
+        // A city somebody picked: nobody is asked at all.
+        let city = Job { place: Some(home), ..Job::default() };
+        assert_eq!(said(locate(&city, |_| panic!("asked Windows"), nobody)), (Some(home), false, false));
+    }
+
     /// Needs the internet and Windows: `cargo test -- --ignored`.
     #[cfg(windows)]
     #[test]
@@ -528,7 +580,7 @@ mod tests {
         let leeds = Some(Place { latitude: 53.8, longitude: -1.55 });
         let replaced = Live::start_in(&folder, None);
         let live = Live::start_in(&folder, leeds);
-        replaced.finish(1, Outcome { place: Ok(replaced.place()), located: true, forecast: Err(Trouble::NoAnswer) });
+        replaced.finish(1, Outcome { place: Ok(replaced.place()), located: true, rough: false, forecast: Err(Trouble::NoAnswer) });
         assert_eq!(status(), Status::default(), "a replaced service is ignored");
         for _ in 0..60 {
             println!("{:?}", live.conditions(clock()));
@@ -552,7 +604,7 @@ mod tests {
     #[ignore]
     fn asks_windows_for_the_location() {
         println!("guess: {:?}", location::guess());
-        match location::find(|| ()) {
+        match location::find(LATER, || ()) {
             Found::At(_) => println!("found"),
             Found::Denied => println!("denied"),
             Found::Failed(error) => println!("failed: {error}"),

@@ -135,9 +135,10 @@ impl Drop for Tray {
 /// Shows the menu at the pointer and carries out what was picked.
 pub fn menu(window: HWND) -> Command {
     let settings = Settings::load();
-    let problem = live::status().problem;
+    let live::Status { problem, rough, .. } = live::status();
     let state = State {
         location_off: problem == Some(Problem::LocationOff),
+        location_rough: rough,
         source_silent: matches!(problem, Some(Problem::Offline | Problem::Source)),
         settings: settings.clone(),
         paused: pace::paused(),
@@ -226,6 +227,8 @@ pub fn bring_back(window: HWND) {
 struct State {
     /// Windows refuses to say where the PC is.
     location_off: bool,
+    /// It is from the internet address instead.
+    location_rough: bool,
     /// The chosen weather source did not answer the last time.
     source_silent: bool,
     settings: Settings,
@@ -323,14 +326,21 @@ unsafe fn fill(menu: HMENU, state: &State) -> Result<()> {
         Location::Automatic => None,
     };
     let off = state.location_off && city.is_none();
-    let automatic = if off { "&Automatic (off in Windows)" } else { "&Automatic" };
+    let rough = state.location_rough && city.is_none();
+    let automatic = if off {
+        "&Automatic (off in Windows)"
+    } else if rough {
+        "&Automatic (nearest town)"
+    } else {
+        "&Automatic"
+    };
     add(location, Item::Automatic, automatic, Mark::radio(city.is_none()))?;
     if let Some(name) = city {
         // A single & would underline the next letter instead of showing.
         add(location, Item::CurrentCity, &name.replace('&', "&&"), Mark::Radio)?;
     }
     add(location, Item::ChooseCity, "&Choose city…", Mark::None)?;
-    if off {
+    if off || rough {
         separator(location)?;
         add(location, Item::LocationSettings, "&Turn on location in Windows…", Mark::None)?;
     }
@@ -533,6 +543,7 @@ mod tests {
         for trouble in [false, true] {
             let state = State {
                 location_off: trouble,
+                location_rough: !trouble,
                 source_silent: trouble,
                 settings: Settings::default(),
                 paused: false,
