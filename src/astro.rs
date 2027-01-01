@@ -11,8 +11,6 @@ struct Bodies {
     moon: Dir,
     /// Degrees from the sun along the ecliptic, eastward, 0 to 360.
     elongation: f64,
-    /// Local sidereal time in radians: how far the stars have turned.
-    sidereal: f64,
 }
 
 /// The view faces the equator: south from the northern half, north from the southern.
@@ -33,7 +31,6 @@ pub fn celestial(unix: f64, place: Place) -> Celestial {
         morning_on_left: place.latitude >= 0.0,
         moon: view(b.moon),
         moon_phase: (b.elongation / 360.0) as f32,
-        star_angle: (facing * b.sidereal) as f32,
     }
 }
 
@@ -104,7 +101,6 @@ fn bodies(unix: f64, latitude: f64, longitude: f64) -> Bodies {
         sun,
         moon: moon.map(|v| v / length),
         elongation: (moon_lon - sun_lon).rem_euclid(360.0),
-        sidereal,
     }
 }
 

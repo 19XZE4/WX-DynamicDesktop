@@ -19,7 +19,7 @@ cbuffer Scene : register(b0) {
     float rain;
     float snow;
     float thunder;
-    float star_angle;   // radians the star field has turned
+    float unused_four;
 
     float2 drift;       // how far the wind has carried the clouds; use this, not wind * time,
     float2 wind;        // so that clouds do not jump when the wind changes. x = to the right

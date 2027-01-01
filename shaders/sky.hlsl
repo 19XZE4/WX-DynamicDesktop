@@ -93,10 +93,12 @@ float3 star_layer(float2 p, float cells, uint layer, float share, float bright, 
     float2 d = (frac(q) - (0.25 + 0.5 * r.xy)) / cells;
     float r2 = dot(d, d) / (radius * radius);
     float glow = exp(-r2) + 0.04 * size * exp(-r2 * 0.12);
-    // Each star swells and fades over 6 to 12 seconds. Whole numbers of turns an hour,
-    // because the clock wraps there.
-    float turns = floor(lerp(300, 600, k.y)) * 6.2831853 / 3600.0;
-    float twinkle = 1 - (0.2 + 0.4 * k.z) * (0.5 + 0.5 * sin(time * turns + 6.2831853 * r.x));
+    // A star shines steadily, and twinkles for three seconds once every 30 to 90. Whole
+    // numbers of times an hour, because the clock wraps there.
+    float often = floor(lerp(40, 120, k.y));
+    float since = saturate(frac(time * often / 3600.0 + r.x) * 1200.0 / often);
+    float swing = sin(3.14159265 * since);
+    float twinkle = (0.9 - 0.2 * k.z) * (1 + 0.6 * swing * swing * sin(since * 5 * 6.2831853));
     // Most are white, one in five has a touch of yellow and one in eight of orange.
     float hue = frac(k.x * 61.7);
     float3 tint = hue < 0.675 ? float3(0.95, 0.97, 1.0) : hue < 0.875 ? float3(1.0, 0.96, 0.86) : float3(1.0, 0.91, 0.80);
@@ -104,8 +106,8 @@ float3 star_layer(float2 p, float cells, uint layer, float share, float bright, 
 }
 
 float3 star_field(float2 uv, float px) {
-    // The field turns about a point just below the picture.
-    float2 p = turned(float2((uv.x - 0.5) * aspect, uv.y * tall - (tall + 0.14)), star_turn);
+    // The stars stand still, by choice: Apple's drift slowly. Tilted, so that their cells do not line up with the screen.
+    float2 p = turned(float2((uv.x - 0.5) * aspect, uv.y * tall - (tall + 0.14)), float2(0.8, 0.6));
     float3 light = star_layer(p, 34, 20, 0.22, 0.90, px)
                  + star_layer(p, 20, 30, 0.25, 1.35, px)
                  + star_layer(p, 10, 40, 0.30, 1.50, px);
