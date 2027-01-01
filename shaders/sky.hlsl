@@ -107,7 +107,7 @@ float3 star_layer(float2 p, float cells, uint layer, float share, float bright, 
     float there = saturate((share * lerp(1.06, 0.5, sky_hidden) - r.z) / (0.06 * share));
 
     float size = bright * (0.45 + 0.55 * k.x);
-    float radius = 0.0003 + 0.00011 * size;
+    float radius = 0.00045 + 0.000165 * size;
     float2 d = (frac(q) - (0.25 + 0.5 * r.xy)) / cells;
     float r2 = dot(d, d) / (radius * radius);
     float middle = 0;
