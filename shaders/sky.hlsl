@@ -84,7 +84,17 @@ float round_noise(float2 p) {
 }
 
 // One star at most per cell, kept clear of the cell's edges so that neighbours need no look.
-// The bright middle is averaged over four points of the pixel.
+float2 area_below(float2 x) {
+    // The error function, to within a few thousandths.
+    float2 x2 = x * x;
+    return sign(x) * sqrt(1 - exp(-x2 * (1.2732 + 0.147 * x2) / (1 + 0.147 * x2)));
+}
+
+// The stars' cells are tilted, so that they do not line up with the screen.
+static const float2 STAR_TILT = float2(0.8, 0.6);
+
+// Stars are about as small as a pixel, or smaller, so their bright middle is averaged over the
+// whole pixel and not over a few points of it, which could miss it.
 float3 star_layer(float2 p, float cells, uint layer, float share, float bright, float px) {
     float2 q = p * cells;
     int2 cell = (int2)floor(q);
@@ -97,15 +107,16 @@ float3 star_layer(float2 p, float cells, uint layer, float share, float bright, 
     float there = saturate((share * lerp(1.06, 0.5, sky_hidden) - r.z) / (0.06 * share));
 
     float size = bright * (0.45 + 0.55 * k.x);
-    float radius = max(px * 0.75, 0.0009 + 0.00033 * size);
+    float radius = 0.0003 + 0.00011 * size;
     float2 d = (frac(q) - (0.25 + 0.5 * r.xy)) / cells;
     float r2 = dot(d, d) / (radius * radius);
     float middle = 0;
-    [branch] if (r2 < 12.0) {
-        for (int i = 0; i < 4; i++) {
-            float2 e = d + POINTS[i] * px;
-            middle += 0.25 * exp(-dot(e, e) / (radius * radius));
-        }
+    float reach = 3 * radius + px;
+    [branch] if (dot(d, d) < reach * reach) {
+        float2 e = turned(d, float2(STAR_TILT.x, -STAR_TILT.y));
+        float2 covered = 0.8862 * radius / px * (area_below((e + 0.5 * px) / radius) - area_below((e - 0.5 * px) / radius));
+        // One smaller than a pixel gets some of its lost light back, or it would hardly show at 1080p.
+        middle = covered.x * covered.y * min(1 + 0.14 * px * px / (radius * radius), 2.5);
     }
     float glow = middle + 0.04 * size * exp(-r2 * 0.12);
     // A star shines steadily, and twinkles for three seconds once every 30 to 90. Whole
@@ -121,8 +132,8 @@ float3 star_layer(float2 p, float cells, uint layer, float share, float bright, 
 }
 
 float3 star_field(float2 uv, float px) {
-    // The stars stand still, by choice: Apple's drift slowly. Tilted, so that their cells do not line up with the screen.
-    float2 p = turned(float2((uv.x - 0.5) * aspect, uv.y * tall - (tall + 0.14)), float2(0.8, 0.6));
+    // The stars stand still, by choice: Apple's drift slowly.
+    float2 p = turned(float2((uv.x - 0.5) * aspect, uv.y * tall - (tall + 0.14)), STAR_TILT);
     float3 light = star_layer(p, 34, 20, 0.22, 0.90, px)
                  + star_layer(p, 20, 30, 0.25, 1.35, px)
                  + star_layer(p, 10, 40, 0.30, 1.50, px);
@@ -275,7 +286,11 @@ float3 sky(float2 uv, float2 pixel, SkyRamp ramp) {
             color = draw_moon(color, behind, at, px);
         }
     }
-    [branch] if (meteor_light > 0) color = screen(color, shooting_star(at));
+    [branch] if (meteor_light > 0) {
+        float3 light = 0;
+        [loop] for (int i = 0; i < 4; i++) light += 0.25 * shooting_star(at + POINTS[i] * px);
+        color = screen(color, light);
+    }
     // Everything about the sun is screen(), which can be done beforehand and laid on here.
     [branch] if (sun_glow > 0.004) color = screen(color, sun_texture.SampleLevel(linear_clamp, pixel / part, 0).rgb);
     return color;
