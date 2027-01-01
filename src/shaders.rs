@@ -32,13 +32,14 @@ const SOURCE: &str = concat!(
 );
 
 /// Entry point and kind.
-const ENTRIES: [(PCSTR, PCSTR); 6] = [
+const ENTRIES: [(PCSTR, PCSTR); 7] = [
     (s!("vs_full"), s!("vs_4_0")),
     (s!("ps_clouds"), s!("ps_4_0")),
     (s!("ps_fog"), s!("ps_4_0")),
     (s!("ps_compose"), s!("ps_4_0")),
     (s!("vs_particles"), s!("vs_4_0")),
     (s!("ps_particles"), s!("ps_4_0")),
+    (s!("ps_kept"), s!("ps_4_0")),
 ];
 
 /// The compiled shaders, in the order of `ENTRIES`.

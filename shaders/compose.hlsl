@@ -39,3 +39,8 @@ float4 ps_compose(Full full) : SV_Target {
     color += (dither_noise(full.pos.xy) - 0.5) / 255.0;
     return float4(saturate(color), 1);
 }
+
+// The picture a monitor stood still on, laid over the new one while it fades out.
+float4 ps_kept(Full full) : SV_Target {
+    return float4(clouds_texture.SampleLevel(linear_clamp, full.pos.xy / part, 0).rgb, 1);
+}

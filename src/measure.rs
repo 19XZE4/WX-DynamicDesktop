@@ -95,7 +95,7 @@ fn report(step: usize) -> Result<String> {
                 view: Default::default(),
                 ground: 1.0,
             };
-            frames += renderer.draw(&surface, &scene)? as u64;
+            frames += renderer.draw(&surface, &scene, None)? as u64;
             if frames == 1 {
                 let _ = write!(text, "First picture after {} ms\r\n\r\n", launch.elapsed().as_millis());
             }
