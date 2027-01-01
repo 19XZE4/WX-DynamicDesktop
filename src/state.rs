@@ -126,8 +126,6 @@ pub struct Celestial {
     pub moon: [f32; 3],
     /// 0 new, 0.5 full, 1 new again.
     pub moon_phase: f32,
-    /// Radians the star field has turned.
-    pub star_angle: f32,
 }
 
 /// Everything needed to draw one frame.

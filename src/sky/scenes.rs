@@ -102,7 +102,7 @@ const DAYLIGHT: [u32; 4] = [0; 4];
 // Only the day scenes light the air: in every recording Apple's low-sun skies are plain,
 // still gradients.
 const DESIGNS: [Design; COUNT] = [
-    // Night: stars that drift and twinkle, now and then a shooting star.
+    // Night: still stars that sometimes twinkle, now and then a shooting star.
     Design {
         stops: [0x01010D, 0x0D0F27, 0x19223D, 0x263655],
         sun_color: 0x6F8FD8, day: 0.0,

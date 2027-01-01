@@ -55,8 +55,6 @@ struct Preview {
     /// What was showing when it was picked, and how long ago that was.
     before: Celestial,
     since: f64,
-    /// Turns the stars back when the animation skips ahead, so that they do not jump.
-    stars: f32,
     /// What the weather picker chose.
     weather: Conditions,
     /// What `weather` is on its way to: the line picked in the list.
@@ -87,7 +85,6 @@ impl Preview {
             // Nobody should have to wait minutes for the shooting star here.
             let skip = (sky::next_meteor(self.clock()) as f64 - FADE - 3.0).max(0.0);
             self.seconds += skip;
-            self.stars += (skip / 3600.0 * std::f64::consts::TAU) as f32;
         }
     }
 
@@ -112,7 +109,6 @@ impl Preview {
         sky.sun = std::array::from_fn(|i| ease(self.before.sun[i], sky.sun[i]));
         sky.moon = std::array::from_fn(|i| ease(self.before.moon[i], sky.moon[i]));
         sky.sun_altitude = ease(self.before.sun_altitude, sky.sun_altitude);
-        sky.star_angle = today.star_angle;
         sky
     }
 
@@ -153,7 +149,7 @@ impl Preview {
     }
 
     fn draw(&mut self) -> Result<()> {
-        let mut celestial = self.shown();
+        let celestial = self.shown();
         let text = HSTRING::from(if self.picked.is_none() && self.since > FADE {
             let most = |a: &usize, b: &usize| celestial.scenes[*a].total_cmp(&celestial.scenes[*b]);
             scenes::NAMES[(0..scenes::COUNT).max_by(most).unwrap_or(0)]
@@ -190,7 +186,6 @@ impl Preview {
                 }
             }
         }
-        celestial.star_angle += self.stars;
         let scene = Scene {
             time: self.clock(),
             celestial,
@@ -405,7 +400,6 @@ fn start() -> Result<()> {
             picked: None,
             before: astro::celestial(now(), place),
             since: FADE,
-            stars: 0.0,
             weather: Conditions::default(),
             retry: None,
             last_error: String::new(),

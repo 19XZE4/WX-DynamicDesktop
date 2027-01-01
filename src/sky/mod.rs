@@ -31,7 +31,7 @@ pub struct Paint {
     meteor: [f32; 4],
     meteor_light: f32,
     lens: f32,
-    star_turn: [f32; 2],
+    light_spare: [f32; 2],
     glare: Glare,
     beams: f32,
     haze_sun: f32,
@@ -159,12 +159,7 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
         meteor,
         meteor_light: if stars > 0.6 { meteor_light * stars } else { 0.0 },
         lens: look.lens * sun_clear,
-        star_turn: {
-            // The slow drift measured in Apple's night sky, one turn an hour, plus the real
-            // turning of the sky.
-            let angle = turns(time, 1.0) - sky.star_angle;
-            [angle.cos(), angle.sin()]
-        },
+        light_spare: [0.0; 2],
         glare: glare(time),
         beams: look.beams * sun_clear,
         haze_sun,
