@@ -4,30 +4,24 @@
 clock, the place and the weather, and hands it to `render.rs`, which draws it into a window
 that `desktop.rs` placed behind the icons.
 
-Every file has one owner, the thread named here.
+Every file belongs to one part.
 
-| Part | Files | Owner |
-| --- | --- | --- |
-| Skeleton, merging to main | `app.rs` `guard.rs` `compat.rs` `render.rs` `shaders.rs` `between.rs` `cards.rs` `usage.rs` `quality.rs` `recovery.rs` `fault.rs` `measure.rs` `state.rs` `shot.rs` `main.rs` `log.rs` `shaders/common.hlsl` `shaders/compose.hlsl` `ci/` `PARTS.md` `Cargo.toml` | Plan live weather wallpaper app |
-| Desktop layer, monitors | `desktop.rs` `span.rs` | Fit the sky to every monitor |
-| Sky, sun, moon, stars, preview | `astro.rs` `sky/` `preview.rs` `shaders/sky.hlsl` `shaders/sky_light.hlsl` | Build day and night sky |
-| Clouds, weather picker | `shaders/weather.hlsl` `weather.rs` `sky/cloud_colours.rs` `assets/clouds.bin` `tools/cloudbake/` | Build animated clouds, rain and snow |
-| Rain, snow, lightning | `shaders/precipitation.hlsl` `precipitation.rs` | Match Apple's rain, snow and lightning |
-| Fog, haze, smoke | `shaders/fog.hlsl` `live/air.rs` | Match Apple's fog, haze and smoke |
-| Forecast and location | `live/` `source.rs` | Add live local weather |
-| Tray, settings, pause rules | `tray.rs` `city.rs` `theme.rs` `settings.rs` `startup.rs` `pace.rs` `rules.rs` `motion.rs` | Build tray menu and settings |
-| Lock screen | `lockscreen.rs` | Show the sky on the lock screen |
-| Installer, app icon | `installer/` `build.rs` | Build Windows installer |
-| Updates | `update.rs` `installer/update-test.sh` `installer/release.sh` | Add automatic app updates |
+| Part | Files |
+| --- | --- |
+| Skeleton, merging to main | `app.rs` `guard.rs` `compat.rs` `render.rs` `shaders.rs` `between.rs` `cards.rs` `usage.rs` `quality.rs` `recovery.rs` `fault.rs` `measure.rs` `state.rs` `shot.rs` `main.rs` `log.rs` `shaders/common.hlsl` `shaders/compose.hlsl` `ci/` `PARTS.md` `Cargo.toml` |
+| Desktop layer, monitors | `desktop.rs` `span.rs` |
+| Sky, sun, moon, stars, preview | `astro.rs` `sky/` `preview.rs` `shaders/sky.hlsl` `shaders/sky_light.hlsl` |
+| Clouds, weather picker | `shaders/weather.hlsl` `weather.rs` `sky/cloud_colours.rs` `assets/clouds.bin` `tools/cloudbake/` |
+| Rain, snow, lightning | `shaders/precipitation.hlsl` `precipitation.rs` |
+| Fog, haze, smoke | `shaders/fog.hlsl` `live/air.rs` |
+| Forecast and location | `live/` `source.rs` |
+| Tray, settings, pause rules | `tray.rs` `city.rs` `theme.rs` `settings.rs` `startup.rs` `pace.rs` `rules.rs` `motion.rs` |
+| Lock screen | `lockscreen.rs` |
+| Installer, app icon | `installer/` `build.rs` |
+| Updates | `update.rs` `installer/update-test.sh` `installer/release.sh` |
 
-Keep to your own files. If you need a new field in `state.rs`, a new shader input or another
-drawing pass, ask the skeleton's owner: they merge everything. A part may become a folder (`live/mod.rs`) if it needs more files.
-Everybody may add features or crates to `Cargo.toml`, a line to `ci/samples.txt`, and an entry
-to the weather picker; keep the exe small.
-
-Nick compared two cloud styles and picked the one on main; the second is not merged.
-"Compare every scene with Apple's", "Find bugs across the app" and "Trim memory and
-graphics use" own no files: they report to the owner, or send a small pull request the owner agrees to.
+A part may become a folder (`live/mod.rs`) if it needs more files. Every line of `ci/samples.txt` is a
+picture to look at; add what you need to see. Keep the exe small.
 
 Rules every part relies on:
 - The app starts on Windows 10 version 1607 (build 14393) and newer. Look up any function newer
@@ -86,8 +80,8 @@ To hang and crash the app on purpose with Wine: `ci/guard-test.sh`.
 `installer/build.sh [folder]` builds the app and its installer, and zips the installer.
 `installer/wine-test.sh` then installs, upgrades and uninstalls it with Wine. The installer
 closes the app through its window classes (`WXDynamicDesktop`, `WXPreview`), knows the startup
-entry of `startup.rs`, and the uninstaller deletes `%LOCALAPPDATA%\WX-DynamicDesktop`: tell
-its owner if any of those change.
+entry of `startup.rs`, and the uninstaller deletes `%LOCALAPPDATA%\WX-DynamicDesktop`: change
+it there too if any of those change.
 
 The uninstaller runs `wx-dynamicdesktop.exe --restore-lock-screen` before deleting anything, which
 puts the old lock screen picture back. Wine has no lock screen, so `lockscreen.rs` tests its
@@ -103,8 +97,7 @@ Copies that the installer didn't put there never update. To take a bad release b
 one: the app never goes back a version. `installer/update-test.sh` tries it all with Wine.
 A new library needs its line in `installer/licenses.txt`, which the setup installs.
 
-There are no automatic GitHub test runs: Nick does not want to pay for them, so do not add a
-workflow. Before pushing, run `cargo test` and the Windows build above. `ci/` holds the
+There are no automatic GitHub test runs, so do not add a workflow. Before pushing, run `cargo test` and the Windows build above. `ci/` holds the
 Windows checks, to be run by hand on a Windows PC: `desktop-test.ps1` for the desktop layer,
 `samples.ps1` to draw every line of `samples.txt`.
 `soak/soak.py --seed 1 --days 1` (Linux) runs the app under Wine through a day in about 36 minutes,

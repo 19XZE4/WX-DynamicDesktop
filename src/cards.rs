@@ -1,5 +1,7 @@
 //! Which graphics card draws the sky, and what the screens can show. Owner: the skeleton.
 
+use std::cell::RefCell;
+
 use windows::core::Interface;
 use windows::Win32::Devices::Display::*;
 use windows::Win32::Foundation::HWND;
@@ -11,6 +13,25 @@ pub use crate::settings::Card;
 
 /// The maker of the software renderer, among the makers of graphics cards.
 pub const MICROSOFT: u32 = 0x1414;
+
+/// What is asked for again and again, kept because looking for cards can wake a laptop's second one.
+struct Known {
+    factory: IDXGIFactory1,
+    several: Option<bool>,
+}
+
+thread_local!(static KNOWN: RefCell<Option<Known>> = const { RefCell::new(None) });
+
+/// Anew only after cards or screens have come, gone or changed, HDR included.
+fn known<T>(ask: impl FnOnce(&mut Known) -> T) -> Option<T> {
+    KNOWN.with_borrow_mut(|known| unsafe {
+        known.take_if(|k| !k.factory.IsCurrent().as_bool());
+        if known.is_none() {
+            *known = CreateDXGIFactory1().ok().map(|factory| Known { factory, several: None });
+        }
+        known.as_mut().map(ask)
+    })
+}
 
 /// The cards in this PC, the fastest first or the most frugal. Laptops often have two: one that is
 /// part of the processor, which Windows picks when not asked, and one from NVIDIA or AMD.
@@ -62,7 +83,7 @@ pub fn find(card: Card) -> Option<IDXGIAdapter1> {
 
 /// Whether there is a card to choose.
 pub fn several() -> bool {
-    all(Card::Fast).len() > 1
+    known(|k| *k.several.get_or_insert_with(|| all(Card::Fast).len() > 1)).unwrap_or(false)
 }
 
 /// How bright to draw white in plain amounts of light, where 1 is 80 candela a square metre. 0 for an
@@ -74,7 +95,7 @@ pub fn white(window: HWND) -> f32 {
 fn deep(window: HWND) -> Option<f32> {
     unsafe {
         let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
-        let factory = CreateDXGIFactory1::<IDXGIFactory1>().ok()?;
+        let factory = known(|k| k.factory.clone())?;
         for i in 0..16 {
             let Ok(card) = factory.EnumAdapters1(i) else { break };
             for o in 0..16 {

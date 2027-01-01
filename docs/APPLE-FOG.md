@@ -71,5 +71,5 @@ Drawn with Wine, landscape, cut to a phone's width, at three moments (contrast: 
 The sun holds the top of haze and smoke still.
 
 ## Left
-- Nick's verdict, moving.
+- A look at it moving.
 - A second recording of fog, smoke and dust by day, to tell what is Apple's from what is one moment.

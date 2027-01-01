@@ -150,7 +150,7 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
         // It rises and sinks out of sight, and shows once it is near its place.
         sun_disc: smooth(0.55, 1.0, look.disc) * sun_clear,
         moon_lit: moon_lit(sky.sun, sky.moon),
-        // No moon by day: Nick's choice. It fades out between sunrise and morning.
+        // No moon by day, by choice. It fades out between sunrise and morning.
         moon_disc: moon_up * moon_clear * (1.0 - 0.62 * day) * (1.0 - smooth(0.45, 0.80, day)),
         sun_glow: look.glow * sun_clear,
         sun_low: look.low,

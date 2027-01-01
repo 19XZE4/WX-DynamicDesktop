@@ -101,8 +101,9 @@ float4 ps_compose(Full full) : SV_Target {
 }
 
 // The picture a monitor stood still on, laid over the new one while it fades out.
+// Pixel by pixel, unless the quality changed in between.
 float4 ps_kept(Full full) : SV_Target {
-    return float4(clouds_texture.Load(int3(full.pos.xy, 0)).rgb, 1);
+    return float4(clouds_texture.SampleLevel(linear_clamp, full.pos.xy / part, 0).rgb, 1);
 }
 
 // The finished picture, as the screen wants it: as it is, or for a screen that takes more than 8 bits
