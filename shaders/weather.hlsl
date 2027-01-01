@@ -16,7 +16,8 @@
 // Every read names its mip level, so that reads can sit inside branches: a layer costs
 // nothing where it does not show. `scale` is how high a texture is drawn, in units of the shorter side.
 float wx_level(float scale) {
-    return max(0.0, log2(768.0 * tall / size.y) - log2(scale));
+    // Four points to a pixel are half a pixel apart.
+    return max(0.0, log2(1536.0 * tall / size.y) - log2(scale) - 0.5 * log2(points));
 }
 
 // `time` starts again every hour, so every period here divides 3600.
@@ -48,7 +49,6 @@ struct WxLight {
     float towers;       // heaps in front of the bank of a thunderstorm
     float wisps;        // pale scraps in front of a dry closed sky and drifting below it
     float bands_low, puffs_low, bank_low, far_low;  // where each of them ends
-    float3 flicker;     // see wx_flicker()
 };
 
 WxLight wx_light() {
@@ -84,8 +84,23 @@ WxLight wx_light() {
     light.gaps = 1.0 - closed * (0.15 + 0.85 * falls);
     light.wisps = smoothstep(0.5, 1.0, light.huge) * (1.0 - drizzle);
     light.shafts = 0.07 * drizzle * day;
-    light.flicker = wx_flicker();
     return light;
+}
+
+// What else there is to know about a pixel of cloud, for laying two pictures of moving clouds over
+// each other and for light inside them, which is too quick for that.
+struct WxMoves {
+    float speed;        // in units of the shorter side for each unit of drift.x, over WX_FASTEST
+    float inner;        // how much light inside the cloud shows
+};
+static const float WX_FASTEST = 4.0;
+
+// Lays a layer with coverage `a` over what is known so far.
+void wx_moves(inout WxMoves moves, float a, float speed, float scale, WxLight light, float inner) {
+    // Where there is hardly any cloud the nearest layer decides, so that its edges move with it.
+    float own = a / (a + 0.02);
+    moves.speed = lerp(moves.speed, 2.0 * scale * light.large * speed / WX_FASTEST, own);
+    moves.inner = lerp(moves.inner, inner, a);
 }
 
 // Where the light falls at this pixel, the same for every layer.
@@ -146,13 +161,14 @@ float3 wx_heap(float u) {
 float wx_end(float2 at) { return 1.0 - smoothstep(0.95, 0.985, at.y); }
 
 // Flat torn bands, laid over `sum`. Light between `dark` and `full` runs from shaded to lit.
-float4 wx_bands(float4 sum, float2 p, WxLight light, WxPlace place, float2 swirl, float3 behind, float show, float low, float scale, float dark, float full, float shift) {
+float4 wx_bands(inout WxMoves moves, float4 sum, float2 p, WxLight light, WxPlace place, float2 swirl, float3 behind, float show, float low, float scale, float dark, float full, float shift) {
     float2 at = wx_at(p.x, p.y, light, scale, low, 0.88, 1.00, shift);
     float patch = cloud_shapes.SampleLevel(linear_wrap_u, float3(p.x * 0.23 - drift.x * 0.52 + shift + 0.07, at.y, 3), 3).b;
     float4 s = wx_boil(at, 2, swirl, 48.0, 0.016, wx_level(scale * light.large));
     float a = s.a * smoothstep(0.0, 0.9, show + 1.2 * (patch - 0.5) * (1.0 - show * light.closed)) * smoothstep(0.004, 0.06, show);
     a *= 0.92 * wx_end(at);
     float3 color = lerp(wx_lit(s, light, place, dark, full), behind, 0.12 * (1.0 - light.closed));
+    wx_moves(moves, a, 1.00, scale, light, 0.0);
     return wx_over(sum, float4(color * a, a));
 }
 
@@ -162,13 +178,9 @@ static const float WX_LOWEST = 0.52;
 
 // `drift` moves 0.0033 a second in a light wind. Then the nearer layers cross 0.011 screen
 // heights a second and the farther ones 0.005, as measured in Apple's.
-float4 wx_layers(float4 sum, float2 uv, WxLight light) {
+float4 wx_layers(inout WxMoves moves, float4 sum, float2 uv, WxLight light) {
     float x = sky_row(uv);
     WxPlace place = wx_place(uv, light);
-    // Somewhere in the whole picture, like the bolt, so that no monitor's edge cuts it off.
-    float2 to_flicker = float2((uv.x - light.flicker.x) * aspect, uv.y - light.flicker.y);
-    float inner = light.flicker.z * exp(-dot(to_flicker, to_flicker) * 14.0);
-    float3 flash = float3(0.62, 0.68, 0.80) * inner;
     // The sky behind far cloud, as seen through the air in between.
     float3 behind = sky_gradient(uv.y / tall);
 
@@ -178,7 +190,7 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
 
     [branch] if (light.bands > 0.004) {
         float torn = light.closed;
-        sum = wx_bands(sum, float2(x, uv.y), light, place, swirl, behind, light.bands, light.bands_low, lerp(1.12, 0.86, torn), lerp(0.10, 0.22, torn), lerp(0.90, 0.80, torn), 0.13);
+        sum = wx_bands(moves, sum, float2(x, uv.y), light, place, swirl, behind, light.bands, light.bands_low, lerp(1.12, 0.86, torn), lerp(0.10, 0.22, torn), lerp(0.90, 0.80, torn), 0.13);
     }
 
     // Closed cloud melts into the grey below it.
@@ -201,7 +213,7 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
             float4 s = wx_boil(at, 1, swirl, 90.0, 0.010, wx_level(scale * light.large) + (j == 0 ? 2.0 * light.huge : 0.0));
             float a = s.a * show * wx_end(at) * melts;
             float3 color = lerp(wx_lit(s, light, place, 0.10 + (0.17 + 0.20 * thunder * day) * firm, 0.90 - 0.17 * firm), far, j == 0 ? 0.55 : 0.30 * light.towers);
-            color += flash * (0.25 + s.b);
+            wx_moves(moves, a, j == 0 ? 1.05 : 1.78, scale, light, 0.25 + s.b);
             sum = wx_over(sum, float4(color * a, a));
         }
 
@@ -225,7 +237,7 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
                     a *= k == 2 ? lerp(1.0, heap.y * (1.0 - 0.45 * smoothstep(0.14, 0.32, uv.y / light.large)), light.closed) : melts;
                     float back = k == 1 ? 0.12 * (1.0 - light.closed) : 0.0;
                     float3 color = lerp(k == 2 ? wx_lit(s, light, place, lerp(0.02, -0.45, light.closed), lerp(0.84 + 0.10 * day, 1.15, light.closed)) : wx_lit(s, light, place, 0.10 + back, 0.90 + back), behind, k == 0 ? 0.16 : 0.02);
-                    color += flash * (0.25 + s.b);
+                    wx_moves(moves, a, k == 0 ? 0.48 : k == 1 ? 1.21 : 1.63, scale, light, 0.25 + s.b);
                     sum = wx_over(sum, float4(color * a, a));
                 }
             }
@@ -245,16 +257,19 @@ float4 wx_layers(float4 sum, float2 uv, WxLight light) {
                 float4 s = wx_boil(at, 0, swirl, 90.0, 0.010, wx_level(scale * light.large));
                 // Only their heads stand out: from there down they melt into the cloud behind.
                 float a = 0.95 * s.a * show * heap.z * (1.0 - smoothstep(0.50, 0.72, at.y)) * (1.0 - smoothstep(0.14, 0.38, uv.y / light.large));
-                float3 color = wx_lit(s, light, place, 0.26, 0.90) * (1.0 - 0.34 * smoothstep(0.44, 0.62, at.y)) + flash * (0.25 + s.b);
+                float3 color = wx_lit(s, light, place, 0.26, 0.90) * (1.0 - 0.34 * smoothstep(0.44, 0.62, at.y));
+                wx_moves(moves, a, k == 0 ? 1.12 : 1.81, scale, light, 0.25 + s.b);
                 sum = wx_over(sum, float4(color * a, a));
             }
         }
     }
-    [branch] if (light.wisps > 0.004) sum = wx_bands(sum, float2(x, uv.y), light, place, swirl, behind, 0.17 * light.wisps, 0.44, 0.80, 0.0, 0.75, 0.57);
+    [branch] if (light.wisps > 0.004) sum = wx_bands(moves, sum, float2(x, uv.y), light, place, swirl, behind, 0.17 * light.wisps, 0.44, 0.80, 0.0, 0.75, 0.57);
     // The clouds are darkest right overhead, except in drizzle and snow.
     float open_top = lerp(0.60 - 0.36 * light.bank, 0.06 + 0.10 * light.bank, saturate(4.0 * day));
     float closed_top = max(max(0.20 * light.heavy, max(0.28 * light.wisps, 0.04 * smoothstep(0.2, 0.5, rain)) * day), 0.26 * thunder * (1.0 - day));
-    sum.rgb *= 1.0 - float3(1.0, 0.97, 0.85) * lerp(open_top, closed_top, light.closed) * (1.0 - smoothstep(0.0, lerp(0.17, 0.11, max(day, light.closed)), uv.y / light.large));
+    float shaded = lerp(open_top, closed_top, light.closed) * (1.0 - smoothstep(0.0, lerp(0.17, 0.11, max(day, light.closed)), uv.y / light.large));
+    sum.rgb *= 1.0 - float3(1.0, 0.97, 0.85) * shaded;
+    moves.inner *= 1.0 - 0.95 * shaded;
     return sum;
 }
 
@@ -266,14 +281,18 @@ float wx_shafts(float2 uv) {
     return smoothstep(-0.2, 1.7, rays) * smoothstep(0.12, 0.26, fall) * (1.0 - smoothstep(0.30, 0.72, fall));
 }
 
-float4 clouds(float2 uv, WxLight light) {
+// Everything that hangs above this share of `light.large`. What is farther down is soft(). Must match
+// CLOUDS_REACH in src/render.rs.
+float4 clouds(float2 uv, WxLight light, out WxMoves moves) {
+    moves.speed = 1.5 * light.large / WX_FASTEST;
+    moves.inner = 0.0;
     float x = sky_row(uv);
     float4 sum = 0;
     // Fog this thick hides everything behind it: see the last lines of wx_fog().
     bool seen = fog + haze + smoke + dust < 0.75;
 
     // High ice cloud: only ever thin, moves slowest.
-    [branch] if (seen && cloud_high * (1.0 - light.closed) * (1.0 - light.bank) > 0.004 && uv.y < 0.85) {
+    [branch] if (seen && cloud_high * (1.0 - light.closed) * (1.0 - light.bank) > 0.004 && uv.y < 0.56 * light.large) {
         // It rises to the right and comes down again, so that it fits onto every monitor.
         float rise = 0.5 + 0.5 * sin((x - 0.89) * 1.2);
         float2 at = float2(x / 3.4 - drift.x * 0.45, uv.y * 0.72 + 0.30 - 0.26 * rise);
@@ -288,13 +307,22 @@ float4 clouds(float2 uv, WxLight light) {
         sum = float4(color * a, a);
     }
 
-    [branch] if (seen && max(cloud_low, cloud_mid) > 0.0 && uv.y < WX_LOWEST * light.large) sum = wx_layers(sum, uv, light);
+    [branch] if (seen && max(cloud_low, cloud_mid) > 0.0 && uv.y < WX_LOWEST * light.large) sum = wx_layers(moves, sum, uv, light);
 
+    return sum;
+}
+
+// What is so soft that a small picture of it will do: shafts of light and curtains of rain below the
+// clouds, and the fog in front of both.
+float4 soft(float2 uv, WxLight light) {
+    float4 sum = 0;
     if (light.shafts > 0.002) sum.rgb += light.bright * light.shafts * wx_shafts(uv);
+    return wx_fog(wx_curtains(sum, uv), uv);
+}
 
-    sum = wx_curtains(sum, uv);
-    // In fog the flash is drawn with the fog, which lies in front of this.
-    if (fog + haze + smoke + dust <= 0.004) sum = wx_strike_glow(sum);
-    // Half a step of noise: this goes into an 8-bit texture and is then enlarged.
-    return sum + (dither_noise(uv * size) - 0.5) / 255.0 * step(0.004, sum.a);
+// Light inside the clouds between strikes. Somewhere in the whole picture, like the bolt, so that no
+// monitor's edge cuts it off.
+float3 wx_inner_light(float2 uv, float3 flicker) {
+    float2 off = float2((uv.x - flicker.x) * aspect, uv.y - flicker.y);
+    return float3(0.62, 0.68, 0.80) * (flicker.z * exp(-dot(off, off) * 14.0));
 }

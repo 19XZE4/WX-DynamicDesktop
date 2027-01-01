@@ -1,38 +1,46 @@
-//! Draws a `Scene` with Direct3D 11. Clouds go into a half-resolution texture first,
-//! then everything is put together at full
-//! resolution, then particles go on top. Owner: the skeleton.
+//! Draws a `Scene` with Direct3D 11. Clouds are drawn a few times a second, supersampled, and put
+//! together for every frame from two such pictures (between.rs). What is soft is drawn small. The
+//! rest is drawn at full resolution, then particles go on top. Colours have 16 bits all the way
+//! and are rounded once, at the end, without dithering. Owner: the skeleton.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use windows::core::{Error, Interface, Result};
-use windows::Win32::Foundation::{HMODULE, HWND};
+use windows::core::{Error, Interface, Owned, Result};
+use windows::Win32::Foundation::{HANDLE, HMODULE, HWND, RECT, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
+use windows::Win32::System::Threading::WaitForSingleObject;
 
+use crate::between::{Between, Moment, Moved};
 use crate::quality::{Quality, STEPS};
 use crate::sky::Paint;
 use crate::state::Scene;
 use crate::usage::GpuTimer;
 use crate::weather::{self, Format, Texture};
+use crate::cards::{self, Card, MICROSOFT};
 use crate::{fault, shaders};
 
 // Constant buffers are made of 16-byte rows.
 const _: () = assert!(size_of::<Uniforms>() % 16 == 0 && size_of::<Paint>() % 16 == 0);
 
-/// Clouds drift slowly enough to be redrawn this often while rain falls in front of them...
+/// When clouds are drawn in software: how old they may get in front of other things that move.
 const CLOUDS_EVERY: Duration = Duration::from_millis(50);
-/// ...unless the nearest, which cross 3.4 screen heights for every 1 of drift, would jump by
-/// more than this many pixels.
-const CLOUDS_STEP: f32 = 1.5;
-/// Fog is so soft that it is drawn only this many pixels high, or wide on a vertical monitor.
-const FOG_SIZE: u32 = 270;
-/// The maker of the software renderer, among the makers of graphics cards.
-const MICROSOFT: u32 = 0x1414;
+/// In a sky that stands still, clouds are brought up to date with the light and the weather when
+/// they are older than this.
+const CLOUDS_OLD: Duration = Duration::from_millis(900);
+/// Clouds hang no lower than this, in units of the shorter side times `large` in weather.hlsl.
+const CLOUDS_REACH: f32 = 0.57;
+/// Pixels drawn to the left and right of the monitor, where clouds are about to come in.
+const MARGIN: u32 = 8;
+/// Fog and far rain are so soft that they are drawn only this many pixels high, or wide on a vertical monitor.
+const SOFT_SIZE: u32 = 360;
+/// As many as the processor's numbers have, in every step up to the finished picture.
+const DEEP: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_UNORM;
 /// How long to go without clouds after they failed.
 const CLOUDS_AGAIN: Duration = Duration::from_secs(60);
 /// How long everything to do with clouds is kept once the sky is clear. Long enough that
@@ -72,7 +80,22 @@ struct Uniforms {
     sleet: f32,
     hail: f32,
     wisps: f32,
-    unused: f32,
+    points: f32,
+}
+
+/// The same layout as `Between` in shaders/common.hlsl.
+#[repr(C)]
+#[derive(Default)]
+struct Putting {
+    cloud_picture: [f32; 2],
+    cloud_scale: f32,
+    cloud_margin: f32,
+    cloud_rows: f32,
+    later: f32,
+    drift_since: [f32; 2],
+    white: f32,
+    soft_shown: f32,
+    spare: [f32; 2],
 }
 
 pub struct Renderer {
@@ -82,6 +105,7 @@ pub struct Renderer {
     programs: Programs,
     uniforms: ID3D11Buffer,
     light: ID3D11Buffer,
+    putting: ID3D11Buffer,
     clamp: ID3D11SamplerState,
     wrap_u: ID3D11SamplerState,
     shapes: RefCell<Shapes>,
@@ -92,6 +116,8 @@ pub struct Renderer {
     timer: Option<GpuTimer>,
     /// A picture the graphics card is still busy with, see `start_image`.
     coming: RefCell<Option<(ID3D11Texture2D, (u32, u32))>>,
+    /// Where a picture is finished that needs more than one pass, for all monitors in turn.
+    bench: RefCell<Option<Picture>>,
     /// Which of the `STEPS` to draw at. Surfaces follow with their next frame.
     step: Cell<usize>,
     pub adapter: String,
@@ -113,22 +139,42 @@ enum Shapes {
     Ready { view: ID3D11ShaderResourceView, used: Instant },
 }
 
-/// Something to draw into.
+/// Something to draw into, and what is kept from one frame to the next.
 struct Canvas {
     size: (u32, u32),
     quality: Quality,
     target: ID3D11RenderTargetView,
+    /// Only one picture will be drawn, or the processor does the drawing: clouds are drawn for
+    /// each frame as they are then.
+    single: bool,
     clouds: RefCell<Option<Clouds>>,
-    fog: RefCell<Option<Clouds>>,
+    soft: RefCell<Option<Picture>>,
+    sun: RefCell<Option<Picture>>,
     started: Cell<bool>,
 }
 
-/// The finished clouds or fog of one canvas, at a lower resolution.
-struct Clouds {
+/// A texture to draw into and then read.
+struct Picture {
+    size: (u32, u32),
     target: ID3D11RenderTargetView,
     view: ID3D11ShaderResourceView,
-    /// When they were last drawn, and how far they had drifted. None before the first time.
-    drawn: Option<(Instant, [f32; 2])>,
+    used: Instant,
+}
+
+/// The clouds of one canvas.
+struct Clouds {
+    /// The size of the whole canvas at the clouds' resolution, and how many rows of it they fill.
+    whole: (u32, u32),
+    rows: u32,
+    /// Colours, and what moves how. Of the moments `from`, `to` and `next`; only the first if `single`.
+    pictures: Vec<(Picture, Picture)>,
+    between: Between,
+    /// Nothing is in the pictures yet.
+    empty: bool,
+    /// What `next` is drawn from, and how many rows are finished.
+    next: (Scene, u32),
+    /// When the light and weather in them were last looked at.
+    fresh: Instant,
     used: Instant,
 }
 
@@ -138,6 +184,12 @@ pub struct Kept(ID3D11ShaderResourceView);
 /// A window's drawing surface.
 pub struct Surface {
     chain: IDXGISwapChain1,
+    flags: DXGI_SWAP_CHAIN_FLAG,
+    /// Windows signals it when it can take the next frame, once for every refresh of the monitor.
+    ready: Option<Owned<HANDLE>>,
+    asked: Cell<bool>,
+    /// `Putting::white`, for a screen that takes more than 8 bits a colour.
+    white: Cell<f32>,
     monitor: (u32, u32),
     /// None only while it is being replaced.
     canvas: RefCell<Option<Canvas>>,
@@ -146,11 +198,13 @@ pub struct Surface {
 struct Programs {
     vs: ID3D11VertexShader,
     ps_clouds: ID3D11PixelShader,
-    ps_fog: ID3D11PixelShader,
+    ps_soft: ID3D11PixelShader,
     ps_compose: ID3D11PixelShader,
     vs_particles: ID3D11VertexShader,
     ps_particles: ID3D11PixelShader,
     ps_kept: ID3D11PixelShader,
+    ps_sun: ID3D11PixelShader,
+    ps_finish: ID3D11PixelShader,
 }
 
 impl Programs {
@@ -165,23 +219,33 @@ impl Programs {
             unsafe { device.CreatePixelShader(code, None, Some(&mut made))? };
             Ok(made.unwrap())
         };
-        let [vs, ps_clouds, ps_fog, ps_compose, vs_particles, ps_particles, ps_kept] = code;
+        let [vs, ps_clouds, ps_soft, ps_compose, vs_particles, ps_particles, ps_kept, ps_sun, ps_finish] = code;
         Ok(Programs {
             vs: vertex(vs)?,
             ps_clouds: pixel(ps_clouds)?,
-            ps_fog: pixel(ps_fog)?,
+            ps_soft: pixel(ps_soft)?,
             ps_compose: pixel(ps_compose)?,
             vs_particles: vertex(vs_particles)?,
             ps_particles: pixel(ps_particles)?,
             ps_kept: pixel(ps_kept)?,
+            ps_sun: pixel(ps_sun)?,
+            ps_finish: pixel(ps_finish)?,
         })
     }
 }
 
 impl Renderer {
     /// Draws on the graphics card, or in software where that does not work.
-    pub fn new() -> Result<Renderer> {
-        Renderer::on(D3D_DRIVER_TYPE_HARDWARE).or_else(|error| {
+    pub fn new(card: Card) -> Result<Renderer> {
+        let preferred = cards::find(card).map(|found| Renderer::on(D3D_DRIVER_TYPE_UNKNOWN, Some(&found)));
+        if let Some(Ok(renderer)) = preferred {
+            return Ok(renderer);
+        }
+        if let Some(Err(error)) = preferred {
+            crate::log::write(&format!("the preferred graphics card does not work: {error}"));
+        }
+        // Whichever Windows picks.
+        Renderer::on(D3D_DRIVER_TYPE_HARDWARE, None).or_else(|error| {
             crate::log::write(&format!("no graphics card to draw on: {error}"));
             Renderer::software()
         })
@@ -190,15 +254,15 @@ impl Renderer {
     /// With WARP, Windows' software renderer: for PCs without a usable graphics driver, or
     /// with one that fails or is too old for the compressed cloud textures.
     pub fn software() -> Result<Renderer> {
-        Renderer::on(D3D_DRIVER_TYPE_WARP)
+        Renderer::on(D3D_DRIVER_TYPE_WARP, None)
     }
 
-    fn on(kind: D3D_DRIVER_TYPE) -> Result<Renderer> {
-        if kind == D3D_DRIVER_TYPE_HARDWARE {
+    fn on(kind: D3D_DRIVER_TYPE, card: Option<&IDXGIAdapter1>) -> Result<Renderer> {
+        if kind != D3D_DRIVER_TYPE_WARP {
             fault::check("card")?;
         }
         fault::check("device")?;
-        let (device, context) = create_device(kind)?;
+        let (device, context) = create_device(kind, card)?;
         unsafe {
             let dxgi: IDXGIDevice1 = device.cast()?;
             // One frame on the screen and one on its way, so that a frame is hardly ever refused.
@@ -220,6 +284,7 @@ impl Renderer {
                     FillMode: D3D11_FILL_SOLID,
                     CullMode: D3D11_CULL_NONE,
                     DepthClipEnable: true.into(),
+                    ScissorEnable: true.into(),
                     ..Default::default()
                 },
                 Some(&mut both_sides),
@@ -246,6 +311,7 @@ impl Renderer {
                 programs,
                 uniforms: constants(&device, size_of::<Uniforms>())?,
                 light: constants(&device, size_of::<Paint>())?,
+                putting: constants(&device, size_of::<Putting>())?,
                 clamp: sampler(&device, D3D11_TEXTURE_ADDRESS_CLAMP)?,
                 wrap_u: sampler(&device, D3D11_TEXTURE_ADDRESS_WRAP)?,
                 shapes: RefCell::new(Shapes::Absent),
@@ -254,6 +320,7 @@ impl Renderer {
                 fade: fade.unwrap(),
                 timer: GpuTimer::new(&device).ok(),
                 coming: RefCell::new(None),
+                bench: RefCell::new(None),
                 step: Cell::new(0),
                 integrated: integrated(&device, &desc),
                 in_software: kind == D3D_DRIVER_TYPE_WARP || desc.VendorId == MICROSOFT,
@@ -281,41 +348,81 @@ impl Renderer {
     pub fn surface(&self, hwnd: HWND, monitor: (u32, u32)) -> Result<Surface> {
         let size = self.quality().picture_size(monitor);
         fault::check("memory")?;
+        let white = self.white(hwnd);
         unsafe {
-            let make = |effect| self.factory.CreateSwapChainForHwnd(
-                &self.device,
-                hwnd,
-                &DXGI_SWAP_CHAIN_DESC1 {
-                    Width: size.0,
-                    Height: size.1,
-                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                    BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                    BufferCount: 2,
-                    // A smaller picture is enlarged to fill the window.
-                    Scaling: DXGI_SCALING_STRETCH,
-                    SwapEffect: effect,
-                    AlphaMode: DXGI_ALPHA_MODE_IGNORE,
-                    ..Default::default()
-                },
-                None,
-                None,
-            );
-            // Early versions of Windows 10 lack the first.
-            let chain = match make(DXGI_SWAP_EFFECT_FLIP_DISCARD) {
-                Err(error) if error.code() == DXGI_ERROR_INVALID_CALL => make(DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL)?,
-                made => made?,
+            let make = |(effect, flags): (DXGI_SWAP_EFFECT, DXGI_SWAP_CHAIN_FLAG)| {
+                let chain = self.factory.CreateSwapChainForHwnd(
+                    &self.device,
+                    hwnd,
+                    &DXGI_SWAP_CHAIN_DESC1 {
+                        Width: size.0,
+                        Height: size.1,
+                        Format: surface_format(white),
+                        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                        BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                        BufferCount: 2,
+                        // A smaller picture is enlarged to fill the window.
+                        Scaling: DXGI_SCALING_STRETCH,
+                        SwapEffect: effect,
+                        AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+                        Flags: flags.0 as u32,
+                        ..Default::default()
+                    },
+                    None,
+                    None,
+                )?;
+                Ok((chain, flags))
             };
+            let paced = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+            let plain = DXGI_SWAP_CHAIN_FLAG(0);
+            // Early versions of Windows 10 lack the first.
+            let kinds = [
+                (DXGI_SWAP_EFFECT_FLIP_DISCARD, paced), (DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, paced),
+                (DXGI_SWAP_EFFECT_FLIP_DISCARD, plain), (DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, plain),
+            ];
+            let mut made: Result<(IDXGISwapChain1, DXGI_SWAP_CHAIN_FLAG)> = make(kinds[0]);
+            for &kind in &kinds[1..] {
+                match &made {
+                    Err(error) if error.code() == DXGI_ERROR_INVALID_CALL => made = make(kind),
+                    _ => break,
+                }
+            }
+            let (chain, flags) = made?;
+            let ready = (flags == paced).then(|| {
+                let chain: IDXGISwapChain2 = chain.cast().ok()?;
+                // One on the screen and one on its way, so that a busy moment does not show.
+                chain.SetMaximumFrameLatency(2).ok()?;
+                let ready = chain.GetFrameLatencyWaitableObject();
+                (!ready.is_invalid()).then(|| Owned::new(ready))
+            });
             let buffer: ID3D11Texture2D = chain.GetBuffer(0)?;
-            Ok(Surface { canvas: RefCell::new(Some(self.canvas(&buffer, size)?)), monitor, chain })
+            let canvas = RefCell::new(Some(self.canvas(&buffer, size, self.in_software)?));
+            Ok(Surface { canvas, monitor, chain, flags, ready: ready.flatten(), asked: Cell::new(false), white: Cell::new(white) })
         }
+    }
+
+    /// Software drawing has more than enough to do as it is.
+    fn white(&self, hwnd: HWND) -> f32 {
+        if self.in_software { 0.0 } else { cards::white(hwnd) }
+    }
+
+    /// False if the window's screen has changed to or from taking more than 8 bits a colour, and the
+    /// surface has to be made anew. How bright its white is can change without that.
+    pub fn still_fits(&self, surface: &Surface, hwnd: HWND) -> bool {
+        let white = self.white(hwnd);
+        let fits = (white > 0.0) == (surface.white.get() > 0.0);
+        if fits {
+            surface.white.set(white);
+        }
+        fits
     }
 
     /// False when the graphics card was too busy to take the frame. Waiting for it could
     /// hold the whole app up.
     ///
-    /// `over` is an earlier picture to lay over this one, and how much of it still shows.
-    pub fn draw(&self, surface: &Surface, scene: &Scene, over: Option<(&Kept, f32)>) -> Result<bool> {
+    /// `over` is an earlier picture to lay over this one, and how much of it still shows. The frame
+    /// stays up for `refreshes` of the monitor, 1 to 4, before `Surface::ready` asks for another.
+    pub fn draw(&self, surface: &Surface, scene: &Scene, over: Option<(&Kept, f32)>, refreshes: u32) -> Result<bool> {
         fault::check("lost")?;
         let mut canvas = surface.canvas.borrow_mut();
         if canvas.as_ref().is_none_or(|c| c.quality != self.quality()) {
@@ -326,18 +433,15 @@ impl Renderer {
                 self.context.ClearState();
                 self.context.Flush();
                 let chain = &surface.chain;
-                chain.ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
+                chain.ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, surface.flags)?;
                 chain.GetBuffer(0)?
             };
-            *canvas = Some(self.canvas(&buffer, size)?);
+            *canvas = Some(self.canvas(&buffer, size, self.in_software)?);
         }
         let canvas = canvas.as_ref().unwrap();
-        self.paint(canvas, scene)?;
-        if let Some((kept, strength)) = over {
-            self.lay_over(canvas, scene, kept, strength);
-        }
+        self.paint(canvas, scene, over, surface.white.get())?;
         let shown = fault::check("busy")
-            .and_then(|_| unsafe { surface.chain.Present(0, DXGI_PRESENT_DO_NOT_WAIT).ok() });
+            .and_then(|_| unsafe { surface.chain.Present(refreshes.clamp(1, 4) * surface.ready.is_some() as u32, DXGI_PRESENT_DO_NOT_WAIT).ok() });
         match shown {
             Err(error) if error.code() == DXGI_ERROR_WAS_STILL_DRAWING => Ok(false),
             shown => shown.map(|_| true),
@@ -346,50 +450,52 @@ impl Renderer {
 
     /// Draws the picture that was last on this surface once more, to keep it.
     pub fn keep(&self, surface: &Surface, scene: &Scene, over: Option<(&Kept, f32)>) -> Result<Kept> {
-        let size = self.quality().picture_size(surface.monitor);
-        let bind = D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0;
-        let texture = self.texture(size, D3D11_USAGE_DEFAULT, bind as u32, 0, DXGI_FORMAT_B8G8R8A8_UNORM)?;
-        let canvas = self.canvas(&texture, size)?;
-        self.paint(&canvas, scene)?;
-        if let Some((kept, strength)) = over {
-            self.lay_over(&canvas, scene, kept, strength);
-        }
-        let mut view = None;
-        unsafe {
+        let canvas = surface.canvas.borrow();
+        let Some(canvas) = canvas.as_ref() else { return Err(DXGI_ERROR_NOT_FOUND.into()) };
+        let picture = self.picture(canvas.size, DEEP)?;
+        // With the clouds of the surface itself, or they would not be where they were.
+        self.timed(|| {
+            self.paint_onto(&picture.target, canvas, scene, over)?;
             // It cannot be read while it is still being drawn into.
-            self.context.OMSetRenderTargets(None, None);
-            self.device.CreateShaderResourceView(&texture, None, Some(&mut view))?;
-        }
-        Ok(Kept(view.unwrap()))
+            unsafe { self.context.OMSetRenderTargets(None, None) };
+            Ok(())
+        })?;
+        Ok(Kept(picture.view))
     }
 
-    fn lay_over(&self, canvas: &Canvas, scene: &Scene, kept: &Kept, strength: f32) {
+    fn lay_over(&self, target: &ID3D11RenderTargetView, canvas: &Canvas, scene: &Scene, kept: &Kept, strength: f32) {
         let c = &self.context;
         unsafe {
             c.VSSetShader(&self.programs.vs, None);
             c.OMSetBlendState(&self.fade, Some(&[strength; 4]), u32::MAX);
             c.PSSetShaderResources(0, Some(&[Some(kept.0.clone())]));
-            self.pass(&canvas.target, canvas.size, &self.programs.ps_kept, scene);
+            self.pass(&[target], canvas.size, &self.programs.ps_kept, scene);
             c.PSSetShaderResources(0, Some(&[None]));
             c.OMSetBlendState(None, None, u32::MAX);
         }
     }
 
-    /// One frame as BGRA bytes, top row first.
-    pub fn image(&self, width: u32, height: u32, scene: &Scene) -> Result<Vec<u8>> {
-        let copy = self.draw_copy((width, height), scene)?;
-        self.read(&copy, (width, height), 0)
+    /// The last of these frames as BGRA bytes, top row first. Several are drawn as the wallpaper does.
+    pub fn image(&self, size: (u32, u32), scenes: impl ExactSizeIterator<Item = Scene>) -> Result<Vec<u8>> {
+        let texture = self.image_texture(size)?;
+        let canvas = self.canvas(&texture, size, scenes.len() == 1)?;
+        for scene in scenes {
+            self.paint(&canvas, &scene, None, 0.0)?;
+        }
+        self.read(&self.copy(&texture, size)?, size, 0)
     }
 
     /// Like `image`, but never holds up the wallpaper: fetch it with `take_image`. False
     /// means the clouds are still being unpacked, so nothing was started; try again soon.
     pub fn start_image(&self, size: (u32, u32), scene: &Scene) -> Result<bool> {
         let w = &scene.weather;
-        let needed = weather::clouds_showing(w) || weather::air(w) > weather::AIR_NONE;
+        let needed = weather::clouds_showing(w) || weather::soft_showing(w);
         if needed && self.shapes(false)?.is_none() {
             return Ok(false);
         }
-        let copy = self.draw_copy(size, scene)?;
+        let texture = self.image_texture(size)?;
+        self.paint(&self.canvas(&texture, size, true)?, scene, None, 0.0)?;
+        let copy = self.copy(&texture, size)?;
         // Without this nothing would get under way while the wallpaper is paused.
         unsafe { self.context.Flush() };
         *self.coming.borrow_mut() = Some((copy, size));
@@ -414,13 +520,14 @@ impl Renderer {
         }
     }
 
-    /// Draws a frame and has it copied to where the processor can read it.
-    fn draw_copy(&self, size: (u32, u32), scene: &Scene) -> Result<ID3D11Texture2D> {
-        let texture =
-            self.texture(size, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET.0 as u32, 0, DXGI_FORMAT_B8G8R8A8_UNORM)?;
-        self.paint(&self.canvas(&texture, size)?, scene)?;
+    fn image_texture(&self, size: (u32, u32)) -> Result<ID3D11Texture2D> {
+        self.texture(size, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET.0 as u32, 0, DXGI_FORMAT_B8G8R8A8_UNORM)
+    }
+
+    /// Has it copied to where the processor can read it.
+    fn copy(&self, texture: &ID3D11Texture2D, size: (u32, u32)) -> Result<ID3D11Texture2D> {
         let copy = self.texture(size, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32, DXGI_FORMAT_B8G8R8A8_UNORM)?;
-        unsafe { self.context.CopyResource(&copy, &texture) };
+        unsafe { self.context.CopyResource(&copy, texture) };
         Ok(copy)
     }
 
@@ -469,21 +576,22 @@ impl Renderer {
         Ok(texture.unwrap())
     }
 
-    fn canvas(&self, buffer: &ID3D11Texture2D, size: (u32, u32)) -> Result<Canvas> {
+    fn canvas(&self, buffer: &ID3D11Texture2D, size: (u32, u32), single: bool) -> Result<Canvas> {
         let mut target = None;
         unsafe { self.device.CreateRenderTargetView(buffer, None, Some(&mut target))? };
         Ok(Canvas {
             size,
             quality: self.quality(),
             target: target.unwrap(),
+            single,
             clouds: RefCell::new(None),
-            fog: RefCell::new(None),
+            soft: RefCell::new(None),
+            sun: RefCell::new(None),
             started: Cell::new(false),
         })
     }
 
-    /// Somewhere to draw clouds or fog, of this size.
-    fn clouds(&self, size: (u32, u32), format: DXGI_FORMAT) -> Result<Clouds> {
+    fn picture(&self, size: (u32, u32), format: DXGI_FORMAT) -> Result<Picture> {
         let bind = D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0;
         let texture = self.texture(size, D3D11_USAGE_DEFAULT, bind as u32, 0, format)?;
         let (mut target, mut view) = (None, None);
@@ -491,7 +599,7 @@ impl Renderer {
             self.device.CreateRenderTargetView(&texture, None, Some(&mut target))?;
             self.device.CreateShaderResourceView(&texture, None, Some(&mut view))?;
         }
-        Ok(Clouds { target: target.unwrap(), view: view.unwrap(), drawn: None, used: Instant::now() })
+        Ok(Picture { size, target: target.unwrap(), view: view.unwrap(), used: Instant::now() })
     }
 
     /// The cloud texture, or None while it is still being unpacked. With `wait`, never None.
@@ -548,98 +656,177 @@ impl Renderer {
     }
 
     /// A sky without clouds is better than none, so a lack of memory for them is no failure.
-    fn clouds_or_none(&self, canvas: &Canvas, scene: &Scene) -> Result<[Option<ID3D11ShaderResourceView>; 2]> {
-        match fault::check("clouds").and_then(|_| self.draw_clouds(canvas, scene)) {
+    fn clouds_or_none(&self, canvas: &Canvas, scene: &Scene, putting: &mut Putting) -> Result<Views> {
+        match fault::check("clouds").and_then(|_| self.draw_clouds(canvas, scene, putting)) {
             Err(error) if self.lost().is_none() => {
                 crate::log::write(&format!("no clouds for now: {error}"));
                 self.clouds_after.set(Some(Instant::now() + CLOUDS_AGAIN));
                 *canvas.clouds.borrow_mut() = None;
-                *canvas.fog.borrow_mut() = None;
+                *canvas.soft.borrow_mut() = None;
                 *self.shapes.borrow_mut() = Shapes::Absent;
-                Ok([None, None])
+                *putting = Putting { white: putting.white, ..Putting::default() };
+                Ok(Views::default())
             }
             drawn => drawn,
         }
     }
 
-    /// Brings the canvas's clouds and fog up to date. None for what there is none of.
-    fn draw_clouds(&self, canvas: &Canvas, scene: &Scene) -> Result<[Option<ID3D11ShaderResourceView>; 2]> {
+    /// Brings the canvas's clouds, fog and far rain up to date. None for what there is none of.
+    fn draw_clouds(&self, canvas: &Canvas, scene: &Scene, putting: &mut Putting) -> Result<Views> {
         let w = &scene.weather;
-        let (cloudy, foggy) = (weather::clouds_showing(w), weather::air(w) > weather::AIR_NONE);
+        let (cloudy, soft) = (weather::clouds_showing(w), weather::soft_showing(w));
         // The first picture must be complete; after that, clouds fade in, so they can wait.
-        let shapes = if cloudy || foggy { self.shapes(!canvas.started.get())? } else { None };
-        for kept in [&canvas.clouds, &canvas.fog] {
-            let mut kept = kept.borrow_mut();
-            if kept.as_ref().is_some_and(|c| c.used.elapsed() > KEEP_CLOUDS) {
-                *kept = None;
-            }
-        }
+        let shapes = if cloudy || soft { self.shapes(!canvas.started.get())? } else { None };
+        canvas.clouds.borrow_mut().take_if(|c| c.used.elapsed() > KEEP_CLOUDS);
+        canvas.soft.borrow_mut().take_if(|s| s.used.elapsed() > KEEP_CLOUDS);
+        let mut views = Views::default();
         let Some(shapes) = shapes else {
             let mut shapes = self.shapes.borrow_mut();
             if matches!(&*shapes, Shapes::Ready { used, .. } if used.elapsed() > KEEP_CLOUDS) {
                 *shapes = Shapes::Absent;
             }
-            return Ok([None, None]);
+            return Ok(views);
         };
-        let clouds = if cloudy {
-            let size = canvas.quality.cloud_size(canvas.size);
-            // Rain, snow and fog need more frames than the clouds behind them. Without those
-            // the pace is set by the clouds themselves.
-            let slow = (w.rain > 0.0 || w.snow > 0.0 || w.hail > 0.0 || foggy) && !crate::precipitation::flashing(w);
-            let program = &self.programs.ps_clouds;
-            Some(self.draw_soft(&canvas.clouds, size, DXGI_FORMAT_B8G8R8A8_UNORM, program, slow, &shapes, canvas, scene)?)
-        } else {
-            None
-        };
-        let fog = if foggy {
+        if cloudy {
+            self.draw_cloud_pictures(canvas, scene, &shapes, putting, &mut views)?;
+        }
+        if soft {
             let (width, height) = canvas.size;
             let short = width.min(height);
-            let least = FOG_SIZE.min(short);
+            let least = SOFT_SIZE.min(short);
             let small = |side: u32| ((side as u64 * least as u64 + short as u64 / 2) / short as u64) as u32;
-            // Finer than 8 bits: it is enlarged a lot, which would show as bands.
-            let format = DXGI_FORMAT_R16G16B16A16_FLOAT;
             let size = (small(width), small(height));
-            Some(self.draw_soft(&canvas.fog, size, format, &self.programs.ps_fog, false, &shapes, canvas, scene)?)
-        } else {
-            None
-        };
-        Ok([clouds, fog])
+            views[2] = Some(self.draw_small(&canvas.soft, size, &self.programs.ps_soft, &shapes, scene)?);
+            putting.soft_shown = 1.0;
+        }
+        Ok(views)
     }
 
-    /// Draws clouds or fog, or with `slow` leaves them as they are while hardly anything moved.
-    #[allow(clippy::too_many_arguments)]
-    fn draw_soft(
+    /// Draws something soft into a picture of its own.
+    fn draw_small(
         &self,
-        kept: &RefCell<Option<Clouds>>,
+        kept: &RefCell<Option<Picture>>,
         size: (u32, u32),
-        format: DXGI_FORMAT,
         program: &ID3D11PixelShader,
-        slow: bool,
         shapes: &Option<ID3D11ShaderResourceView>,
-        canvas: &Canvas,
         scene: &Scene,
     ) -> Result<ID3D11ShaderResourceView> {
         let mut kept = kept.borrow_mut();
-        if kept.is_none() {
-            *kept = Some(self.clouds(size, format)?);
+        let picture = match &mut *kept {
+            Some(picture) => picture,
+            none => none.insert(self.picture(size, DEEP)?),
+        };
+        picture.used = Instant::now();
+        unsafe {
+            // It cannot be read while it is being drawn.
+            self.context.PSSetShaderResources(0, Some(&[None, shapes.clone(), None, None, None, None, None]));
+            self.pass(&[&picture.target], size, program, scene);
+            // Direct3D silently refuses a texture that is still the target, so let go.
+            self.context.OMSetRenderTargets(None, None);
+        }
+        Ok(picture.view.clone())
+    }
+
+    /// Draws as much of the clouds as this frame has to, and says how to put them together.
+    fn draw_cloud_pictures(
+        &self,
+        canvas: &Canvas,
+        scene: &Scene,
+        shapes: &Option<ID3D11ShaderResourceView>,
+        putting: &mut Putting,
+        views: &mut Views,
+    ) -> Result<()> {
+        let by = canvas.quality.clouds;
+        let whole = (canvas.size.0.div_ceil(by), canvas.size.1.div_ceil(by));
+        let rows = cloud_rows(&scene.view, whole);
+        if rows == 0 {
+            return Ok(());
+        }
+        let now = Moment { time: scene.time, drift: scene.drift };
+        let wind = crate::state::screen_wind(&scene.weather, scene.celestial.morning_on_left);
+        let at = |m: Moment| Scene { time: m.time, drift: m.drift, ..*scene };
+        let mut kept = canvas.clouds.borrow_mut();
+        if kept.as_ref().is_none_or(|c| (c.whole, c.rows) != (whole, rows)) {
+            *kept = None;
+            let size = (whole.0 + 2 * MARGIN, rows);
+            let pictures = (0..if canvas.single { 1 } else { 3 })
+                .map(|_| Ok((self.picture(size, DEEP)?, self.picture(size, DXGI_FORMAT_R8G8_UNORM)?)))
+                .collect::<Result<_>>()?;
+            let between = Between::new(now, wind);
+            let now = Instant::now();
+            *kept = Some(Clouds { whole, rows, pictures, between, empty: true, next: (*scene, 0), fresh: now, used: now });
         }
         let clouds = kept.as_mut().unwrap();
+        let new = std::mem::replace(&mut clouds.empty, false);
         clouds.used = Instant::now();
-        let fresh = clouds.drawn.is_some_and(|(at, drift)| {
-            let step = (scene.drift[0] - drift[0]).hypot(scene.drift[1] - drift[1]);
-            at.elapsed() < CLOUDS_EVERY && step * canvas.size.0.min(canvas.size.1) as f32 * 3.4 < CLOUDS_STEP
-        });
-        if !fresh || !slow {
-            unsafe {
-                // Neither can be read while it is being drawn.
-                self.context.PSSetShaderResources(0, Some(&[None, shapes.clone(), None]));
-                self.pass(&clouds.target, size, program, scene);
-                // Direct3D silently refuses a texture that is still the target, so let go.
-                self.context.OMSetRenderTargets(None, None);
+        let draw = |clouds: &Clouds, which: usize, scene: &Scene, rows: std::ops::Range<u32>| {
+            if !rows.is_empty() {
+                self.draw_cloud_rows(&clouds.pictures[which], clouds.whole, scene, rows, shapes, canvas);
             }
-            clouds.drawn = Some((Instant::now(), scene.drift));
+        };
+        if canvas.single {
+            if new || clouds.fresh.elapsed() >= CLOUDS_EVERY {
+                draw(clouds, 0, scene, 0..rows);
+                clouds.fresh = Instant::now();
+            }
+        } else {
+            let moved = if new { Moved::Elsewhere } else { clouds.between.go_on(now) };
+            if moved == Moved::Elsewhere {
+                clouds.between = Between::new(now, wind);
+            }
+            let again = moved == Moved::Elsewhere
+                // The light and the weather go on while the clouds stand still.
+                || moved == Moved::Not && clouds.fresh.elapsed() > CLOUDS_OLD;
+            if again {
+                draw(clouds, 0, &at(clouds.between.from), 0..rows);
+                draw(clouds, 1, &at(clouds.between.to), 0..rows);
+                clouds.next = (at(clouds.between.next), 0);
+            }
+            if again || moved == Moved::On {
+                clouds.fresh = Instant::now();
+            }
+            while clouds.between.turn(now, wind) {
+                let (next, done) = clouds.next;
+                draw(clouds, 2, &next, done..rows);
+                clouds.pictures.rotate_left(1);
+                clouds.next = (at(clouds.between.next), 0);
+            }
+            let (next, done) = clouds.next;
+            let needed = ((clouds.between.way * rows as f32).ceil() as u32).min(rows);
+            draw(clouds, 2, &next, done..needed);
+            clouds.next.1 = done.max(needed);
+            putting.later = clouds.between.way;
+            putting.drift_since = clouds.between.drift_since();
+            let (color, moves) = &clouds.pictures[1];
+            (views[3], views[5]) = (Some(color.view.clone()), Some(moves.view.clone()));
         }
-        Ok(clouds.view.clone())
+        let (color, moves) = &clouds.pictures[0];
+        (views[0], views[4]) = (Some(color.view.clone()), Some(moves.view.clone()));
+        putting.cloud_picture = [color.size.0 as f32, color.size.1 as f32];
+        putting.cloud_scale = 1.0 / by as f32;
+        putting.cloud_margin = MARGIN as f32;
+        putting.cloud_rows = (rows * by) as f32;
+        Ok(())
+    }
+
+    fn draw_cloud_rows(
+        &self,
+        (color, moves): &(Picture, Picture),
+        whole: (u32, u32),
+        scene: &Scene,
+        rows: std::ops::Range<u32>,
+        shapes: &Option<ID3D11ShaderResourceView>,
+        canvas: &Canvas,
+    ) {
+        unsafe {
+            self.light(scene, canvas);
+            // None of these can be read while it is being drawn.
+            self.context.PSSetShaderResources(0, Some(&[None, shapes.clone(), None, None, None, None, None]));
+            let targets = [&color.target, &moves.target];
+            let points = canvas.quality.points as f32;
+            self.pass_part(&targets, whole, &self.programs.ps_clouds, scene, MARGIN, rows, points);
+            self.context.OMSetRenderTargets(None, None);
+        }
     }
 
     /// The time the graphics card has spent drawing so far, and on how many frames.
@@ -689,27 +876,75 @@ impl Renderer {
         }
     }
 
-    fn paint(&self, canvas: &Canvas, scene: &Scene) -> Result<()> {
+    fn timed(&self, draw: impl FnOnce() -> Result<()>) -> Result<()> {
         if let Some(timer) = &self.timer {
             timer.begin(&self.context);
         }
-        let painted = self.paint_all(canvas, scene);
+        let drawn = draw();
         if let Some(timer) = &self.timer {
             timer.end(&self.context);
         }
-        canvas.started.set(true);
-        painted
+        drawn
     }
 
-    fn paint_all(&self, canvas: &Canvas, scene: &Scene) -> Result<()> {
+    fn paint(&self, canvas: &Canvas, scene: &Scene, over: Option<(&Kept, f32)>, white: f32) -> Result<()> {
+        self.timed(|| {
+            self.bench.borrow_mut().take_if(|b| b.used.elapsed() > KEEP_CLOUDS);
+            let simple = over.is_none() && white == 0.0 && self.particles(canvas, scene) == 0;
+            if simple {
+                return self.paint_onto(&canvas.target, canvas, scene, None);
+            }
+            // Laid over each other in 8 bits, things would be rounded every time.
+            let mut bench = self.bench.borrow_mut();
+            let (wide, high) = canvas.size;
+            if bench.as_ref().is_none_or(|b| b.size.0 < wide || b.size.1 < high) {
+                let had = bench.take().map_or((0, 0), |b| b.size);
+                *bench = Some(self.picture((wide.max(had.0), high.max(had.1)), DEEP)?);
+            }
+            let bench = bench.as_mut().unwrap();
+            bench.used = Instant::now();
+            self.paint_onto(&bench.target, canvas, scene, over)?;
+            let c = &self.context;
+            unsafe {
+                let putting = Putting { white, ..Putting::default() };
+                c.UpdateSubresource(&self.putting, 0, None, &putting as *const _ as *const c_void, 0, 0);
+                c.OMSetBlendState(None, None, u32::MAX);
+                c.VSSetShader(&self.programs.vs, None);
+                c.OMSetRenderTargets(None, None);
+                c.PSSetShaderResources(0, Some(&[Some(bench.view.clone())]));
+                self.pass(&[&canvas.target], canvas.size, &self.programs.ps_finish, scene);
+                c.PSSetShaderResources(0, Some(&[None]));
+            }
+            Ok(())
+        })?;
+        canvas.started.set(true);
+        Ok(())
+    }
+
+    fn particles(&self, canvas: &Canvas, scene: &Scene) -> u32 {
+        crate::precipitation::particles(&scene.weather, scene.view.picture(canvas.size).1)
+    }
+
+    /// The light of this scene, for the passes that follow.
+    unsafe fn light(&self, scene: &Scene, canvas: &Canvas) -> Paint {
         let (main, units) = scene.view.picture(canvas.size);
         let light = crate::sky::paint(&scene.celestial, &scene.weather, scene.time)
             .seen_from(main, units, scene.time);
-        let particles = crate::precipitation::particles(&scene.weather, units);
-        let buffers = [Some(self.uniforms.clone()), Some(self.light.clone())];
+        self.context.UpdateSubresource(&self.light, 0, None, &light as *const _ as *const c_void, 0, 0);
+        light
+    }
+
+    fn paint_onto(
+        &self,
+        target: &ID3D11RenderTargetView,
+        canvas: &Canvas,
+        scene: &Scene,
+        over: Option<(&Kept, f32)>,
+    ) -> Result<()> {
+        let particles = self.particles(canvas, scene);
+        let buffers = [Some(self.uniforms.clone()), Some(self.light.clone()), Some(self.putting.clone())];
         let c = &self.context;
         unsafe {
-            c.UpdateSubresource(&self.light, 0, None, &light as *const _ as *const c_void, 0, 0);
             c.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             c.RSSetState(&self.both_sides);
             c.OMSetBlendState(None, None, u32::MAX);
@@ -717,29 +952,55 @@ impl Renderer {
             c.VSSetConstantBuffers(0, Some(&buffers));
             c.PSSetConstantBuffers(0, Some(&buffers));
             c.PSSetSamplers(0, Some(&[Some(self.clamp.clone()), Some(self.wrap_u.clone())]));
+            self.light(scene, canvas);
+            let mut putting = Putting::default();
             // With nothing bound the shader reads zeros, which is a sky without clouds or fog.
             let resting = self.clouds_after.get().is_some_and(|after| Instant::now() < after);
-            let [clouds, fog] = if resting { [None, None] } else { self.clouds_or_none(canvas, scene)? };
-            c.PSSetShaderResources(0, Some(&[clouds, None, fog]));
-            self.pass(&canvas.target, canvas.size, &self.programs.ps_compose, scene);
+            let mut views = if resting { Views::default() } else { self.clouds_or_none(canvas, scene, &mut putting)? };
+            // The clouds may have been of another moment.
+            let light = self.light(scene, canvas);
+            canvas.sun.borrow_mut().take_if(|s| s.used.elapsed() > KEEP_CLOUDS);
+            if light.sun_glow > 0.0 {
+                // All of it is soft enough for half the resolution.
+                let size = (canvas.size.0.div_ceil(2), canvas.size.1.div_ceil(2));
+                views[6] = Some(self.draw_small(&canvas.sun, size, &self.programs.ps_sun, &None, scene)?);
+            }
+            c.UpdateSubresource(&self.putting, 0, None, &putting as *const _ as *const c_void, 0, 0);
+            c.PSSetShaderResources(0, Some(&views));
+            self.pass(&[target], canvas.size, &self.programs.ps_compose, scene);
             if particles > 0 {
                 c.OMSetBlendState(&self.premultiplied, None, u32::MAX);
                 c.VSSetShader(&self.programs.vs_particles, None);
                 c.PSSetShader(&self.programs.ps_particles, None);
                 c.DrawInstanced(6, particles, 0, 0);
+                c.OMSetBlendState(None, None, u32::MAX);
             }
+            if let Some((kept, strength)) = over {
+                self.lay_over(target, canvas, scene, kept, strength);
+            }
+            c.PSSetShaderResources(0, Some(&Views::default()));
         }
         Ok(())
     }
 
-    unsafe fn pass(
+    unsafe fn pass(&self, targets: &[&ID3D11RenderTargetView], size: (u32, u32), shader: &ID3D11PixelShader, scene: &Scene) {
+        self.pass_part(targets, size, shader, scene, 0, 0..size.1, 1.0);
+    }
+
+    /// Draws only some rows, and `margin` pixels more on either side than the scene's view has.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn pass_part(
         &self,
-        target: &ID3D11RenderTargetView,
+        targets: &[&ID3D11RenderTargetView],
         size: (u32, u32),
         shader: &ID3D11PixelShader,
         scene: &Scene,
+        margin: u32,
+        rows: std::ops::Range<u32>,
+        points: f32,
     ) {
-        let ([w, h], corner) = scene.view.pixels(size);
+        let ([w, h], [left, top]) = scene.view.pixels(size);
+        let corner = [left - margin as f32, top];
         let [aspect, tall] = scene.view.picture(size).1;
         let (sky, weather) = (&scene.celestial, &scene.weather);
         let uniforms = Uniforms {
@@ -771,16 +1032,19 @@ impl Renderer {
             sleet: weather.sleet,
             hail: weather.hail,
             wisps: scene.air[1],
-            unused: 0.0,
+            points,
         };
         let c = &self.context;
         c.UpdateSubresource(&self.uniforms, 0, None, &uniforms as *const _ as *const c_void, 0, 0);
-        c.OMSetRenderTargets(Some(&[Some(target.clone())]), None);
+        let targets: Vec<_> = targets.iter().map(|&t| Some(t.clone())).collect();
+        c.OMSetRenderTargets(Some(&targets), None);
+        let (right, first, end) = ((size.0 + 2 * margin) as i32, rows.start as i32, rows.end as i32);
+        c.RSSetScissorRects(Some(&[RECT { left: 0, top: first, right, bottom: end }]));
         // The whole picture; what is outside this monitor is cut off.
         c.RSSetViewports(Some(&[D3D11_VIEWPORT {
-            TopLeftX: -corner[0],
-            TopLeftY: -corner[1],
-            Width: w,
+            TopLeftX: -left,
+            TopLeftY: -top,
+            Width: w + 2.0 * margin as f32,
             Height: h,
             MaxDepth: 1.0,
             ..Default::default()
@@ -788,6 +1052,45 @@ impl Renderer {
         c.PSSetShader(shader, None);
         c.Draw(3, 0);
     }
+}
+
+/// What the shaders read, by its place: see common.hlsl.
+type Views = [Option<ID3D11ShaderResourceView>; 7];
+
+impl Surface {
+    /// Signalled when it is time for the next frame. Waiting for it uses that up: see `was_asked`.
+    pub fn ready(&self) -> Option<HANDLE> {
+        self.ready.as_ref().map(|ready| **ready)
+    }
+
+    /// Somebody has waited for `ready`, which the next `asked` should know.
+    pub fn was_asked(&self) {
+        self.asked.set(true);
+    }
+
+    /// Whether it is time for the next frame. True once for each.
+    pub fn asked(&self) -> bool {
+        self.asked.take() || self.ready().is_some_and(|ready| unsafe { WaitForSingleObject(ready, 0) } == WAIT_OBJECT_0)
+    }
+
+    /// For the log, when colours leave here with more than 8 bits.
+    pub fn depth(&self) -> String {
+        let white = self.white.get();
+        if white > 0.0 { format!(", 16 bits a colour, white at {white:.2}") } else { String::new() }
+    }
+}
+
+/// Plain amounts of light in 16 bits a colour, for a screen that takes more than 8 itself.
+fn surface_format(white: f32) -> DXGI_FORMAT {
+    if white > 0.0 { DXGI_FORMAT_R16G16B16A16_FLOAT } else { DXGI_FORMAT_B8G8R8A8_UNORM }
+}
+
+/// How many rows of this canvas, from its top, can have clouds in them.
+fn cloud_rows(view: &crate::span::View, canvas: (u32, u32)) -> u32 {
+    let ([_, high], [_, above]) = view.pixels(canvas);
+    let tall = view.picture(canvas).1[1];
+    let rows = CLOUDS_REACH * tall.clamp(1.0, 2.2) / tall * high - above;
+    (rows.ceil().max(0.0) as u32).min(canvas.1)
 }
 
 fn constants(device: &ID3D11Device, size: usize) -> Result<ID3D11Buffer> {
@@ -883,11 +1186,12 @@ fn integrated(device: &ID3D11Device, desc: &DXGI_ADAPTER_DESC) -> bool {
     desc.VendorId == MICROSOFT || (known.is_ok() && options.UnifiedMemoryArchitecture.as_bool())
 }
 
-fn create_device(kind: D3D_DRIVER_TYPE) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+fn create_device(kind: D3D_DRIVER_TYPE, card: Option<&IDXGIAdapter1>) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
     let (mut device, mut context) = (None, None);
     unsafe {
+        let card: Option<IDXGIAdapter> = card.map(|c| c.cast()).transpose()?;
         D3D11CreateDevice(
-            None,
+            card.as_ref(),
             kind,
             HMODULE::default(),
             // Only this thread ever draws, so Direct3D need not guard against others.

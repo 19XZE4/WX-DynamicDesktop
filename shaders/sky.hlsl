@@ -76,7 +76,15 @@ float sky_noise(float2 p) {
                 lerp(sky_random(i + int2(0, 1), 9).x, sky_random(i + int2(1, 1), 9).x, f.x), f.y);
 }
 
+// Two such noises on turned grids, as strong as one: a single grid shows as little squares.
+float round_noise(float2 p) {
+    float2 a = float2(0.819 * p.x - 0.574 * p.y, 0.574 * p.x + 0.819 * p.y);
+    float2 b = 1.19 * float2(0.358 * p.x + 0.934 * p.y, 0.358 * p.y - 0.934 * p.x);
+    return 0.5 + 0.707 * (sky_noise(a) + sky_noise(b + 57.3) - 1);
+}
+
 // One star at most per cell, kept clear of the cell's edges so that neighbours need no look.
+// The bright middle is averaged over four points of the pixel.
 float3 star_layer(float2 p, float cells, uint layer, float share, float bright, float px) {
     float2 q = p * cells;
     int2 cell = (int2)floor(q);
@@ -92,7 +100,14 @@ float3 star_layer(float2 p, float cells, uint layer, float share, float bright, 
     float radius = max(px * 0.75, 0.0009 + 0.00033 * size);
     float2 d = (frac(q) - (0.25 + 0.5 * r.xy)) / cells;
     float r2 = dot(d, d) / (radius * radius);
-    float glow = exp(-r2) + 0.04 * size * exp(-r2 * 0.12);
+    float middle = 0;
+    [branch] if (r2 < 12.0) {
+        for (int i = 0; i < 4; i++) {
+            float2 e = d + POINTS[i] * px;
+            middle += 0.25 * exp(-dot(e, e) / (radius * radius));
+        }
+    }
+    float glow = middle + 0.04 * size * exp(-r2 * 0.12);
     // A star shines steadily, and twinkles for three seconds once every 30 to 90. Whole
     // numbers of times an hour, because the clock wraps there.
     float often = floor(lerp(40, 120, k.y));
@@ -141,10 +156,10 @@ float3 draw_moon(float3 color, float3 behind, float2 at, float px) {
     float3 dark = screen(behind, halo);
 
     float3 n = float3(d, sqrt(saturate(1 - r * r)));
-    float broad = sky_noise(d * 5 + 40), middling = sky_noise(d * 11 + 90), fine = sky_noise(d * 24 + 10);
+    float broad = sky_noise(d * 5 + 40), middling = round_noise(d * 11 + 90), fine = round_noise(d * 22 + 10);
     float rough = 0.5 * middling + 0.5 * fine - 0.5;
     // Craters break up the line between light and dark.
-    float lit = smoothstep(0.0, 0.34, dot(n, moon_lit) + 0.16 * rough * saturate(2.5 * n.z));
+    float lit = smoothstep(0.0, 0.34, dot(n, moon_lit) + 0.09 * (0.75 * middling + 0.25 * fine - 0.5) * saturate(2.5 * n.z));
     // The dark plains, roughly where they are, with ragged shores.
     float2 e = d + 0.24 * float2(broad - 0.5, middling - 0.5);
     float seas = 1.00 * exp(-dot(e - float2(-0.38, -0.36), e - float2(-0.38, -0.36)) * 9)
@@ -243,14 +258,25 @@ float3 draw_sun(float3 color, float2 at) {
     return screen(color, flare * lens);
 }
 
-float3 sky(float2 uv, SkyRamp ramp) {
+// `pixel` is where this is on the monitor.
+float3 sky(float2 uv, float2 pixel, SkyRamp ramp) {
     float px = tall / size.y;
     float2 at = uv * float2(aspect, tall);
     float3 behind = sky_gradient(uv.y, ramp);
     float3 color = behind;
     [branch] if (stars > 0.004) color = screen(color, star_field(uv, px) * stars);
-    [branch] if (moon_disc > 0.004) color = draw_moon(color, behind, at, px);
+    [branch] if (moon_disc > 0.004) {
+        float2 off = at - float2(moon_pos.x * aspect, moon_pos.y * tall);
+        [branch] if (dot(off, off) < 0.0022) {
+            float3 before = color;
+            color = 0;
+            [loop] for (int i = 0; i < 4; i++) color += 0.25 * draw_moon(before, behind, at + POINTS[i] * px, px);
+        } else {
+            color = draw_moon(color, behind, at, px);
+        }
+    }
     [branch] if (meteor_light > 0) color = screen(color, shooting_star(at));
-    [branch] if (sun_glow > 0.004) color = draw_sun(color, at);
+    // Everything about the sun is screen(), which can be done beforehand and laid on here.
+    [branch] if (sun_glow > 0.004) color = screen(color, sun_texture.SampleLevel(linear_clamp, pixel / part, 0).rgb);
     return color;
 }

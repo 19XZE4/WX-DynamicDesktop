@@ -28,6 +28,28 @@ pub enum Battery {
     Still,
 }
 
+/// Which graphics card draws, in a PC with more than one.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum Card {
+    /// The fastest, and the most frugal one while unplugged.
+    #[default]
+    Automatic,
+    /// Always the one from NVIDIA or AMD.
+    Fast,
+    Saving,
+}
+
+impl Card {
+    /// Never `Automatic`.
+    pub fn now(self, on_battery: bool) -> Card {
+        match self {
+            Card::Automatic if on_battery => Card::Saving,
+            Card::Automatic => Card::Fast,
+            chosen => chosen,
+        }
+    }
+}
+
 /// How the sky uses several monitors.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum Monitors {
@@ -46,6 +68,7 @@ pub struct Settings {
     /// Stand still on a monitor that is hidden behind windows.
     pub pause_covered: bool,
     pub monitors: Monitors,
+    pub card: Card,
     pub lock_screen: bool,
     /// Where the weather comes from.
     pub source: Source,
@@ -61,6 +84,7 @@ impl Default for Settings {
             lightning: true,
             pause_covered: true,
             monitors: Monitors::Span,
+            card: Card::Automatic,
             lock_screen: false,
             source: Source::Standard,
             updates: true,
@@ -134,6 +158,7 @@ impl Settings {
             pause_covered: pick(self.pause_covered, default.pause_covered, saved.pause_covered),
             lock_screen: pick(self.lock_screen, default.lock_screen, saved.lock_screen),
             monitors: pick(self.monitors, default.monitors, saved.monitors),
+            card: pick(self.card, default.card, saved.card),
             source: pick(self.source, default.source, saved.source),
             updates: pick(self.updates, default.updates, saved.updates),
         }
@@ -219,6 +244,11 @@ fn format(settings: &Settings) -> String {
         Monitors::Span => "monitors = span\n",
         Monitors::Each => "monitors = each\n",
     };
+    text += match settings.card {
+        Card::Automatic => "graphics = automatic\n",
+        Card::Fast => "graphics = fast\n",
+        Card::Saving => "graphics = saving\n",
+    };
     text += if settings.lock_screen { "lock_screen = on\n" } else { "lock_screen = off\n" };
     text += if settings.updates { "updates = on\n" } else { "updates = off\n" };
     match &settings.source {
@@ -246,6 +276,9 @@ fn parse(text: &str) -> Settings {
             ("covered", "run") => settings.pause_covered = false,
             ("monitors", "span") => settings.monitors = Monitors::Span,
             ("monitors", "each") => settings.monitors = Monitors::Each,
+            ("graphics", "automatic") => settings.card = Card::Automatic,
+            ("graphics", "fast") => settings.card = Card::Fast,
+            ("graphics", "saving") => settings.card = Card::Saving,
             ("lock_screen", "on") => settings.lock_screen = true,
             ("lock_screen", "off") => settings.lock_screen = false,
             ("updates", "on") => settings.updates = true,
@@ -284,6 +317,7 @@ mod tests {
             lightning: false,
             pause_covered: false,
             monitors: Monitors::Each,
+            card: Card::Saving,
             lock_screen: true,
             source: Source::Other("https://nas.example.com:8443/v1/forecast?apikey=a=b&x=1".into()),
             updates: false,

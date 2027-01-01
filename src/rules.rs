@@ -12,10 +12,17 @@ const STILL: Duration = Duration::from_secs(60);
 /// Weather fades in over minutes. In a still picture these steps are too small to see.
 const FADE: Duration = Duration::from_secs(1);
 
-/// How often this scene needs drawing to look right when nothing holds it back: whichever
+/// How often this scene is drawn when nothing holds it back: with every refresh of the monitor,
+/// `refresh` long, as soon as anything moves.
+pub fn wanted(scene: &Scene, refresh: Duration) -> Duration {
+    let least = wanted_at_least(scene);
+    if least < FADE { refresh } else { least }
+}
+
+/// How often this scene needs drawing to look right, for when the processor has to do it: whichever
 /// of the sky and the weather needs it more often. Whole shares of a 60 Hz screen: 33 ms
 /// instead of a 30th of a second would show one frame too briefly every other second.
-pub fn wanted(scene: &Scene) -> Duration {
+pub fn wanted_at_least(scene: &Scene) -> Duration {
     let w = &scene.weather;
     let any = |amounts: &[f32]| amounts.iter().any(|&a| a > 0.01);
     let foggy = any(&[w.fog, w.haze, w.smoke, w.dust]);
@@ -240,19 +247,26 @@ mod tests {
             view: Default::default(),
         };
         scene.celestial.sun_altitude = 40.0;
-        let clear = wanted(&scene);
+        let clear = wanted_at_least(&scene);
         scene.weather.cloud_high = 0.4;
-        let cloudy = wanted(&scene);
+        let cloudy = wanted_at_least(&scene);
         scene.weather.fog = 0.8;
-        assert!(wanted(&scene) < cloudy);
+        assert!(wanted_at_least(&scene) < cloudy);
         scene.weather = crate::state::Conditions { cloud_low: 1.0, wind_speed: 3.0, ..Default::default() };
-        assert!(wanted(&scene) > cloudy, "a closed sky in light wind");
+        assert!(wanted_at_least(&scene) > cloudy, "a closed sky in light wind");
         scene.weather.wind_speed = 8.0;
-        assert_eq!(cloudy, wanted(&scene));
+        assert_eq!(cloudy, wanted_at_least(&scene));
         scene.weather.snow = 0.2;
-        assert!(clear > cloudy && cloudy > wanted(&scene));
+        assert!(clear > cloudy && cloudy > wanted_at_least(&scene));
         scene.weather.snow = 0.001;
-        assert!(cloudy > wanted(&scene), "the last flakes must not stutter");
+        assert!(cloudy > wanted_at_least(&scene), "the last flakes must not stutter");
+        // With a graphics card, all that matters is whether anything moves.
+        let refresh = Duration::from_micros(6944);
+        assert_eq!(wanted(&scene, refresh), refresh);
+        scene.weather = Default::default();
+        assert_eq!(wanted(&scene, refresh), refresh, "the glare of the sun");
+        scene.celestial.scenes = std::array::from_fn(|i| (i == crate::sky::scenes::GOLDEN) as u8 as f32);
+        assert!(wanted(&scene, refresh) >= FADE, "an empty sky");
     }
 
     #[test]

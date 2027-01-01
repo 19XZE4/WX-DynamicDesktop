@@ -64,14 +64,15 @@ pub fn air(w: &Conditions) -> f32 {
 pub const AIR_NONE: f32 = 0.004;
 pub const AIR_FULL: f32 = 0.75;
 
-/// Whether clouds() in shaders/weather.hlsl, with the rain curtains it adds, would draw
-/// anything that can be seen. When not, the wallpaper skips it. Keep these limits at or below the ones in the shader.
+/// Whether clouds() in shaders/weather.hlsl would draw anything that can be seen. When not, the
+/// wallpaper skips it. Keep this limit at or below the ones in the shader.
 pub fn clouds_showing(w: &Conditions) -> bool {
-    let layers = [w.cloud_low, w.cloud_mid, w.cloud_high];
-    air(w) < AIR_FULL
-        && (layers.iter().any(|&amount| amount > 0.004)
-        || w.rain.max(0.7 * w.snow) > 0.02
-        || crate::precipitation::flashing(w))
+    air(w) < AIR_FULL && [w.cloud_low, w.cloud_mid, w.cloud_high].iter().any(|&amount| amount > 0.004)
+}
+
+/// The same for soft() there: fog and its like, and the curtains of rain and shafts of light below the clouds.
+pub fn soft_showing(w: &Conditions) -> bool {
+    air(w) > AIR_NONE || w.rain.max(0.7 * w.snow) > 0.02
 }
 
 /// The weather picker in the preview: a name, and what it looks like. The numbers are what
@@ -132,7 +133,7 @@ mod tests {
     #[test]
     fn only_a_clear_sky_skips_the_clouds() {
         for (name, weather) in presets() {
-            assert_eq!(clouds_showing(&weather) || air(&weather) > AIR_NONE, name != "Clear", "{name}");
+            assert_eq!(clouds_showing(&weather) || soft_showing(&weather), name != "Clear", "{name}");
         }
     }
 }

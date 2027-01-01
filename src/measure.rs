@@ -18,7 +18,7 @@ use crate::render::Renderer;
 use crate::sky::scenes;
 use crate::state::{self, Conditions, Place, Scene};
 use crate::usage::Meter;
-use crate::{astro, log, quality, rules, weather};
+use crate::{astro, cards, log, quality, rules, weather};
 
 /// Not counted: loading, and the graphics card changing its speed.
 const SETTLE: Duration = Duration::from_millis(1500);
@@ -61,16 +61,17 @@ fn skies() -> Vec<(String, usize, Conditions)> {
 fn report(step: usize) -> Result<String> {
     let launch = Instant::now();
     let (window, size) = window()?;
-    let renderer = Renderer::new()?;
+    let renderer = Renderer::new(crate::settings::Card::Automatic)?;
     renderer.set_quality(step);
     let surface = renderer.surface(window, size)?;
     let alarm = Alarm::new()?;
+    let refresh = Duration::from_secs_f32(1.0 / cards::refresh_rate(window));
     let cores = std::thread::available_parallelism().map_or(0, |n| n.get());
     let mut text = format!(
-        "WX-DynamicDesktop {} measurements\r\n\r\nGraphics: {}{}\r\nQuality step: {} of 0 (full) to {}\r\nScreen: {} x {}\r\nProcessor threads: {cores}\r\n\r\n",
+        "WX-DynamicDesktop {} measurements\r\n\r\nGraphics: {}{}\r\nQuality step: {} of 0 (full) to {}\r\nScreen: {} x {}, {:.0} Hz\r\nProcessor threads: {cores}\r\n\r\n",
         env!("WXDD_VERSION"), renderer.adapter,
         if renderer.in_software { " (software, no graphics card)" } else if renderer.integrated { " (part of the processor)" } else { "" },
-        renderer.quality_step(), quality::STEPS.len() - 1, size.0, size.1
+        renderer.quality_step(), quality::STEPS.len() - 1, size.0, size.1, 1.0 / refresh.as_secs_f32()
     );
     let mut frames = 0u64;
     for (name, scene_shown, conditions) in skies() {
@@ -94,11 +95,17 @@ fn report(step: usize) -> Result<String> {
                 lightning: 1.0,
                 view: Default::default(),
             };
-            frames += renderer.draw(&surface, &scene, None)? as u64;
+            let every = renderer.quality().refreshes;
+            frames += renderer.draw(&surface, &scene, None, every)? as u64;
             if frames == 1 {
                 let _ = write!(text, "First picture after {} ms\r\n\r\n", launch.elapsed().as_millis());
             }
-            due = (due + rules::wanted(&scene)).max(Instant::now());
+            let wait = if renderer.in_software { rules::wanted_at_least(&scene) } else { refresh * every };
+            due = (due + wait).max(Instant::now());
+            let ready: Vec<HANDLE> = surface.ready().into_iter().collect();
+            if !ready.is_empty() && !renderer.in_software {
+                due = Instant::now() + Duration::from_millis(100);
+            }
             // Messages are dealt with in between, and at least once a frame.
             loop {
                 if !messages() {
@@ -106,10 +113,9 @@ fn report(step: usize) -> Result<String> {
                     return Ok(text);
                 }
                 let left = due.saturating_duration_since(Instant::now());
-                if left.is_zero() {
+                if left.is_zero() || alarm.wait(left, &ready)?.is_some() {
                     break;
                 }
-                alarm.wait(left)?;
             }
         }
         let usage = meter.unwrap_or_else(|| Meter::new(Some(&renderer), frames)).read(Some(&renderer), frames);

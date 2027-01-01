@@ -2,11 +2,6 @@
 
 use crate::state::Conditions;
 
-/// Whether lightning may light the clouds up, which has to be drawn on every frame.
-pub fn flashing(w: &Conditions) -> bool {
-    w.thunder >= 0.01
-}
-
 /// The largest picture that gets more particles still, in square units: six monitors with one
 /// sky. Beyond that is only a window pulled into a strip.
 const MOST_AREA: f32 = 12.0;

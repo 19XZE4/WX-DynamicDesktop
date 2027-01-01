@@ -14,6 +14,7 @@ use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::app::Alarm;
 use crate::compat::{AdjustWindowRectExForDpi, GetDpiForWindow, SystemParametersInfoForDpi};
 use crate::live::Live;
 use crate::render::{Renderer, Surface};
@@ -28,6 +29,8 @@ const TIMER: usize = 1;
 /// How long a picked scene takes to fade in.
 const FADE: f64 = 4.0;
 const DAY: f64 = 86400.0;
+/// How long to wait for the monitor to ask for a frame before drawing it anyway.
+const UNASKED: Duration = Duration::from_millis(100);
 /// How long to wait after graphics fail before starting them again.
 const RETRY: Duration = Duration::from_secs(2);
 
@@ -114,6 +117,14 @@ impl Preview {
 
     fn tick(&mut self) {
         let now = Instant::now();
+        // The timer is quicker than most monitors.
+        let size = self.picture_size();
+        let asked = self.picture.as_ref().is_none_or(|(_, surface, drawn)| {
+            *drawn != size || surface.ready().is_none() || surface.asked()
+        });
+        if !asked && now - self.last < UNASKED {
+            return;
+        }
         let passed = (now - self.last).as_secs_f64().min(0.25);
         self.last = now;
         self.seconds += passed;
@@ -196,7 +207,8 @@ impl Preview {
             view: Default::default(),
         };
         let (_, surface, _) = self.picture.as_ref().unwrap();
-        self.renderer.draw(surface, &scene, None).map(|_| ())
+        let refreshes = if self.renderer.in_software { 2 } else { self.renderer.quality().refreshes };
+        self.renderer.draw(surface, &scene, None, refreshes).map(|_| ())
     }
 
     fn drop_picture(&mut self) {
@@ -302,7 +314,8 @@ fn centre(window: HWND) {
 
 /// Graphics at the quality the wallpaper has found that this PC can keep up with.
 fn renderer() -> Result<Renderer> {
-    let renderer = Renderer::new()?;
+    let card = Settings::load().card.now(false);
+    let renderer = Renderer::new(card)?;
     let known = std::fs::read_to_string(crate::app::quality_file()).unwrap_or_default();
     renderer.set_quality(crate::quality::remembered(&known, &renderer.adapter));
     Ok(renderer)
@@ -418,17 +431,34 @@ fn start() -> Result<()> {
         PREVIEW.with(|p| *p.borrow_mut() = Some(preview));
         let _ = ShowWindow(window, SW_SHOWNORMAL);
         // A timer rather than a loop, so that it keeps going while the window is dragged.
-        SetTimer(Some(window), TIMER, 33, None);
+        SetTimer(Some(window), TIMER, USER_TIMER_MINIMUM, None);
 
-        let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
-            if !IsDialogMessageW(window, &msg).as_bool() {
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+        // Otherwise a frame is drawn when the monitor asks for one.
+        let alarm = Alarm::new()?;
+        loop {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    return Ok(());
+                }
+                if !IsDialogMessageW(window, &msg).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            let mut ready = None;
+            with(|p| ready = p.picture.as_ref().and_then(|(_, surface, _)| surface.ready()));
+            let ready: Vec<HANDLE> = ready.into_iter().collect();
+            if alarm.wait(UNASKED, &ready)?.is_some() {
+                with(|p| {
+                    if let Some((_, surface, _)) = &p.picture {
+                        surface.was_asked();
+                    }
+                    p.tick();
+                });
             }
         }
     }
-    Ok(())
 }
 
 /// Runs `act` unless the preview is already busy: creating and moving windows calls back

@@ -13,8 +13,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::compat::GetSystemMetricsForDpi;
 use crate::live::{self, City, Problem, Source};
-use crate::settings::{self, Battery, Location, Monitors, Settings};
-use crate::{city, lockscreen, pace, source, startup, update};
+use crate::settings::{self, Battery, Card, Location, Monitors, Settings};
+use crate::{cards, city, lockscreen, pace, source, startup, update};
 
 pub const MESSAGE: u32 = WM_APP + 1;
 
@@ -187,6 +187,9 @@ pub fn menu(window: HWND) -> Command {
         Item::BatteryStill => settings::update(|s| s.battery = Battery::Still),
         Item::MonitorsSpan => settings::update(|s| s.monitors = Monitors::Span),
         Item::MonitorsEach => settings::update(|s| s.monitors = Monitors::Each),
+        Item::CardAutomatic => settings::update(|s| s.card = Card::Automatic),
+        Item::CardFast => settings::update(|s| s.card = Card::Fast),
+        Item::CardSaving => settings::update(|s| s.card = Card::Saving),
         Item::Lightning => settings::update(|s| s.lightning = !s.lightning),
         Item::PauseCovered => settings::update(|s| s.pause_covered = !s.pause_covered),
         Item::Updates => settings::update(|s| s.updates = !s.updates),
@@ -255,6 +258,9 @@ enum Item {
     BatteryStill,
     MonitorsSpan,
     MonitorsEach,
+    CardAutomatic,
+    CardFast,
+    CardSaving,
     Lightning,
     Pause,
     PauseCovered,
@@ -267,7 +273,7 @@ enum Item {
     Quit,
 }
 
-const ITEMS: [Item; 24] = {
+const ITEMS: [Item; 27] = {
     use Item::*;
     [
         Automatic,
@@ -284,6 +290,9 @@ const ITEMS: [Item; 24] = {
         BatteryStill,
         MonitorsSpan,
         MonitorsEach,
+        CardAutomatic,
+        CardFast,
+        CardSaving,
         Lightning,
         Pause,
         PauseCovered,
@@ -381,6 +390,17 @@ unsafe fn fill(menu: HMENU, state: &State) -> Result<()> {
             (Item::MonitorsEach, Monitors::Each, "&A sky on each"),
         ] {
             add(monitors, item, text, Mark::radio(settings.monitors == value))?;
+        }
+    }
+
+    if cards::several() {
+        let graphics = submenu(menu, "G&raphics card")?;
+        for (item, value, text) in [
+            (Item::CardAutomatic, Card::Automatic, "&Automatic (saves power on battery)"),
+            (Item::CardFast, Card::Fast, "&Fastest (NVIDIA or AMD)"),
+            (Item::CardSaving, Card::Saving, "&Power saving"),
+        ] {
+            add(graphics, item, text, Mark::radio(settings.card == value))?;
         }
     }
 

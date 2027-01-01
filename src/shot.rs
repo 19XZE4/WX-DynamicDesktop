@@ -3,7 +3,8 @@
 //! For checking the picture from scripts. Owner: the skeleton.
 //!
 //! Keys: width, height, time, unix, lat, lon, sun (altitude in degrees, overrides the
-//! clock), quality (0 full to 4 softest, see quality.rs), scene (0 night to 8 dusk, shows only that one), left (moves on along
+//! clock), quality (0 full to 5 softest, see quality.rs), frames (how many to draw on the way to this one, as
+//! the wallpaper does at `rate` frames a second: its clouds come from between.rs then), scene (0 night to 8 dusk, shows only that one), left (moves on along
 //! the clouds), monitors (as in ci/samples.txt) with monitor (which of them to draw, from 0) and each (1 for a
 //! whole sky on each), drift,
 //! air (how far fog has moved, 0 to 10), lightning (0 for no flashes), and every field of `Conditions`.
@@ -14,7 +15,7 @@ use crate::state::{Conditions, Place, Scene};
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let (path, options) = args.split_first().ok_or("--render needs a file name")?;
-    let renderer = Renderer::new().map_err(|e| e.to_string())?;
+    let renderer = Renderer::new(crate::settings::Card::Automatic).map_err(|e| e.to_string())?;
     let Some(list) = path.strip_prefix('@') else { return draw(&renderer, path, options) };
     let list = std::fs::read_to_string(list).map_err(|e| e.to_string())?;
     for line in list.lines() {
@@ -34,6 +35,7 @@ fn draw(renderer: &Renderer, path: &str, options: &[String]) -> Result<(), Strin
     let (mut drift, mut air, mut lightning) = (None, None, 1.0);
     let mut view = View::default();
     let (mut monitors, mut monitor, mut each) = (Vec::<Edges>::new(), 0, false);
+    let (mut frames, mut rate) = (1, 60.0);
     let mut c = Conditions::default();
     for option in options {
         let (key, value) = option.split_once('=').ok_or(format!("expected key=value: {option}"))?;
@@ -59,6 +61,8 @@ fn draw(renderer: &Renderer, path: &str, options: &[String]) -> Result<(), Strin
             "air" => air = Some([f, f]),
             "lightning" => lightning = v as f32,
             "quality" => quality = v as usize,
+            "frames" => frames = v as u32,
+            "rate" => rate = f,
             "scene" => scene_only = Some(v as usize),
             "left" => view.left = f,
             "monitor" => monitor = v as usize,
@@ -102,7 +106,12 @@ fn draw(renderer: &Renderer, path: &str, options: &[String]) -> Result<(), Strin
 
     renderer.set_quality(quality);
     let (width, height) = renderer.quality().picture_size((width, height));
-    let bgra = renderer.image(width, height, &scene).map_err(|e| e.to_string())?;
+    let on_the_way = |i: u32| {
+        let ago = (frames - 1 - i) as f32 / rate;
+        let drift = crate::state::drifted(scene.drift.map(f64::from), wind, -ago).map(|d| d as f32);
+        Scene { time: scene.time - ago, drift, air: crate::state::move_air(scene.air, &c, -ago), ..scene }
+    };
+    let bgra = renderer.image((width, height), (0..frames.max(1)).map(on_the_way)).map_err(|e| e.to_string())?;
     std::fs::write(path, bmp(width, height, &bgra)).map_err(|e| e.to_string())
 }
 

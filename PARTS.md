@@ -8,7 +8,7 @@ Every file has one owner, the thread named here.
 
 | Part | Files | Owner |
 | --- | --- | --- |
-| Skeleton, merging to main | `app.rs` `guard.rs` `compat.rs` `render.rs` `shaders.rs` `usage.rs` `quality.rs` `recovery.rs` `fault.rs` `measure.rs` `state.rs` `shot.rs` `main.rs` `log.rs` `shaders/common.hlsl` `shaders/compose.hlsl` `ci/` `PARTS.md` `Cargo.toml` | Plan live weather wallpaper app |
+| Skeleton, merging to main | `app.rs` `guard.rs` `compat.rs` `render.rs` `shaders.rs` `between.rs` `cards.rs` `usage.rs` `quality.rs` `recovery.rs` `fault.rs` `measure.rs` `state.rs` `shot.rs` `main.rs` `log.rs` `shaders/common.hlsl` `shaders/compose.hlsl` `ci/` `PARTS.md` `Cargo.toml` | Plan live weather wallpaper app |
 | Desktop layer, monitors | `desktop.rs` `span.rs` | Fit the sky to every monitor |
 | Sky, sun, moon, stars, preview | `astro.rs` `sky/` `preview.rs` `shaders/sky.hlsl` `shaders/sky_light.hlsl` | Build day and night sky |
 | Clouds, weather picker | `shaders/weather.hlsl` `weather.rs` `sky/cloud_colours.rs` `assets/clouds.bin` `tools/cloudbake/` | Build animated clouds, rain and snow |
@@ -45,13 +45,22 @@ under Wine there is no graphics card, and the cloud pass looks many times dearer
 
 - Clouds are drawn, and their texture is in memory, only while `weather::clouds_showing` says
   so. If you change when `clouds()` draws something, change that function too.
-- In rain and snow the clouds are redrawn about 15 times a second, not on every frame. In
-  thunder, and when they move fast, on every frame.
+- Clouds are drawn at the monitor's own resolution, four points to a pixel, but only for 8 moments a
+  second (`between.rs`), a strip on each frame. Every displayed frame slides each cloud between two
+  of those pictures by that cloud's own speed, so movement is as smooth as the monitor allows and
+  what is shown is a quarter of a second old. Lightning is added at the end, so it isn't late.
+- Whatever moves clouds in `weather.hlsl` must also say how fast, in `WxMoves`, or they blur.
+- Fog, shafts of light and far rain are soft, so they are drawn 360 pixels high and enlarged smoothly.
+- Everything is worked out in 16 bits a color and rounded once at the end, without dithering. HDR and
+  10-bit screens get the finer picture; an 8-bit screen can only show 8 bits.
+- `cards.rs` picks the graphics card: the fastest when plugged in, the saving one on battery, unless
+  the tray menu says otherwise. That menu only shows on PCs with two cards or more.
+
 - `installer/build.sh` puts compiled shaders into the app. Other builds compile them on their first
   start and keep them in `shaders.bin` next to the log, which renews itself when they change.
 
 - Slow graphics: `quality.rs` watches the graphics time and makes the picture softer in steps,
-  aiming for 5% on integrated graphics. A card with its own memory keeps the full look unless
+  aiming for 8% on integrated graphics. A card with its own memory keeps the full look unless
   drawing takes over 20%. `--render out.bmp quality=4` and `--measure quality=4` show a step.
 
 ## When the graphics fail
