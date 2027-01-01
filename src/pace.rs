@@ -498,13 +498,6 @@ unsafe fn frame(hwnd: HWND) -> Option<Area> {
     Some(area(rect))
 }
 
-/// How far down the monitor the top of its taskbar is, from 0 to 1. It is 1 without a
-/// taskbar at the bottom, or with one that hides itself.
-pub fn ground(monitor: RECT) -> f32 {
-    let height = (monitor.bottom - monitor.top).max(1) as f32;
-    ((work_area(monitor).bottom - monitor.top) as f32 / height).clamp(0.5, 1.0)
-}
-
 /// The monitor without its taskbar, which a maximized window leaves free.
 fn work_area(monitor: RECT) -> Area {
     unsafe {

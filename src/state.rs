@@ -143,10 +143,8 @@ pub struct Scene {
     pub air: [f32; 2],
     /// How brightly storms may flash, 0 to 1. None in a picture that stands still.
     pub lightning: f32,
-    /// Which part of the sky the monitor shows. `ground` is a share of the whole picture.
+    /// Which part of the sky the monitor shows.
     pub view: View,
-    /// Where rain and snow land, as a share of the height: the top of the taskbar, or 1.
-    pub ground: f32,
 }
 
 /// Where the clouds start: somewhere else on every launch, so that the first sky of the

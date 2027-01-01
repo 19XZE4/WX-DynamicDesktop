@@ -238,7 +238,6 @@ mod tests {
             air: [0.0; 2],
             lightning: 1.0,
             view: Default::default(),
-            ground: 1.0,
         };
         scene.celestial.sun_altitude = 40.0;
         let clear = wanted(&scene);

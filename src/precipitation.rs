@@ -12,8 +12,8 @@ pub fn flashing(w: &Conditions) -> bool {
 const MOST_AREA: f32 = 12.0;
 
 /// How many particles to draw in a picture of this size in units, each two triangles. 0 skips the pass.
-/// shaders/precipitation.hlsl splits them up the same way: bolt, rain, far rain,
-/// splashes, sleet, hail, snow, lying snow.
+/// shaders/precipitation.hlsl splits them up the same way: bolt, rain, far rain, sleet,
+/// hail, snow.
 pub fn particles(weather: &Conditions, units: [f32; 2]) -> u32 {
     let area = (units[0] * units[1]).min(MOST_AREA);
     // Whatever a forecast says, and also if it is not a number.
@@ -29,8 +29,7 @@ pub fn particles(weather: &Conditions, units: [f32; 2]) -> u32 {
     let (near, far) = (share(400.0, wet, 1.6), share(2700.0, wet, 0.7));
     let flakes = share(2800.0, snow, 0.7);
     let ice = share(5500.0, icy, 0.7) + share(2000.0, hail, 0.7);
-    // One drop in twenty splashes into three dots; one flake in ten also lies on the ground.
-    bolt + near + far + near / 20 * 3 + ice + flakes + flakes / 10
+    bolt + near + far + ice + flakes
 }
 
 #[cfg(test)]
@@ -69,9 +68,6 @@ mod tests {
         for line in [
             "WX_MOST_AREA = 12.0;",
             "WX_BOLT = 216;",
-            "WX_SPLASHING = 20;",
-            "WX_DOTS = 3;",
-            "WX_SETTLING = 10;",
             "ceil(400.0 * pow(raining, 1.6) * area)",
             "ceil(2700.0 * pow(raining, 0.7) * area)",
             "5500.0 * pow(icy, 0.7) * area",

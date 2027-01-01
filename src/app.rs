@@ -96,8 +96,6 @@ struct Screen {
     window: HWND,
     monitor: RECT,
     view: View,
-    /// `Scene::ground` on this monitor.
-    ground: f32,
     surface: Surface,
     pace: Pace,
     motion: Motion,
@@ -224,8 +222,6 @@ impl Wallpaper {
         let checking = now >= self.next_check;
         if checking {
             self.next_check = now + CHECK;
-            // The taskbar can move or start hiding itself without a word.
-            self.arrange();
             if self.unproven.is_some_and(|since| now.duration_since(since) > PROVEN) {
                 self.proven();
             }
@@ -358,8 +354,8 @@ impl Wallpaper {
             return;
         }
         let scene = self.scene(now);
-        // Nothing else to share the sky with, no taskbar, and no flash that stays.
-        let scene = Scene { lightning: 0.0, view: View::default(), ground: 1.0, ..scene };
+        // Nothing else to share the sky with, and no flash that stays.
+        let scene = Scene { lightning: 0.0, view: View::default(), ..scene };
         let size = ((monitor.right - monitor.left) as u32, (monitor.bottom - monitor.top) as u32);
         let renderer = self.renderer.as_ref().unwrap();
         // No sharper than the wallpaper, which slow graphics may have had to make softer.
@@ -473,7 +469,6 @@ impl Wallpaper {
                 air: [0.0; 2],
                 lightning: 0.0,
                 view: View::default(),
-                ground: 1.0,
             };
         }
         let unix = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
@@ -487,8 +482,7 @@ impl Wallpaper {
             drift: self.blend.drift.map(|d| d as f32),
             air: self.blend.air,
             lightning: self.settings.lightning as u32 as f32,
-            view: View::default(),
-            ground: 1.0, // set for each monitor when it is drawn
+            view: View::default(), // set for each monitor when it is drawn
         }
     }
 
@@ -538,7 +532,7 @@ impl Wallpaper {
             Attached { layer, monitors: monitors.clone(), windows: Vec::new(), screens: Vec::new() };
         let places = layout(&monitors, self.settings.monitors);
         let mut failure = None;
-        for (rect, (view, ground)) in monitors.into_iter().zip(places) {
+        for (rect, view) in monitors.into_iter().zip(places) {
             let size = ((rect.right - rect.left) as u32, (rect.bottom - rect.top) as u32);
             let what = format!("monitor {}x{} at {},{}", size.0, size.1, rect.left, rect.top);
             let old = || self.attached.iter().flat_map(|a| &a.screens);
@@ -547,7 +541,7 @@ impl Wallpaper {
             if motion.stale(Duration::ZERO) {
                 motion.level();
             }
-            let part = self.part(&scene, motion, view, ground);
+            let part = self.part(&scene, motion, view);
             let mut open = || -> Result<Screen> {
                 let window = layer.create_window(rect)?;
                 attached.windows.push(window);
@@ -559,7 +553,7 @@ impl Wallpaper {
                 }
                 let (pace, now) = (Pace::Full, Instant::now());
                 Ok(Screen {
-                    window, monitor: rect, view, ground, surface, pace, motion,
+                    window, monitor: rect, view, surface, pace, motion,
                     shown: (part, now), turn: now, leaving: None, slept: false, wait: Duration::ZERO, next_frame: now,
                 })
             };
@@ -601,14 +595,14 @@ impl Wallpaper {
     fn arrange(&mut self) {
         let Some(attached) = &mut self.attached else { return };
         let monitors: Vec<RECT> = attached.screens.iter().map(|s| s.monitor).collect();
-        for (screen, place) in attached.screens.iter_mut().zip(layout(&monitors, self.settings.monitors)) {
-            (screen.view, screen.ground) = place;
+        for (screen, view) in attached.screens.iter_mut().zip(layout(&monitors, self.settings.monitors)) {
+            screen.view = view;
         }
     }
 
     /// The sky as one monitor shows it.
-    fn part(&self, scene: &Scene, motion: Motion, view: View, ground: f32) -> Scene {
-        let mut scene = Scene { view, ground, lightning: scene.lightning * motion.speed(), ..*scene };
+    fn part(&self, scene: &Scene, motion: Motion, view: View) -> Scene {
+        let mut scene = Scene { view, lightning: scene.lightning * motion.speed(), ..*scene };
         if motion.behind() > 0.0 && !self.testing {
             scene.time = (self.time - motion.behind() as f64).rem_euclid(3600.0) as f32;
             (scene.drift, scene.air) = self.blend.earlier(motion.behind());
@@ -635,7 +629,7 @@ impl Wallpaper {
             let Some(mut attached) = self.attached.take() else { return Ok(IDLE) };
             for screen in &mut attached.screens {
                 screen.pace = pace::of(screen.monitor, &self.settings);
-                let part = self.part(&scene, screen.motion, screen.view, screen.ground);
+                let part = self.part(&scene, screen.motion, screen.view);
                 screen.motion.aim(match screen.pace.aim() {
                     Aim::Rest if rules::shooting_star(&part) => Aim::Move,
                     aim => aim,
@@ -672,7 +666,7 @@ impl Wallpaper {
                 }
                 screen.slept = false;
                 screen.leaving.take_if(|(_, seconds)| motion::left(*seconds) <= 0.0);
-                let part = self.part(&scene, screen.motion, screen.view, screen.ground);
+                let part = self.part(&scene, screen.motion, screen.view);
                 let moment = Moment { moving: screen.motion.moving(), fading };
                 let Some(wait) = screen.pace.interval(rules::wanted(&part), moment) else {
                     screen.next_frame = now + IDLE;
@@ -726,16 +720,13 @@ impl Wallpaper {
     }
 }
 
-/// The view of each monitor and its `Scene::ground`.
-fn layout(monitors: &[RECT], how: Monitors) -> Vec<(View, f32)> {
+/// The view of each monitor.
+fn layout(monitors: &[RECT], how: Monitors) -> Vec<View> {
     let edges: Vec<Edges> = monitors.iter().map(|m| [m.left, m.top, m.right, m.bottom]).collect();
-    let views = match how {
+    match how {
         Monitors::Span => span::across(&edges),
         Monitors::Each => span::each(&edges),
-    };
-    let taskbars: Vec<f32> = monitors.iter().map(|&m| pace::ground(m)).collect();
-    let grounds = span::grounds(&edges, &views, &taskbars);
-    views.into_iter().zip(grounds).collect()
+    }
 }
 
 pub fn quality_file() -> std::path::PathBuf {

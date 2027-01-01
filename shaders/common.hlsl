@@ -25,7 +25,7 @@ cbuffer Scene : register(b0) {
     float2 wind;        // so that clouds do not jump when the wind changes. x = to the right
 
     float lightning;    // 0 to 1: how brightly. 0 when flashes are off or the sky stands still
-    float ground;       // where rain and snow land, as a share of the height: the taskbar's top
+    float unused_too;
     float tall;         // height of the picture, in the same units as `aspect`
     float left;         // added to x where textures are read, so that two skies differ
 
