@@ -7,7 +7,7 @@
 //! the wallpaper does at `rate` frames a second: its clouds come from between.rs then), scene (0 night to 8 dusk, shows only that one), left (moves on along
 //! the clouds), monitors (as in ci/samples.txt) with monitor (which of them to draw, from 0) and each (1 for a
 //! whole sky on each), drift,
-//! air (how far fog has moved, 0 to 10), lightning (0 for no flashes), and every field of `Conditions`.
+//! air (how far fog has moved, 0 to 10), lightning (0 for no flashes), struck (seconds into a strike), and every field of `Conditions`.
 
 use crate::render::Renderer;
 use crate::span::{self, Edges, View};
@@ -32,7 +32,7 @@ fn draw(renderer: &Renderer, path: &str, options: &[String]) -> Result<(), Strin
     let (mut time, mut unix, mut sun) = (10.0f32, 1_782_057_600.0f64, None);
     let mut place = Place { latitude: 40.0, longitude: -75.0 };
     let (mut scene_only, mut quality) = (None, 0);
-    let (mut drift, mut air, mut lightning) = (None, None, 1.0);
+    let (mut drift, mut air, mut lightning, mut struck) = (None, None, 1.0, -1.0);
     let mut view = View::default();
     let (mut monitors, mut monitor, mut each) = (Vec::<Edges>::new(), 0, false);
     let (mut frames, mut rate) = (1, 60.0);
@@ -60,6 +60,7 @@ fn draw(renderer: &Renderer, path: &str, options: &[String]) -> Result<(), Strin
             "drift" => drift = Some([f, 0.0]),
             "air" => air = Some([f, f]),
             "lightning" => lightning = v as f32,
+            "struck" => struck = v as f32,
             "quality" => quality = v as usize,
             "frames" => frames = v as u32,
             "rate" => rate = f,
@@ -100,9 +101,10 @@ fn draw(renderer: &Renderer, path: &str, options: &[String]) -> Result<(), Strin
         view = views[monitor];
         (width, height) = ((r - l) as u32, (b - t) as u32);
     }
-    let wind = crate::state::screen_wind(&c, celestial.morning_on_left);
+    let wind = crate::state::WIND;
     let scene = Scene { time, celestial, weather: c, wind, drift: drift.unwrap_or([wind[0] * time, wind[1] * time]),
-        air: air.unwrap_or_else(|| crate::state::move_air([0.0; 2], &c, time)), lightning, view };
+        air: air.unwrap_or_else(|| crate::state::move_air([0.0; 2], &c, time)), lightning,
+        by_clock: if struck < 0.0 { 1.0 } else { 0.0 }, struck, view };
 
     renderer.set_quality(quality);
     let (width, height) = renderer.quality().picture_size((width, height));

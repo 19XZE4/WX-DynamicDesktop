@@ -130,8 +130,7 @@ impl Preview {
         self.seconds += passed;
         self.since += passed;
         self.weather = self.weather.mix(&self.chosen, 1.0 - (-3.0 * passed as f32).exp());
-        let wind = state::screen_wind(&self.weather, self.before.morning_on_left);
-        self.drift = state::drifted(self.drift, wind, passed as f32);
+        self.drift = state::drifted(self.drift, state::WIND, passed as f32);
         self.air = state::move_air(self.air, &self.weather, passed as f32);
 
         // Starting graphics takes long enough that trying on every tick would freeze the window.
@@ -202,9 +201,11 @@ impl Preview {
             celestial,
             weather: self.weather,
             drift: self.drift.map(|d| d as f32),
-            wind: state::screen_wind(&self.weather, self.before.morning_on_left),
+            wind: state::WIND,
             air: self.air,
             lightning: crate::settings::Settings::load().lightning as u32 as f32,
+            by_clock: 1.0,
+            struck: -1.0,
             view: Default::default(),
         };
         let (_, surface, _) = self.picture.as_ref().unwrap();

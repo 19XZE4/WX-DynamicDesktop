@@ -176,7 +176,7 @@ float4 wx_bands(inout WxMoves moves, float4 sum, float2 p, WxLight light, WxPlac
 // `large`.
 static const float WX_LOWEST = 0.52;
 
-// `drift` moves 0.0033 a second in a light wind. Then the nearer layers cross 0.011 screen
+// `drift` moves 0.0033 a second. So the nearer layers cross 0.011 screen
 // heights a second and the farther ones 0.005, as measured in Apple's.
 float4 wx_layers(inout WxMoves moves, float4 sum, float2 uv, WxLight light) {
     float x = sky_row(uv);

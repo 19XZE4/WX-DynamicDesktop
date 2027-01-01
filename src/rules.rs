@@ -1,5 +1,8 @@
-//! Decides how often each monitor's sky is redrawn. Only the decision: what is going on
+//! Decides when the sky moves and how often it is redrawn. Only the decision: what is going on
 //! in Windows comes from pace.rs.
+//!
+//! It moves only on a clear desktop. With any window open it stands still, and moves only for
+//! as long as a change of weather takes.
 
 use std::time::Duration;
 
@@ -9,8 +12,10 @@ use crate::state::Scene;
 
 /// How often a still sky is refreshed, so that it keeps following the time of day.
 const STILL: Duration = Duration::from_secs(60);
-/// Weather fades in over minutes. In a still picture these steps are too small to see.
-const FADE: Duration = Duration::from_secs(1);
+/// A sky that is drawn less often than this has nothing moving in it.
+const EMPTY: Duration = Duration::from_secs(1);
+/// A change of weather needs frames at least this often.
+const SMOOTH: Duration = Duration::from_micros(33_333);
 
 /// A 60th of a second and a bit, as monitors are not exact.
 const CALM: Duration = Duration::from_micros(17_500);
@@ -22,7 +27,7 @@ pub fn wanted(scene: &Scene, refresh: Duration) -> Duration {
     let least = wanted_at_least(scene);
     let w = &scene.weather;
     let falling = w.rain > 0.0 || w.snow > 0.0 || w.hail > 0.0 || w.sleet > 0.0 || w.thunder > 0.0;
-    if least >= FADE {
+    if least >= EMPTY {
         least
     } else if falling || shooting_star(scene) {
         refresh
@@ -38,14 +43,12 @@ pub fn wanted_at_least(scene: &Scene) -> Duration {
     let w = &scene.weather;
     let any = |amounts: &[f32]| amounts.iter().any(|&a| a > 0.01);
     let foggy = any(&[w.fog, w.haze, w.smoke, w.dust]);
-    // Broken clouds in a strong wind would jump by more than a pixel at the slower pace.
-    let windy = w.wind_speed > 10.0 && w.cloud_low < 0.95 && any(&[w.cloud_low, w.cloud_mid, w.cloud_high]);
     // Falling drops need every frame down to the very last one. Banks of fog pass faster than
     // clouds, and cost little in their small texture.
-    let weather = if w.rain > 0.0 || w.snow > 0.0 || w.hail > 0.0 || w.thunder > 0.0 || windy || foggy {
+    let weather = if w.rain > 0.0 || w.snow > 0.0 || w.hail > 0.0 || w.thunder > 0.0 || foggy {
         Duration::from_micros(33_333)
     // A closed sky has soft shapes only, and the sun and stars are behind it.
-    } else if w.cloud_low > 0.95 && w.wind_speed < 5.0 {
+    } else if w.cloud_low > 0.95 {
         Duration::from_millis(100)
     } else if any(&[w.cloud_low, w.cloud_mid, w.cloud_high]) {
         Duration::from_micros(66_667)
@@ -60,15 +63,12 @@ pub fn shooting_star(scene: &Scene) -> bool {
     crate::sky::frame_time(&scene.celestial, &scene.weather, scene.time) < Duration::from_millis(20)
 }
 
+/// What the sky is doing, on all monitors alike.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
 pub enum Pace {
-    /// The screen is off or shows someone else's desktop: draw nothing.
+    /// Nobody can see it: draw nothing.
     Stopped,
-    /// Behind a window, or behind the lock screen: draw nothing either. Windows may or may not
-    /// take pictures nobody sees, so the one that was last in view would no longer be known,
-    /// and a new one can make the window in front of it blink.
-    Hidden,
-    /// In view but not moving. The light and the weather still follow the day.
+    /// At rest, and moving only while the weather changes. The light still follows the day.
     Still,
     Slow,
     Full,
@@ -76,10 +76,10 @@ pub enum Pace {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Conditions {
-    /// The display is off, or another person's session is on screen.
+    /// The display is off, locked, showing a screen saver, or another person's session.
     pub away: bool,
-    /// The lock screen or a screen saver is in front of every monitor.
-    pub hidden: bool,
+    /// At least one window is open on the desktop: see [`Window::is_open`].
+    pub open: bool,
     /// Paused from the tray menu.
     pub paused: bool,
     /// Shown over Remote Desktop, where every frame is sent through the network.
@@ -87,14 +87,18 @@ pub struct Conditions {
     pub on_battery: bool,
 }
 
+impl Conditions {
+    /// Whether the sky may move for a change of weather. Otherwise it only fades.
+    pub fn plays_changes(&self) -> bool {
+        !self.paused && !self.remote
+    }
+}
+
 impl Pace {
-    /// `covered`: something fills this one monitor, and the person wants it to pause then.
-    pub fn choose(now: Conditions, covered: bool, battery: Battery) -> Pace {
+    pub fn choose(now: Conditions, battery: Battery) -> Pace {
         if now.away {
             Pace::Stopped
-        } else if now.hidden || covered {
-            Pace::Hidden
-        } else if now.paused || now.remote {
+        } else if now.open || now.paused || now.remote {
             Pace::Still
         } else if now.on_battery {
             match battery {
@@ -109,18 +113,20 @@ impl Pace {
 
     pub fn aim(self) -> Aim {
         match self {
-            Pace::Stopped | Pace::Hidden => Aim::Freeze,
+            Pace::Stopped => Aim::Freeze,
             Pace::Still => Aim::Rest,
             Pace::Slow | Pace::Full => Aim::Move,
         }
     }
 
     /// Time between frames, given what the current sky asks for. None means do not draw.
-    pub fn interval(self, wanted: Duration, now: Moment) -> Option<Duration> {
+    /// `moving`: it has not come to rest. `changing`: the weather is.
+    pub fn interval(self, wanted: Duration, moving: bool, changing: bool) -> Option<Duration> {
+        let wanted = if changing { wanted.min(SMOOTH) } else { wanted };
         match self {
-            Pace::Stopped | Pace::Hidden => None,
-            Pace::Still if now.moving => Some(wanted),
-            Pace::Still => Some(wanted.max(if now.fading { FADE } else { STILL })),
+            Pace::Stopped => None,
+            Pace::Still if moving || changing => Some(wanted),
+            Pace::Still => Some(wanted.max(STILL)),
             // Half speed, but not below 10 frames a second, where drifting turns to stepping.
             Pace::Slow => Some(wanted.max((wanted * 2).min(Duration::from_millis(100)))),
             Pace::Full => Some(wanted),
@@ -128,13 +134,53 @@ impl Pace {
     }
 }
 
-/// What else [`Pace::interval`] depends on.
+/// A window that is visible on some monitor: not minimized, and not on another virtual desktop.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Moment {
-    /// This monitor has not come to rest yet.
-    pub moving: bool,
-    /// The weather is changing.
-    pub fading: bool,
+pub struct Window<'a> {
+    pub class: &'a str,
+    /// The name of its program's file, in small letters. For a Store app that of the app itself.
+    pub program: &'a str,
+    pub title: &'a str,
+    /// Belongs to the program that shows the taskbar and the desktop.
+    pub shell: bool,
+    /// Left out of the taskbar.
+    pub tool: bool,
+    /// Has a title bar, or edges to resize it by.
+    pub framed: bool,
+    /// Clicks go through it, or never bring it to the front, as with overlays.
+    pub overlay: bool,
+    pub size: (i32, i32),
+}
+
+impl Window<'_> {
+    /// Whether the person would say that this window is open. A wrong yes keeps the sky from
+    /// ever moving, so what nobody can see or close does not count.
+    pub fn is_open(&self) -> bool {
+        // Some programs keep a tiny or empty window on the screen.
+        if self.overlay || self.tool && !self.framed || self.size.0 < 40 || self.size.1 < 20 {
+            return false;
+        }
+        if self.shell {
+            // Folders, file copies and Run, and not the taskbar, its menus and the desktop.
+            return matches!(self.class, "CabinetWClass" | "ExploreWClass" | "OperationStatusWindow" | "#32770");
+        }
+        let part_of_windows = matches!(
+            self.class,
+            // Start, search and notifications; Alt+Tab and Task View; menus and hints of any
+            // program; the desktop's own, if something else shows it.
+            "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow" | "MultitaskingViewFrame"
+                | "#32768" | "#32769" | "tooltips_class32" | "SysShadow" | "Xaml_WindowedPopupClass"
+                | "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+        );
+        !part_of_windows && !self.is_sticky_note()
+    }
+
+    /// Notes stay on the desktop, so they count as part of it.
+    fn is_sticky_note(&self) -> bool {
+        matches!(self.program, "microsoft.notes.exe" | "stikynot.exe")
+            // The newer one belongs to OneNote, which is an ordinary program otherwise.
+            || self.program.starts_with("onenote") && self.title.to_lowercase().contains("sticky notes")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -227,21 +273,51 @@ mod tests {
     }
 
     #[test]
-    fn unseen_beats_paused_beats_battery() {
-        let battery = Conditions { on_battery: true, ..Default::default() };
-        let paused = Conditions { paused: true, ..battery };
-        assert_eq!(Pace::choose(Conditions::default(), false, Battery::Still), Pace::Full);
-        assert_eq!(Pace::choose(battery, false, Battery::Slower), Pace::Slow);
-        assert_eq!(Pace::choose(battery, false, Battery::Full), Pace::Full);
-        assert_eq!(Pace::choose(battery, false, Battery::Still), Pace::Still);
-        assert_eq!(Pace::choose(paused, false, Battery::Full), Pace::Still);
-        assert_eq!(Pace::choose(battery, true, Battery::Full), Pace::Hidden);
-        assert_eq!(Pace::choose(paused, true, Battery::Full), Pace::Hidden);
-        let remote = Conditions { remote: true, ..Default::default() };
-        assert_eq!(Pace::choose(remote, false, Battery::Full), Pace::Still);
-        let hidden = Conditions { hidden: true, ..paused };
-        assert_eq!(Pace::choose(hidden, false, Battery::Full), Pace::Hidden);
-        assert_eq!(Pace::choose(Conditions { away: true, ..hidden }, true, Battery::Full), Pace::Stopped);
+    fn moves_only_on_a_clear_desktop() {
+        let pace = |now: Conditions| Pace::choose(now, Battery::Slower);
+        let clear = Conditions::default();
+        let open = Conditions { open: true, ..clear };
+        let battery = Conditions { on_battery: true, ..clear };
+        assert_eq!(pace(clear), Pace::Full);
+        assert_eq!(pace(open), Pace::Still);
+        assert_eq!(pace(battery), Pace::Slow);
+        assert_eq!(pace(Conditions { open: true, ..battery }), Pace::Still);
+        assert_eq!(pace(Conditions { paused: true, ..clear }), Pace::Still);
+        assert_eq!(pace(Conditions { remote: true, ..clear }), Pace::Still);
+        assert_eq!(pace(Conditions { away: true, ..open }), Pace::Stopped);
+        assert_eq!(Pace::choose(battery, Battery::Still), Pace::Still);
+        assert_eq!(Pace::choose(battery, Battery::Full), Pace::Full);
+        assert!(open.plays_changes() && battery.plays_changes());
+        assert!(!Conditions { paused: true, ..open }.plays_changes());
+    }
+
+    #[test]
+    fn which_windows_are_open() {
+        let app = Window { class: "Chrome_WidgetWin_1", program: "chrome.exe", framed: true, size: (800, 600), ..Default::default() };
+        assert!(app.is_open());
+        assert!(Window { framed: false, ..app }.is_open(), "apps that draw their own frame");
+        assert!(Window { tool: true, size: (300, 170), ..app }.is_open(), "a small video on top");
+        assert!(!Window { tool: true, framed: false, ..app }.is_open(), "a gadget on the desktop");
+        assert!(!Window { overlay: true, ..app }.is_open());
+        assert!(!Window { size: (1, 1), ..app }.is_open());
+
+        let shell = Window { shell: true, program: "explorer.exe", ..app };
+        for (class, open) in [
+            ("CabinetWClass", true), ("#32770", true), ("Shell_TrayWnd", false), ("Progman", false),
+            ("WorkerW", false), ("NotifyIconOverflowWindow", false), ("TaskListThumbnailWnd", false),
+        ] {
+            assert_eq!(Window { class, ..shell }.is_open(), open, "{class}");
+        }
+        assert!(!Window { class: "Windows.UI.Core.CoreWindow", program: "searchhost.exe", ..app }.is_open());
+        assert!(!Window { class: "#32768", framed: false, ..app }.is_open(), "a tray menu");
+
+        let store = Window { class: "ApplicationFrameWindow", ..app };
+        assert!(Window { program: "calculatorapp.exe", ..store }.is_open());
+        assert!(!Window { program: "microsoft.notes.exe", ..store }.is_open());
+        assert!(!Window { program: "stikynot.exe", ..app }.is_open());
+        assert!(!Window { program: "onenote.exe", title: "Sticky Notes", ..app }.is_open());
+        assert!(Window { program: "onenote.exe", title: "Groceries - OneNote", ..app }.is_open());
+        assert!(Window { title: "How to use Sticky Notes - Chrome", ..app }.is_open());
     }
 
     #[test]
@@ -257,6 +333,8 @@ mod tests {
             wind: [0.0; 2],
             air: [0.0; 2],
             lightning: 1.0,
+            by_clock: 1.0,
+            struck: -1.0,
             view: Default::default(),
         };
         scene.celestial.sun_altitude = 40.0;
@@ -265,10 +343,8 @@ mod tests {
         let cloudy = wanted_at_least(&scene);
         scene.weather.fog = 0.8;
         assert!(wanted_at_least(&scene) < cloudy);
-        scene.weather = crate::state::Conditions { cloud_low: 1.0, wind_speed: 3.0, ..Default::default() };
-        assert!(wanted_at_least(&scene) > cloudy, "a closed sky in light wind");
-        scene.weather.wind_speed = 8.0;
-        assert_eq!(cloudy, wanted_at_least(&scene));
+        scene.weather = crate::state::Conditions { cloud_low: 1.0, ..Default::default() };
+        assert!(wanted_at_least(&scene) > cloudy, "a closed sky");
         scene.weather.snow = 0.2;
         assert!(clear > cloudy && cloudy > wanted_at_least(&scene));
         scene.weather.snow = 0.001;
@@ -283,22 +359,21 @@ mod tests {
             assert_eq!(wanted(&scene, refresh), refresh);
         }
         scene.celestial.scenes = std::array::from_fn(|i| (i == crate::sky::scenes::GOLDEN) as u8 as f32);
-        assert!(wanted(&scene, refresh) >= FADE, "an empty sky");
+        assert!(wanted(&scene, refresh) >= EMPTY, "an empty sky");
     }
 
     #[test]
     fn intervals() {
         let ms = Duration::from_millis;
-        let rest = Moment::default();
-        assert_eq!(Pace::Stopped.interval(ms(33), rest), None);
-        assert_eq!(Pace::Slow.interval(ms(33), rest), Some(ms(66)));
-        assert_eq!(Pace::Slow.interval(ms(66), rest), Some(ms(100)));
+        let still = |wanted, moving, changing| Pace::Still.interval(wanted, moving, changing);
+        assert_eq!(Pace::Stopped.interval(ms(33), true, true), None);
+        assert_eq!(Pace::Slow.interval(ms(33), true, false), Some(ms(66)));
+        assert_eq!(Pace::Slow.interval(ms(66), true, false), Some(ms(100)));
         // A calm sky is already slower than that.
-        assert_eq!(Pace::Slow.interval(ms(3000), rest), Some(ms(3000)));
-        assert_eq!(Pace::Still.interval(ms(33), rest), Some(STILL));
+        assert_eq!(Pace::Slow.interval(ms(3000), true, false), Some(ms(3000)));
+        assert_eq!(still(ms(33), false, false), Some(STILL));
         // It slows down in view, and changing weather must not come in steps.
-        assert_eq!(Pace::Still.interval(ms(33), Moment { moving: true, ..rest }), Some(ms(33)));
-        assert_eq!(Pace::Still.interval(ms(33), Moment { fading: true, ..rest }), Some(FADE));
-        assert_eq!(Pace::Hidden.interval(ms(33), rest), None);
+        assert_eq!(still(ms(33), true, false), Some(ms(33)));
+        assert_eq!(still(ms(1000), false, true), Some(SMOOTH));
     }
 }

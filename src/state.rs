@@ -94,6 +94,15 @@ impl Conditions {
         ]
     }
 
+    /// Whether a person would say that the weather has changed. The forecast runs on from hour
+    /// to hour, so there is a small difference nearly all the time.
+    fn differs(&self, to: &Conditions) -> bool {
+        let falls = |c: &Conditions| [c.rain, c.snow, c.thunder, c.hail];
+        let begins_or_ends = |(a, b): (f32, f32)| a.min(b) < 0.005 && a.max(b) > 0.02;
+        falls(self).into_iter().zip(falls(to)).any(begins_or_ends)
+            || self.amounts().into_iter().zip(to.amounts()).any(|(a, b)| (a - b).abs() > 0.15)
+    }
+
     /// Moves each amount up to `most` further towards `to`, stopping there.
     fn finish(&mut self, to: &Conditions, most: f32) {
         let close = |now: &mut f32, to: f32| *now += (to - *now).clamp(-most, most);
@@ -136,13 +145,17 @@ pub struct Scene {
     pub celestial: Celestial,
     pub weather: Conditions,
     pub drift: [f32; 2],
-    /// How fast `drift` moves, a second: see [`screen_wind`].
+    /// How fast `drift` moves, a second: see [`WIND`].
     pub wind: [f32; 2],
     /// How far the banks in fog, haze, smoke and dust have moved, and the thin sheet that
     /// crosses them: 0 to `AIR_TURN`.
     pub air: [f32; 2],
     /// How brightly storms may flash, 0 to 1. None in a picture that stands still.
     pub lightning: f32,
+    /// How much of that is for the strikes that come by the clock, 0 to 1.
+    pub by_clock: f32,
+    /// Seconds since an extra strike set out, negative for none.
+    pub struck: f32,
     /// Which part of the sky the monitor shows.
     pub view: View,
 }
@@ -178,14 +191,40 @@ pub struct Blend {
     /// Finer than what is drawn, or thousands of small steps would add up to a wrong one.
     pub drift: [f64; 2],
     pub air: [f32; 2],
-    wind: Option<[f32; 2]>,
-    fading: bool,
+    change: Option<Change>,
+    /// Seconds to go on for after a change.
+    linger: f32,
+    /// How much of the lightning that strikes by the clock shows, 0 to 1. A change that the
+    /// sky moves for has a strike of its own.
+    by_clock: f32,
+    /// Animation seconds since that one set out.
+    struck: Option<f32>,
+}
+
+/// From one weather to the next within seconds.
+struct Change {
+    from: Conditions,
+    to: Conditions,
+    seconds: f32,
+}
+
+/// What the weather shown does about the weather reported.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Follow {
+    /// Nothing.
+    Hold,
+    /// Stays, until the difference is clear to see. Then it changes within seconds.
+    Change,
+    /// The same for when something more important is on the screen: it stops right after that.
+    Briefly,
+    /// Goes after it over minutes.
+    Slowly,
 }
 
 impl Default for Blend {
     fn default() -> Blend {
         let drift = first_drift();
-        Blend { shown: None, ahead: Conditions::default(), drift, air: [drift[0] as f32 % AIR_TURN; 2], wind: None, fading: false }
+        Blend { shown: None, ahead: Conditions::default(), drift, air: [drift[0] as f32 % AIR_TURN; 2], change: None, linger: 0.0, by_clock: 1.0, struck: None }
     }
 }
 
@@ -196,18 +235,51 @@ impl Blend {
     /// Every amount closes in by at least this much a second. Without it a fade never ends,
     /// and the last drops of a shower keep falling for hours.
     const LEAST: f32 = 0.0002;
+    /// How long a change takes that the sky moves for, and how long it moves on after that
+    /// before it slows down.
+    const CHANGE: f32 = 5.0;
+    const LINGER: f32 = 1.0;
+    /// When lightning strikes in a change to a storm: once the sky is dark and at full speed,
+    /// and early enough for it to be over when the change is.
+    const STRIKE: f32 = 3.7;
 
     /// The first weather appears at once; later changes fade in. `real` is the time since
     /// the last call, `moving` how much of it was animated: a still sky keeps its clouds
-    /// in place but still follows the weather. `south` as in [`screen_wind`].
-    pub fn step(&mut self, target: Conditions, south: bool, real: f32, moving: f32) -> Conditions {
+    /// in place but still follows the weather.
+    pub fn step(&mut self, target: Conditions, how: Follow, real: f32, moving: f32) -> Conditions {
         let target = target.drawable();
-        let shown = match self.shown {
-            None => {
+        if how != Follow::Hold {
+            self.linger = (self.linger - real).max(0.0);
+        }
+        let shown = match (self.shown, &mut self.change) {
+            (None, _) => {
                 self.ahead = target;
                 target
             }
-            Some(now) => {
+            (Some(now), _) if how == Follow::Hold => now,
+            (Some(_), Some(change)) => {
+                change.seconds += real;
+                if change.seconds >= Self::STRIKE && self.struck.is_none() && change.to.thunder > 0.1 {
+                    self.struck = Some(0.0);
+                }
+                let way = (change.seconds / Self::CHANGE).min(1.0);
+                let next = change.from.mix(&change.to, way * way * (3.0 - 2.0 * way));
+                if way == 1.0 {
+                    self.ahead = change.to;
+                    self.linger = if how == Follow::Briefly { 0.0 } else { Self::LINGER };
+                    self.change = None;
+                }
+                next
+            }
+            (Some(now), None) if how != Follow::Slowly => {
+                if now.differs(&target) {
+                    self.change = Some(Change { from: now, to: target, seconds: 0.0 });
+                    self.struck = None;
+                }
+                self.ahead = now;
+                now
+            }
+            (Some(now), None) => {
                 let closer = |from: Conditions, to: &Conditions| {
                     let mut next = from.mix(to, 1.0 - (-real / Self::PACE).exp());
                     next.finish(to, Self::LEAST * real);
@@ -218,27 +290,38 @@ impl Blend {
             }
         };
         self.shown = Some(shown);
-        let wind = turned(self.wind, &shown, south, moving);
-        self.drift = drifted(self.drift, wind, moving);
+        if let Some(age) = &mut self.struck {
+            *age += moving;
+        }
+        if self.change.is_some() {
+            self.by_clock = (self.by_clock - real).max(0.0);
+        } else if how == Follow::Slowly {
+            self.by_clock = (self.by_clock + real).min(1.0);
+            self.struck.take_if(|age| *age > 1.5);
+        }
+        self.drift = drifted(self.drift, WIND, moving);
         self.air = move_air(self.air, &shown, moving);
-        self.wind = Some(wind);
-        self.fading = shown.amounts().iter().zip(target.amounts()).any(|(a, b)| (a - b).abs() > 0.004);
         shown
     }
 
-    /// Whether the weather is on its way to something visibly different.
-    pub fn fading(&self) -> bool {
-        self.fading
+    /// Whether a sky at rest has a change to make.
+    pub fn outdated(&self, target: Conditions) -> bool {
+        self.change.is_none() && self.shown.is_some_and(|shown| shown.differs(&target.drawable()))
     }
 
-    pub fn wind(&self) -> [f32; 2] {
-        self.wind.unwrap_or_default()
+    /// Whether the weather is changing within seconds.
+    pub fn changing(&self) -> bool {
+        self.change.is_some()
     }
 
-    /// `drift` and `air` as they were some seconds of movement ago.
-    pub fn earlier(&self, seconds: f32) -> ([f32; 2], [f32; 2]) {
-        let air = self.shown.map_or(self.air, |shown| move_air(self.air, &shown, -seconds));
-        (drifted(self.drift, self.wind(), -seconds).map(|d| d as f32), air)
+    /// Whether the sky has reason to move although it is meant to be at rest.
+    pub fn playing(&self) -> bool {
+        self.change.is_some() || self.linger > 0.0
+    }
+
+    /// The lightning of this moment: `Scene::by_clock` and `Scene::struck`.
+    pub fn strikes(&self) -> (f32, f32) {
+        (self.by_clock, self.struck.unwrap_or(-1.0))
     }
 }
 
@@ -250,33 +333,9 @@ pub fn drifted(drift: [f64; 2], wind: [f32; 2], seconds: f32) -> [f64; 2] {
 }
 const DRIFT_END: f64 = 100.0;
 
-/// Wind as cloud movement across the picture, in widths of a 16:9 picture per second. `south`
-/// is whether the view faces that way: `Celestial::morning_on_left`.
-pub fn screen_wind(c: &Conditions, south: bool) -> [f32; 2] {
-    let from = c.wind_from.to_radians();
-    // Facing south, east is on the left: wind from the west moves clouds to the left.
-    // Apple's clouds move at one speed in every weather. Ours hardly differ from that in a
-    // strong wind, and do not stop or slow down when it blows straight at the viewer.
-    let speed = (0.0030 + 0.0001 * c.wind_speed.min(15.0)) * if south { 1.0 } else { -1.0 };
-    let across = from.sin();
-    [if across > 0.0 { speed } else { -speed }, from.cos() * speed * 0.3]
-}
-
-/// The wind some seconds of movement after `before`. Clouds turn round within seconds when the wind
-/// clearly comes from the other side, and not every time it swings across the line of sight.
-fn turned(before: Option<[f32; 2]>, c: &Conditions, south: bool, seconds: f32) -> [f32; 2] {
-    const TURN: f32 = 10.0;
-    let Some(before) = before else { return screen_wind(c, south) };
-    let mut wind = screen_wind(c, south);
-    let side = if before[0] < 0.0 { -1.0 } else { 1.0 };
-    let unclear = c.wind_from.to_radians().sin().abs() < 0.26;
-    if unclear {
-        wind[0] = wind[0].abs() * side;
-    }
-    let most = 2.0 * wind[0].abs() * seconds / TURN;
-    wind[0] = before[0] + (wind[0] - before[0]).clamp(-most, most);
-    wind
-}
+/// How fast the clouds move, in widths of a 16:9 picture per second. Apple's go from right to left
+/// at this speed in every weather, whatever the wind does.
+pub const WIND: [f32; 2] = [-0.0033, 0.0];
 
 #[cfg(test)]
 mod tests {
@@ -291,7 +350,7 @@ mod tests {
 
     #[test]
     fn clouds_still_move_after_weeks() {
-        let wind = screen_wind(&Conditions { wind_speed: 3.0, wind_from: 270.0, ..Default::default() }, true);
+        let wind = WIND;
         for start in [0.001, 50.0, 99.999] {
             let mut drift = [start, 0.0];
             for _ in 0..3000 {
@@ -303,68 +362,24 @@ mod tests {
         }
     }
 
-    /// The sun goes from east to west, and so must clouds in a wind from the east, on either
-    /// half of the Earth. Moving to the other half turns them round where they are.
-    #[test]
-    fn clouds_follow_the_sun_in_an_east_wind() {
-        let east = Conditions { wind_speed: 5.0, wind_from: 90.0, ..Default::default() };
-        let noon = 1_805_889_600.0;
-        let mut blend = Blend { shown: Some(east), ahead: east, drift: [50.0, 50.0], air: [0.0; 2], ..Default::default() };
-        for latitude in [50.0, -50.0] {
-            let sky = |hours: f64| crate::astro::celestial(noon + hours * 3600.0, Place { latitude, longitude: 0.0 });
-            let sun = sky(4.0).sun[0] - sky(-4.0).sun[0];
-            for _ in 0..12 {
-                blend.step(east, sky(0.0).morning_on_left, 1.0, 1.0);
-            }
-            let before = blend.drift;
-            blend.step(east, sky(0.0).morning_on_left, 1.0, 1.0);
-            let moved = blend.drift[0] - before[0];
-            assert_eq!(moved > 0.0, sun > 0.0, "{latitude}");
-            assert!(moved.abs() < 0.01, "{latitude}: jumped by {moved}");
-        }
-    }
-
-    #[test]
-    fn clouds_never_stand_still_whatever_the_wind() {
-        let from = |degrees: i32| Conditions { wind_speed: 3.0, wind_from: degrees as f32, ..Default::default() };
-        for south in [true, false] {
-            // Coming up at any wind, and staying there.
-            for degrees in 0..=360 {
-                let mut blend = Blend::default();
-                for _ in 0..3 {
-                    blend.step(from(degrees), south, 1.0, 1.0);
-                    assert!(blend.wind()[0].abs() > 0.003, "{degrees}");
-                }
-            }
-            // A wind that swings about due north keeps its side.
-            let mut blend = Blend::default();
-            blend.step(from(350), south, 1.0, 1.0);
-            let side = blend.wind()[0].signum();
-            for i in 0..600 {
-                blend.step(from([350, 8][i % 2]), south, 1.0, 1.0);
-                assert!(blend.wind()[0] * side > 0.003);
-            }
-        }
-    }
-
     #[test]
     fn first_weather_is_immediate_and_later_weather_fades() {
         let mut blend = Blend::default();
         let rain = Conditions { rain: 1.0, ..Default::default() };
-        assert_eq!(blend.step(Conditions::default(), true, 1.0, 1.0).rain, 0.0);
-        let r = blend.step(rain, true, 1.0, 1.0).rain;
+        assert_eq!(blend.step(Conditions::default(), Follow::Slowly, 1.0, 1.0).rain, 0.0);
+        let r = blend.step(rain, Follow::Slowly, 1.0, 1.0).rain;
         assert!(r > 0.0 && r < 0.001, "starts gently");
         let mut last = [r; 2];
         for _ in 0..29 {
-            let r = blend.step(rain, true, 1.0, 1.0).rain;
+            let r = blend.step(rain, Follow::Slowly, 1.0, 1.0).rain;
             assert!(r - last[1] > last[1] - last[0], "and gathers pace");
             last = [last[1], r];
         }
         assert!((0.05..0.12).contains(&last[1]), "{last:?}");
         for _ in 0..600 {
-            blend.step(rain, true, 1.0, 1.0);
+            blend.step(rain, Follow::Slowly, 1.0, 1.0);
         }
-        assert!(blend.step(rain, true, 1.0, 1.0).rain > 0.99);
+        assert!(blend.step(rain, Follow::Slowly, 1.0, 1.0).rain > 0.99);
     }
 
     #[test]
@@ -377,14 +392,14 @@ mod tests {
             };
             let mut blend = Blend::default();
             for weather in [nonsense, good, nonsense] {
-                let c = blend.step(weather, true, 1.0, 1.0);
+                let c = blend.step(weather, Follow::Slowly, 1.0, 1.0);
                 assert!(c.amounts().iter().all(|v| (0.0..=1.0).contains(v)), "{bad}: {c:?}");
                 assert!((0.0..=DRIFT_END).contains(&blend.drift[0]) && blend.air.iter().all(|air| (0.0..=AIR_TURN).contains(air)), "{bad}");
             }
             for _ in 0..3600 {
-                blend.step(good, true, 1.0, 1.0);
+                blend.step(good, Follow::Slowly, 1.0, 1.0);
             }
-            let end = blend.step(good, true, 1.0, 1.0);
+            let end = blend.step(good, Follow::Slowly, 1.0, 1.0);
             assert!((end.cloud_low - 0.5).abs() < 1e-3 && end.rain == 0.0, "{bad}: {end:?}");
         }
     }
@@ -400,38 +415,87 @@ mod tests {
         assert!(end.iter().all(|end| (end - 0.56).abs() < 0.02), "{end:?}");
     }
 
-    /// A monitor that stood still is drawn some seconds behind the others.
     #[test]
-    fn earlier_is_where_the_sky_was() {
-        let weather = Conditions { cloud_low: 0.5, fog: 0.5, wind_speed: 8.0, wind_from: 250.0, ..Default::default() };
-        for drift in [0.001, 50.0] {
-            let mut blend = Blend { drift: [drift; 2], air: [0.001; 2], ..Default::default() };
-            blend.step(weather, true, 0.0, 0.0);
-            let was = (blend.drift.map(|d| d as f32), blend.air);
-            for _ in 0..150 {
-                blend.step(weather, true, 1.0 / 30.0, 1.0 / 30.0);
+    fn a_resting_sky_changes_only_with_the_weather() {
+        let cloudy = Conditions { cloud_low: 0.5, wind_speed: 5.0, ..Default::default() };
+        let rain = Conditions { cloud_low: 0.9, rain: 0.4, ..cloudy };
+        let mut blend = Blend::default();
+        let mut run = |target: Conditions, how: Follow, seconds: f32| {
+            let (mut before, mut playing) = (None::<Conditions>, 0.0);
+            for _ in 0..(seconds * 30.0) as usize {
+                let now = blend.step(target, how, 1.0 / 30.0, 0.0);
+                if let Some(before) = before {
+                    let most = now.amounts().into_iter().zip(before.amounts()).map(|(a, b)| (a - b).abs());
+                    assert!(most.fold(0.0, f32::max) < 0.02, "no step");
+                }
+                playing += blend.playing() as u8 as f32 / 30.0;
+                before = Some(now);
             }
-            let (drift, air) = blend.earlier(5.0);
-            for (a, b) in drift.into_iter().chain(air).zip(was.0.into_iter().chain(was.1)) {
-                assert!((a - b).abs() < 2e-4, "{a} {b}");
+            (before.unwrap(), playing)
+        };
+        assert_eq!(run(cloudy, Follow::Change, 1.0), (cloudy, 0.0));
+        // The forecast moves a little: nothing to play for.
+        let near = Conditions { cloud_low: 0.6, ..cloudy };
+        assert_eq!(run(near, Follow::Change, 60.0), (cloudy, 0.0));
+        let (shown, playing) = run(rain, Follow::Change, 60.0);
+        assert_eq!(shown.amounts(), rain.amounts());
+        assert!((playing - Blend::CHANGE - Blend::LINGER).abs() < 0.1, "{playing}");
+        // A full-screen game: afterwards, not meanwhile.
+        assert_eq!(run(cloudy, Follow::Hold, 60.0).0, shown);
+        assert_eq!(run(cloudy, Follow::Change, 10.0).0.amounts(), cloudy.amounts());
+        // A game: just the change.
+        let (_, playing) = run(rain, Follow::Briefly, 60.0);
+        assert!((playing - Blend::CHANGE).abs() < 0.1, "{playing}");
+        run(cloudy, Follow::Change, 10.0);
+        // The next forecast arrives half way. It waits for its turn.
+        run(rain, Follow::Change, 3.0);
+        assert_eq!(run(cloudy, Follow::Change, 20.0).0.amounts(), cloudy.amounts());
+        // A window closes half way through a change, and it still ends on time.
+        run(rain, Follow::Change, 2.0);
+        assert_eq!(run(rain, Follow::Slowly, 4.0).0.amounts(), rain.amounts());
+        // The last drops do not stay in the air.
+        let drops = Conditions { rain: 0.03, cloud_low: 0.9, ..cloudy };
+        run(drops, Follow::Change, 8.0);
+        assert_eq!(run(Conditions { rain: 0.0, ..drops }, Follow::Change, 8.0).0.rain, 0.0);
+    }
+
+    #[test]
+    fn a_change_to_a_storm_has_one_strike_that_ends_with_it() {
+        const STRIKE_TAKES: f32 = 1.05; // wx_flicker() in shaders/precipitation.hlsl
+        let storm = Conditions { cloud_low: 1.0, rain: 0.8, thunder: 0.8, ..Default::default() };
+        let mut blend = Blend::default();
+        blend.step(Conditions::default(), Follow::Briefly, 0.0, 0.0);
+        let (mut strikes, mut before) = (0, -1.0);
+        for frame in 0..600 {
+            blend.step(storm, Follow::Briefly, 1.0 / 30.0, 1.0 / 30.0);
+            let (by_clock, struck) = blend.strikes();
+            if before < 0.0 && struck >= 0.0 {
+                strikes += 1;
+                assert!(blend.shown.unwrap().thunder > 0.6, "in a dark sky");
             }
-            assert!(!blend.fading());
-            blend.step(Conditions::default(), true, 1.0, 1.0);
-            assert!(blend.fading());
+            assert!(frame < 31 || by_clock == 0.0, "no other strikes");
+            assert!(blend.playing() || struck > STRIKE_TAKES || frame == 0, "over in time: {struck}");
+            before = struck;
         }
+        assert_eq!(strikes, 1);
+        // Back to normal when the desktop is clear.
+        for _ in 0..40 {
+            blend.step(storm, Follow::Slowly, 1.0 / 30.0, 1.0 / 30.0);
+        }
+        assert_eq!(blend.strikes(), (1.0, -1.0));
     }
 
     #[test]
     fn rain_stops_completely() {
         let mut blend = Blend::default();
-        blend.step(Conditions { rain: 1.0, snow: 1.0, thunder: 1.0, sleet: 1.0, hail: 1.0, ..Default::default() }, true, 0.0, 0.0);
+        blend.step(Conditions { rain: 1.0, snow: 1.0, thunder: 1.0, sleet: 1.0, hail: 1.0, ..Default::default() }, Follow::Slowly, 0.0, 0.0);
         let mut before = 1.0;
         for _ in 0..10 * 60 * 30 {
-            let now = blend.step(Conditions::default(), true, 1.0 / 30.0, 1.0 / 30.0).rain;
+            let now = blend.step(Conditions::default(), Follow::Slowly, 1.0 / 30.0, 1.0 / 30.0).rain;
             assert!(before - now < 0.001, "no sudden end");
             before = now;
         }
-        let dry = blend.step(Conditions::default(), true, 1.0 / 30.0, 1.0 / 30.0);
+        let dry = blend.step(Conditions::default(), Follow::Slowly, 1.0 / 30.0, 1.0 / 30.0);
         assert_eq!((dry.rain, dry.snow, dry.thunder, dry.sleet, dry.hail), (0.0, 0.0, 0.0, 0.0, 0.0));
         assert_eq!(crate::precipitation::particles(&dry, [16.0 / 9.0, 1.0]), 0);
     }

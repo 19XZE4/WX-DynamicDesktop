@@ -19,13 +19,13 @@ cbuffer Scene : register(b0) {
     float rain;
     float snow;
     float thunder;
-    float unused_four;
+    float by_clock;     // 0 to 1: how much of the lightning that strikes every now and then shows
 
-    float2 drift;       // how far the wind has carried the clouds; use this, not wind * time,
-    float2 wind;        // so that clouds do not jump when the wind changes. x = to the right
+    float2 drift;       // how far the clouds have moved; use this, not wind * time,
+    float2 wind;        // because it starts over at 100. x = to the right, so it is negative
 
     float lightning;    // 0 to 1: how brightly. 0 when flashes are off or the sky stands still
-    float unused_too;
+    float struck;       // seconds since an extra strike set out, negative for none
     float tall;         // height of the picture, in the same units as `aspect`
     float left;         // added to x where textures are read, so that two skies differ
 

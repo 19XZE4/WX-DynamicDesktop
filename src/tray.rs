@@ -191,7 +191,6 @@ pub fn menu(window: HWND) -> Command {
         Item::CardFast => settings::update(|s| s.card = Card::Fast),
         Item::CardSaving => settings::update(|s| s.card = Card::Saving),
         Item::Lightning => settings::update(|s| s.lightning = !s.lightning),
-        Item::PauseCovered => settings::update(|s| s.pause_covered = !s.pause_covered),
         Item::Updates => settings::update(|s| s.updates = !s.updates),
         Item::UpdateNow => update::ask(),
         Item::LockScreen => {
@@ -263,7 +262,6 @@ enum Item {
     CardSaving,
     Lightning,
     Pause,
-    PauseCovered,
     LockScreen,
     StartWithWindows,
     Updates,
@@ -273,7 +271,7 @@ enum Item {
     Quit,
 }
 
-const ITEMS: [Item; 27] = {
+const ITEMS: [Item; 26] = {
     use Item::*;
     [
         Automatic,
@@ -295,7 +293,6 @@ const ITEMS: [Item; 27] = {
         CardSaving,
         Lightning,
         Pause,
-        PauseCovered,
         LockScreen,
         StartWithWindows,
         Updates,
@@ -406,8 +403,6 @@ unsafe fn fill(menu: HMENU, state: &State) -> Result<()> {
 
     add(menu, Item::Lightning, "L&ightning flashes", Mark::check(settings.lightning))?;
     add(menu, Item::Pause, "&Pause animation", Mark::check(state.paused))?;
-    let covered = Mark::check(settings.pause_covered);
-    add(menu, Item::PauseCovered, "Pause &behind maximized windows", covered)?;
     let lock_screen = format!("Show on loc&k screen{}", lockscreen::trouble());
     add(menu, Item::LockScreen, &lock_screen, Mark::check(settings.lock_screen))?;
     separator(menu)?;

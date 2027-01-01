@@ -23,10 +23,10 @@ use crate::recovery::{self, Recovery};
 use crate::render::{Kept, Renderer, Surface};
 use crate::settings::{self, Card, Monitors, Settings};
 use crate::span::{self, Edges, View};
-use crate::state::{Blend, Conditions, Place, Scene};
+use crate::state::{self, Blend, Conditions, Follow, Place, Scene};
 use crate::tray::{self, Command, Tray};
 use crate::motion::{self, Aim, Motion};
-use crate::rules::{self, Moment, Pace};
+use crate::rules::{self, Pace};
 use crate::usage::{self, Meter};
 use crate::{astro, cards, fault, pace, startup, theme, update};
 
@@ -46,8 +46,6 @@ const MISSING: Duration = Duration::from_secs(15);
 const UNASKED: Duration = Duration::from_millis(100);
 /// A fade needs frames at least this often.
 const SMOOTH: Duration = Duration::from_micros(33_333);
-/// In plain view, the weather moves on by no more than this from one frame to the next.
-const WEATHER_STEP: Duration = Duration::from_secs(2);
 /// How often the log says what the app is using: soon after starting, then now and then.
 const FIRST_USAGE: Duration = Duration::from_secs(60);
 const USAGE: Duration = Duration::from_secs(600);
@@ -101,15 +99,13 @@ struct Screen {
     monitor: RECT,
     view: View,
     surface: Surface,
-    pace: Pace,
-    motion: Motion,
     /// What is on it now, and since when.
     shown: (Scene, Instant),
     /// When it was last this monitor's turn.
     turn: Instant,
     /// The picture it stood still on, and for how many seconds that has been fading out.
     leaving: Option<(Kept, f32)>,
-    /// Hidden since that was drawn.
+    /// Nothing was drawn on it since, because nobody could see it.
     slept: bool,
     /// How long the last frame was meant to stay up.
     wait: Duration,
@@ -142,7 +138,12 @@ struct Wallpaper {
     /// When to try again to draw on a monitor that failed while others worked.
     try_missing: Instant,
     was_away: bool,
-    /// Animation seconds, of the monitor that is furthest on. Only runs while something moves.
+    /// What the sky is doing, on all monitors alike.
+    pace: Pace,
+    motion: Motion,
+    /// The weather may have changed while nothing was drawn.
+    catch_up: bool,
+    /// Animation seconds. Only runs while the sky moves.
     time: f64,
     last_scene: Instant,
     frames: u64,
@@ -182,6 +183,9 @@ impl Wallpaper {
             leaving: None,
             try_missing: now,
             was_away: false,
+            pace: Pace::Full,
+            motion: Motion::default(),
+            catch_up: false,
             time: 0.0,
             last_scene: now,
             frames: 0,
@@ -284,10 +288,8 @@ impl Wallpaper {
             let usage = self.meter.read(self.renderer.as_ref(), self.frames);
             let c = &self.shown;
             log::write(&format!(
-                "used over {over} s: {usage}; {} frames late so far; now cloud {:.1}/{:.1}/{:.1} fog {:.1} rain {:.1} snow {:.1}, \
-                 clouds at {:.4}, wind {:.0} m/s from {:.0}",
-                self.late, c.cloud_low, c.cloud_mid, c.cloud_high, c.fog, c.rain, c.snow,
-                self.blend.wind()[0], c.wind_speed, c.wind_from
+                "used over {over} s: {usage}; {} frames late so far; now cloud {:.1}/{:.1}/{:.1} fog {:.1} rain {:.1} snow {:.1}",
+                self.late, c.cloud_low, c.cloud_mid, c.cloud_high, c.fog, c.rain, c.snow
             ));
         }
         match self.draw() {
@@ -305,7 +307,7 @@ impl Wallpaper {
     /// Installs a new version when nobody would see the sky go away for a moment, or when the
     /// person asked for it. The installer closes this copy and starts the new one.
     fn update(&mut self, now: Instant) {
-        let hidden = self.attached.as_ref().is_some_and(|a| a.screens.iter().all(|s| s.pace <= Pace::Hidden));
+        let hidden = self.attached.as_ref().is_some_and(|a| a.screens.iter().all(|s| pace::covered(s.monitor)));
         let moment = update::Moment {
             on: self.settings.updates,
             starting: self.frames == 0,
@@ -370,8 +372,10 @@ impl Wallpaper {
             return;
         }
         let scene = self.scene(now);
-        // Nothing else to share the sky with, and no flash that stays.
-        let scene = Scene { lightning: 0.0, view: View::default(), ..scene };
+        // Nothing else to share the sky with, and no flash that stays. The weather as it is now,
+        // while the wallpaper behind the lock screen waits with a change until it can be seen.
+        let weather = if self.testing { scene.weather } else { self.live.conditions(unix_time()).drawable() };
+        let scene = Scene { lightning: 0.0, view: View::default(), weather, ..scene };
         let size = ((monitor.right - monitor.left) as u32, (monitor.bottom - monitor.top) as u32);
         let renderer = self.renderer.as_ref().unwrap();
         // No sharper than the wallpaper, which slow graphics may have had to make softer.
@@ -470,23 +474,14 @@ impl Wallpaper {
         }
     }
 
-    /// Moves everything on to `now` and returns the sky as the leading monitor shows it.
+    /// Moves everything on to `now` and returns the sky, still without a monitor's view of it.
     fn scene(&mut self, now: Instant) -> Scene {
         let passed = now.saturating_duration_since(self.last_scene);
         self.last_scene = now;
-        let screens = self.attached.iter_mut().flat_map(|a| &mut a.screens);
-        let (mut planned, mut seen) = (None, false);
-        let mut motions = Vec::new();
-        for screen in screens {
-            if screen.motion.moving() {
-                planned = Some(planned.map_or(screen.wait, |p: Duration| p.min(screen.wait)));
-            }
-            seen |= !screen.slept;
-            motions.push(&mut screen.motion);
-        }
-        let moving = motion::advance(&mut motions, motion::counted(passed, planned.unwrap_or_default()));
-        // When nobody was looking, the new weather comes with the new picture.
-        let real = if seen { passed.min(WEATHER_STEP) } else { passed }.as_secs_f32();
+        let screens = self.attached.iter().flat_map(|a| &a.screens);
+        let planned = screens.filter(|s| !s.slept).map(|s| s.wait).min().unwrap_or_default();
+        let counted = motion::counted(passed, planned);
+        let moving = self.motion.advance(counted);
         self.time = (self.time + moving as f64) % 3600.0;
         if self.testing {
             // Noon at the fallback place under a clear sky, so CI knows what to look for.
@@ -499,21 +494,34 @@ impl Wallpaper {
                 wind: [0.0; 2],
                 air: [0.0; 2],
                 lightning: 0.0,
+                by_clock: 1.0,
+                struck: -1.0,
                 view: View::default(),
             };
         }
-        let unix = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+        let unix = unix_time();
         let celestial = astro::celestial(unix, self.live.place());
-        let weather = self.blend.step(self.live.conditions(unix), celestial.morning_on_left, real, moving);
+        let how = match self.pace {
+            Pace::Stopped => Follow::Hold,
+            Pace::Still if pace::do_not_disturb() => Follow::Briefly,
+            Pace::Still => Follow::Change,
+            _ if self.catch_up => Follow::Change,
+            _ => Follow::Slowly,
+        };
+        self.catch_up = how == Follow::Hold;
+        let weather = self.blend.step(self.live.conditions(unix), how, counted, moving);
         self.shown = weather;
+        let (by_clock, struck) = self.blend.strikes();
         Scene {
             time: self.time as f32,
             celestial,
             weather,
             drift: self.blend.drift.map(|d| d as f32),
-            wind: self.blend.wind(),
+            wind: state::WIND,
             air: self.blend.air,
             lightning: self.settings.lightning as u32 as f32,
+            by_clock,
+            struck,
             view: View::default(), // set for each monitor when it is drawn
         }
     }
@@ -574,13 +582,7 @@ impl Wallpaper {
         for (rect, view) in monitors.into_iter().zip(places) {
             let size = ((rect.right - rect.left) as u32, (rect.bottom - rect.top) as u32);
             let what = format!("monitor {}x{} at {},{}", size.0, size.1, rect.left, rect.top);
-            let old = || self.attached.iter().flat_map(|a| &a.screens);
-            let same = old().find(|s| s.monitor == rect).map(|s| s.motion);
-            let mut motion = same.unwrap_or_else(|| Motion::beside(old().map(|s| s.motion)));
-            if motion.stale(Duration::ZERO) {
-                motion.level();
-            }
-            let part = self.part(&scene, motion, view);
+            let part = self.part(&scene, view);
             let mut open = || -> Result<Screen> {
                 let window = layer.create_window(rect)?;
                 attached.windows.push(window);
@@ -590,10 +592,10 @@ impl Wallpaper {
                 unsafe {
                     let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
                 }
-                let (pace, now) = (Pace::Full, Instant::now());
+                let now = Instant::now();
                 let refresh = Duration::from_secs_f32(1.0 / cards::refresh_rate(window));
                 Ok(Screen {
-                    window, monitor: rect, view, surface, pace, motion,
+                    window, monitor: rect, view, surface,
                     shown: (part, now), turn: now, leaving: None, slept: false, wait: Duration::ZERO, next_frame: now, refresh, asking: false,
                 })
             };
@@ -641,13 +643,8 @@ impl Wallpaper {
     }
 
     /// The sky as one monitor shows it.
-    fn part(&self, scene: &Scene, motion: Motion, view: View) -> Scene {
-        let mut scene = Scene { view, lightning: scene.lightning * motion.speed(), ..*scene };
-        if motion.behind() > 0.0 && !self.testing {
-            scene.time = (self.time - motion.behind() as f64).rem_euclid(3600.0) as f32;
-            (scene.drift, scene.air) = self.blend.earlier(motion.behind());
-        }
-        scene
+    fn part(&self, scene: &Scene, view: View) -> Scene {
+        Scene { view, lightning: scene.lightning * self.motion.speed(), ..*scene }
     }
 
     fn draw(&mut self) -> Result<Duration> {
@@ -658,7 +655,9 @@ impl Wallpaper {
             }
         }
         let due = |s: &Screen| s.next_frame <= now;
-        if pace::changed() {
+        // A sky at rest is drawn once a minute, which would be long to wait for new weather.
+        let outdated = self.pace == Pace::Still && !self.testing && self.blend.outdated(self.live.conditions(unix_time()));
+        if pace::changed() | outdated {
             for screen in self.attached.iter_mut().flat_map(|a| &mut a.screens) {
                 screen.next_frame = now;
             }
@@ -667,23 +666,24 @@ impl Wallpaper {
         if attached.screens.iter().any(due) {
             // In one sky the monitors move together, or things would jump between them.
             let soon = if self.settings.monitors == Monitors::Span { now + TOGETHER } else { now };
+            self.pace = pace::now(&self.settings);
             let scene = self.scene(now);
             let slower = self.governor.as_ref().map_or(1, |g| g.slower());
-            let fading = self.blend.fading();
+            let plays = self.blend.playing() && pace::plays_changes();
+            self.motion.aim(match self.pace.aim() {
+                // A shooting star must not stop half way.
+                Aim::Rest if self.pace == Pace::Still && plays || rules::shooting_star(&scene) => Aim::Move,
+                aim => aim,
+            });
+            let (moving, changing) = (self.motion.moving(), self.blend.changing());
+            let (pace, resting) = (self.pace, !moving && !changing);
             // Taken out for the loop, which needs the rest of `self` as well.
             let Some(mut attached) = self.attached.take() else { return Ok(IDLE) };
-            for screen in &mut attached.screens {
-                screen.pace = pace::of(screen.monitor, &self.settings);
-                let part = self.part(&scene, screen.motion, screen.view);
-                screen.motion.aim(match screen.pace.aim() {
-                    Aim::Rest if rules::shooting_star(&part) => Aim::Move,
-                    aim => aim,
-                });
-            }
             let mut result = Ok(());
             for screen in attached.screens.iter_mut().filter(|s| s.next_frame <= if s.asking { now } else { soon }) {
                 screen.asking = false;
-                if screen.pace <= Pace::Hidden {
+                // The light of a resting sky can wait until the windows in front are gone.
+                if pace == Pace::Stopped || resting && pace::covered(screen.monitor) {
                     screen.slept = true;
                     screen.next_frame = now + IDLE;
                     continue;
@@ -693,7 +693,7 @@ impl Wallpaper {
                 let stood = now.duration_since(*since);
                 let passed = now.duration_since(std::mem::replace(&mut screen.turn, now));
                 let late = !screen.slept && stood > screen.wait * 2 + LATE;
-                if screen.slept && screen.motion.stale(stood) {
+                if screen.slept && motion::stale(stood) {
                     let over = screen.leaving.as_ref().map(|(kept, seconds)| (kept, motion::left(*seconds)));
                     match renderer.keep(&screen.surface, shown, over) {
                         Ok(kept) => screen.leaving = Some((kept, 0.0)),
@@ -707,21 +707,19 @@ impl Wallpaper {
                             break;
                         }
                     }
-                    screen.motion.level();
                 } else if let Some((_, seconds)) = &mut screen.leaving {
                     *seconds += motion::counted(passed, screen.wait);
                 }
                 screen.slept = false;
                 screen.leaving.take_if(|(_, seconds)| motion::left(*seconds) <= 0.0);
-                let part = self.part(&scene, screen.motion, screen.view);
+                let part = self.part(&scene, screen.view);
                 let renderer = self.renderer.as_ref().unwrap();
                 let wanted = if renderer.in_software {
                     rules::wanted_at_least(&part)
                 } else {
                     rules::wanted(&part, screen.refresh * renderer.quality().refreshes)
                 };
-                let moment = Moment { moving: screen.motion.moving(), fading };
-                let Some(wait) = screen.pace.interval(wanted, moment) else {
+                let Some(wait) = pace.interval(wanted, moving, changing) else {
                     screen.next_frame = now + IDLE;
                     continue;
                 };
@@ -757,17 +755,17 @@ impl Wallpaper {
                 self.resting = false;
             }
             // A game may have better use for the memory.
-            let unseen = attached.screens.iter().all(|s| s.pace <= Pace::Hidden);
+            let unseen = (pace == Pace::Stopped || pace::do_not_disturb()) && attached.screens.iter().all(|s| s.slept);
             self.attached = Some(attached);
             result?;
-            if unseen && !self.resting && (pace::away() || pace::do_not_disturb()) {
+            if unseen && !self.resting {
                 self.renderer.as_ref().unwrap().rest();
                 self.resting = true;
             }
         }
         let next = self.attached.iter().flat_map(|a| &a.screens).map(|s| s.next_frame).min();
         let now = Instant::now();
-        Ok(next.map_or(IDLE, |n| n.saturating_duration_since(now)).min(IDLE).min(pace::patience()))
+        Ok(next.map_or(IDLE, |n| n.saturating_duration_since(now)).min(IDLE))
     }
 
     /// What tells that a monitor wants its next frame.
@@ -797,6 +795,10 @@ fn layout(monitors: &[RECT], how: Monitors) -> Vec<View> {
 
 pub fn quality_file() -> std::path::PathBuf {
     log::path().with_file_name("quality.txt")
+}
+
+fn unix_time() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
 fn starting_file() -> std::path::PathBuf {
