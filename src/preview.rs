@@ -199,7 +199,6 @@ impl Preview {
             air: self.air,
             lightning: crate::settings::Settings::load().lightning as u32 as f32,
             view: Default::default(),
-            ground: 1.0,
         };
         let (_, surface, _) = self.picture.as_ref().unwrap();
         self.renderer.draw(surface, &scene, None).map(|_| ())

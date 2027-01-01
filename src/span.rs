@@ -103,29 +103,6 @@ pub fn each(monitors: &[Edges]) -> Vec<View> {
     (0..monitors.len()).map(|i| View { left: left(i), part: None }).collect()
 }
 
-/// Where rain and snow land in each view, as a share of its picture's height. `taskbars` says
-/// how far down each monitor its taskbar begins. In one sky they fall through a monitor onto
-/// the one below it.
-pub fn grounds(monitors: &[Edges], views: &[View], taskbars: &[f32]) -> Vec<f32> {
-    let below = |i: usize| {
-        let a = &monitors[i];
-        let under = |m: &Edges| {
-            let shared = a[2].min(m[2]) - a[0].max(m[0]);
-            m[1] >= a[3] && 2 * shared >= size(a)[0].min(size(m)[0])
-        };
-        (0..monitors.len()).filter(|&j| under(&monitors[j])).max_by_key(|&j| monitors[j][3]).unwrap_or(i)
-    };
-    let land = |i: usize| match views[i].part {
-        None => taskbars[i],
-        Some(_) => {
-            let floor = below(i);
-            let [_, y, _, h] = views[floor].part.map_or(WHOLE, |p| p.here);
-            y + h * taskbars[floor]
-        }
-    };
-    (0..monitors.len()).map(land).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,13 +157,5 @@ mod tests {
         let views = each(&[PAIR[1], PAIR[0], [1920, 0, 3840, 1080]]);
         assert_eq!(views[1], View::default());
         assert!(views[0].left != views[2].left && views[0].left != 0.0);
-    }
-
-    #[test]
-    fn rain_falls_through_to_the_monitor_below() {
-        let stack = [[0, 0, 1920, 1080], [200, 1080, 2120, 2160]];
-        assert_eq!(grounds(&stack, &across(&stack), &[0.9, 0.96]), [0.98, 0.98]);
-        assert_eq!(grounds(&stack, &each(&stack), &[0.9, 0.96]), [0.9, 0.96]);
-        assert_eq!(grounds(&PAIR, &across(&PAIR), &[0.9, 1.0]), [0.9, 1.0]);
     }
 }

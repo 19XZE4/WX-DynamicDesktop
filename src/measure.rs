@@ -93,7 +93,6 @@ fn report(step: usize) -> Result<String> {
                 air: crate::state::move_air([0.0; 2], &conditions, time),
                 lightning: 1.0,
                 view: Default::default(),
-                ground: 1.0,
             };
             frames += renderer.draw(&surface, &scene, None)? as u64;
             if frames == 1 {

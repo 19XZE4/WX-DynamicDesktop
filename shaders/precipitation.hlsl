@@ -88,28 +88,24 @@ float3 precipitation(float3 color, float2 uv) {
     return color;
 }
 
-// ---- Particles: rain, splashes, snow, lightning bolts ----------------------------------
+// ---- Particles: rain, sleet, hail, snow, lightning bolts ------------------------------
 //
 // Sizes and speeds were measured in recordings of Apple's app; 1 is the shorter side
 // of the screen, which is its height on a wide one.
-// `ground` is where things land: the top edge of the taskbar.
+// Nothing lands: it all falls on past the bottom edge, each thing until it is wholly out of sight.
 // `time` starts again every hour, so everything here makes a whole number of trips in one.
 
 // The counts must match src/precipitation.rs.
 static const uint WX_BOLT = 216;
 static const uint WX_TRUNK = 96;
 static const uint WX_TWIG = 40;
-static const uint WX_SPLASHING = 20;    // one drop in this many splashes,
-static const uint WX_DOTS = 3;          // into this many dots
-static const uint WX_SETTLING = 10;     // one flake in this many stays lying for a while
 
 // A window can be a thin strip, which asks for no more than six monitors.
 static const float WX_MOST_AREA = 12.0;
 
 // A random number from 0 to 1 for particle `id` on its trip `turn`; `what` tells apart what it
 // is for. In whole numbers, because sin() of large ones, as in wx_hash(), is only as good as
-// the graphics card, and a splash has to find the very spot where its drop came down. Every
-// monitor gets numbers of its own.
+// the graphics card. Every monitor gets numbers of its own.
 float wx_random(uint id, float turn, uint what) {
     uint here = (uint)(int)round(left * 64.0);
     uint n = (id * 0x9E3779B1u) ^ ((uint)turn * 0x85EBCA77u) ^ (what * 0xC2B2AE3Du) ^ (here * 0x27D4EB2Fu);
@@ -123,7 +119,7 @@ struct Particle {
     float4 pos : SV_Position;
     float2 uv : TEXCOORD0;          // -1 to 1 across the quad
     nointerpolation float4 tint : TEXCOORD1;    // colour, strength
-    nointerpolation float4 kind : TEXCOORD2;    // 0 rain and sleet, 1 snow and splashes, 2 bolt, 3 hail; shape
+    nointerpolation float4 kind : TEXCOORD2;    // 0 rain and sleet, 1 snow, 2 bolt, 3 hail; shape
 };
 
 // The long bends of a bolt, with ever finer jitter on them.
@@ -173,13 +169,11 @@ Particle wx_nothing() {
 }
 
 // Something that falls again and again. Speed is in units a second, `trip` how
-// far it falls each time. x: share of this trip done, y: which trip, z: which was the last
-// one, w: seconds a trip takes.
-float4 wx_trips(float speed, float trip, float start) {
+// far it falls each time. x: share of this trip done, y: which trip.
+float2 wx_trips(float speed, float trip, float start) {
     float n = max(round(3600.0 * speed / trip), 1.0);
     float run = time * n / 3600.0 + start;
-    float turn = fmod(floor(run), n);
-    return float4(frac(run), turn, fmod(turn + n - 1.0, n), 3600.0 / n);
+    return float2(frac(run), fmod(floor(run), n));
 }
 
 // Where across the picture something starts to fall: as far outside it as the wind needs to
@@ -191,11 +185,11 @@ float wx_column(float random) {
 
 struct Drop {
     float len, half_width, light, column;
-    float4 trips;
+    float2 trips;
 };
 
-// Drop `id` as it falls now, or where it came down last if `landed`.
-Drop wx_drop(uint id, bool landed) {
+// Drop `id` as it falls now.
+Drop wx_drop(uint id) {
     Drop d;
     float vary = wx_random(id, 0, 5);
     // A drizzle has the same drops, only shorter.
@@ -206,7 +200,7 @@ Drop wx_drop(uint id, bool landed) {
     // would make every drop jump whenever it changes.
     float speed = lerp(2.55, 2.15, smoothstep(0.30, 0.50, id / (400.0 * min(aspect * tall, WX_MOST_AREA) / 1.78)));
     d.trips = wx_trips(speed * lerp(0.95, 1.05, wx_random(id, 0, 7)), tall + 0.08, wx_random(id, 0, 2));
-    d.column = wx_column(wx_random(id, landed ? d.trips.z : d.trips.y, 1));
+    d.column = wx_column(wx_random(id, d.trips.y, 1));
     return d;
 }
 
@@ -224,16 +218,16 @@ struct Flake {
     float radius, blur, light, speed;
 };
 
-Flake wx_flake(uint id, bool settles) {
+Flake wx_flake(uint id) {
     Flake f;
     float depth = wx_random(id, 0, 25), vary = wx_random(id, 0, 29);
     f.light = lerp(0.09, 0.74, pow(wx_random(id, 0, 28), 1.3));
-    if (settles || depth < 0.87) {
+    if (depth < 0.883) {
         f.radius = lerp(0.0017, 0.0036, pow(vary, 1.4));
         f.blur = 0.0;
         // Small flakes keep to a slow fall; the larger, the wider the spread of speeds.
         f.speed = lerp(0.10, lerp(0.23, 0.50, pow(vary, 1.4)), pow(wx_random(id, 0, 27), 1.15));
-    } else if (depth < 0.97) {                  // closer, so mostly quicker
+    } else if (depth < 0.973) {                  // closer, so mostly quicker
         f.radius = lerp(0.0025, 0.0040, vary);
         f.blur = 0.0;
         f.speed = lerp(0.14, 0.49, wx_random(id, 0, 27));
@@ -262,7 +256,6 @@ Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) 
     float pixel = tall / size.y;    // everything below is in units of the shorter side
     float2 at;
     float slant = wx_slant();
-    float land = ground * tall;
     float area = min(aspect * tall, WX_MOST_AREA) / 1.78;
     // Sleet and hail take the place of rain.
     float dry = 1.0 - saturate(hail);
@@ -272,7 +265,6 @@ Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) 
     uint drops = (uint)ceil(400.0 * pow(raining, 1.6) * area);
     // Many more fall further away: small, faint, and slower for being far.
     uint far = (uint)ceil(2700.0 * pow(raining, 0.7) * area);
-    uint dots = drops / WX_SPLASHING * WX_DOTS;
     float sleeting = 5500.0 * pow(icy, 0.7) * area;
     uint pellets = (uint)ceil(sleeting);
     float hailing = 2000.0 * pow(saturate(hail), 0.7) * area;
@@ -315,9 +307,9 @@ Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) 
         p.tint = float4(1.0, 0.985, 0.97, light);
         p.kind = float4(2, thick / half_width, max(pixel, twig < 0 && struck >= 0.0 ? 0.30 * thick : 0.0009) / half_width, 0);
     } else if (instance < bolt + drops) {
-        Drop d = wx_drop(instance - bolt, false);
-        // The end of the streak, which reaches the ground when the trip is over.
-        float foot = land - (1.0 - d.trips.x) * (tall + 0.08);
+        Drop d = wx_drop(instance - bolt);
+        // The end of the streak. It starts and ends out of sight, and so do all below.
+        float foot = d.trips.x * (tall + 0.08) - 0.035;
         float above = (0.5 - corner.y * 0.5) * d.len;
         // Too thin for this picture: wider, and fainter to make up for it.
         float thin = min(d.half_width / (0.7 * pixel), 1.0);
@@ -329,8 +321,8 @@ Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) 
         uint id = instance - bolt - drops + 100000;
         float vary = wx_random(id, 0, 5);
         float len = lerp(0.007, 0.017, vary);
-        float4 trips = wx_trips(lerp(0.80, 1.40, wx_random(id, 0, 7)), tall + 0.04, wx_random(id, 0, 2));
-        float foot = land - (1.0 - trips.x) * (tall + 0.04);
+        float2 trips = wx_trips(lerp(0.80, 1.40, wx_random(id, 0, 7)), tall + 0.04, wx_random(id, 0, 2));
+        float foot = trips.x * (tall + 0.04) - 0.020;
         float above = (0.5 - corner.y * 0.5) * len;
         float column = wx_column(wx_random(id, trips.y, 1));
         float half_width = lerp(0.0016, 0.0027, wx_random(id, 0, 6)), wide = max(half_width, 0.8 * pixel);
@@ -340,27 +332,13 @@ Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) 
         float light = lerp(0.08, 0.20, random * random) * lerp(2.1, 1.0, smoothstep(0.10, 0.45, raining));
         p.tint = float4(wx_wet_tint(), light * half_width / wide * lerp(0.36, wx_day_rain(), day));
         p.kind = float4(0, 1, 0, 0);
-    } else if (instance < bolt + drops + far + dots) {
-        // A drop that has landed throws up a few dots, which hop and are gone.
-        uint which = instance - bolt - drops - far;
-        Drop d = wx_drop(which / WX_DOTS * WX_SPLASHING, true);
-        float age = d.trips.x * d.trips.w, life = lerp(0.13, 0.27, wx_random(which, d.trips.y, 31));
-        if (age > life) return wx_nothing();
-        float radius = max(lerp(0.0019, 0.0034, wx_random(which, d.trips.y, 34)), 1.0 * pixel);
-        float up = lerp(0.07, 0.19, wx_random(which, d.trips.y, 36));
-        at = float2(d.column + slant * land, land - 0.6 * radius);
-        at += float2((wx_random(which, d.trips.y, 38) - 0.5) * 0.13 + slant * 0.1, -up + 0.62 * age) * age;
-        at.y = min(at.y, land - 0.6 * radius);
-        at += corner * radius;
-        p.tint = float4(wx_wet_tint(), (1.0 - age / life) * d.light * lerp(0.8, 1.3 * wx_day_rain(), day));
-        p.kind = float4(1, 1, 1, 0.5);
-    } else if (instance < bolt + drops + far + dots + pellets) {
+    } else if (instance < bolt + drops + far + pellets) {
         // Sleet: thin white streaks, most of them barely there.
-        uint n = instance - bolt - drops - far - dots, id = n + 200000;
+        uint n = instance - bolt - drops - far, id = n + 200000;
         float near = wx_random(id, 0, 8);
         float len = lerp(0.010, 0.032, wx_random(id, 0, 5));
-        float4 trips = wx_trips(lerp(1.3, 2.4, wx_random(id, 0, 7)), tall + 0.05, wx_random(id, 0, 2));
-        float foot = land - (1.0 - trips.x) * (tall + 0.05);
+        float2 trips = wx_trips(lerp(1.3, 2.4, wx_random(id, 0, 7)), tall + 0.05, wx_random(id, 0, 2));
+        float foot = trips.x * (tall + 0.05) - 0.015;
         float above = (0.5 - corner.y * 0.5) * len;
         float column = wx_column(wx_random(id, trips.y, 1));
         float half_width = lerp(0.0014, 0.0019, near), wide = max(half_width, 0.7 * pixel);
@@ -368,31 +346,27 @@ Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) 
         float light = (0.060 + 0.34 * pow(near, 9.0)) * saturate((sleeting - (float)n) / 12.0);
         p.tint = float4(lerp(wx_wet_tint(), 1.0, 0.3), light * half_width / wide * lerp(0.52, 1.0, day));
         p.kind = float4(0, 0, 0, 0);
-    } else if (instance < bolt + drops + far + dots + pellets + balls) {
+    } else if (instance < bolt + drops + far + pellets + balls) {
         // Hail: round and white; the near ones are larger, brighter and quicker.
-        uint n = instance - bolt - drops - far - dots - pellets, id = n + 300000;
+        uint n = instance - bolt - drops - far - pellets, id = n + 300000;
         float near = wx_random(id, 0, 5);
         float radius = lerp(0.0014, 0.0036, near) * lerp(0.85, 1.15, wx_random(id, 0, 6)), wide = max(radius, 0.9 * pixel);
-        float4 trips = wx_trips(lerp(0.35, 1.05, near) * lerp(0.9, 1.1, wx_random(id, 0, 7)), tall + 0.02, wx_random(id, 0, 2));
-        float y = land - (1.0 - trips.x) * (tall + 0.02) - radius;
+        float2 trips = wx_trips(lerp(0.35, 1.05, near) * lerp(0.9, 1.1, wx_random(id, 0, 7)), tall + 0.02, wx_random(id, 0, 2));
+        float y = trips.x * (tall + 0.02) - 0.010;
         at = float2(wx_column(wx_random(id, trips.y, 1)) + slant * y, y) + corner * wide;
         float light = lerp(0.08, 0.78, pow(near, 1.4)) * saturate((hailing - (float)n) / 12.0);
         p.tint = float4(lerp(sky_gradient(0.4), 1.0, max(0.70 + 0.25 * day, wx_strike().x)), light * radius * radius / (wide * wide));
         p.kind = float4(3, 0, 0, 0);
     } else {
-        uint which = instance - bolt - drops - far - dots - pellets - balls;
-        bool lying = which >= flakes;
-        uint id = lying ? (which - flakes) * WX_SETTLING : which;
-        bool settles = id % WX_SETTLING == 0;
-        Flake f = wx_flake(id, settles);
+        uint id = instance - bolt - drops - far - pellets - balls;
+        Flake f = wx_flake(id);
         // As snow sets in or ends, flakes come and go halfway down: the last few are faint.
         f.light *= saturate((snowing - (float)id) / 12.0);
         // Heavy snow also falls faster: the flakes it adds are quick ones.
         f.speed *= 1.0 + 0.35 * saturate(id / 2800.0 / area);
-        float4 trips = wx_trips(f.speed, tall + 0.03, wx_random(id, 0, 22));
-        float turn = lying ? trips.z : trips.y;
-        float fall = lying ? 1.0 : trips.x;
-        float2 random = float2(wx_random(id, turn, 13), wx_random(id, turn, 14));
+        float2 trips = wx_trips(f.speed, tall + 0.03, wx_random(id, 0, 22));
+        float fall = trips.x;
+        float2 random = float2(wx_random(id, trips.y, 13), wx_random(id, trips.y, 14));
         // Snow is light: it wanders, and wind carries it further than rain.
         float sway = sin(6.2832 * (random.y + fall * lerp(1.0, 2.6, random.x))) * lerp(0.008, 0.024, random.y);
         float wide = aspect + 0.1;
@@ -402,12 +376,7 @@ Particle vs_particles(uint vertex : SV_VertexID, uint instance : SV_InstanceID) 
         // Tumbling shows as a slow turn.
         float angle = 6.2832 * (random.y * 7.0 + fall * (random.x - 0.5) * 5.0);
         float2 shape = lerp(float2(1.0, lerp(0.78, 1.0, random.y)), 1.0, f.blur);
-        float y = land - (1.0 - fall) * (tall + 0.03) - 0.55 * radius;
-        if (lying) {
-            float melted = smoothstep(0.35, 1.0, trips.x);
-            light *= 1.0 - melted;
-            radius *= 0.85 - 0.30 * melted;
-        }
+        float y = fall * (tall + 0.03) - 0.015;
         at = float2(across, y) + wx_turned(corner * shape, angle) * radius * 1.2;
         p.tint = float4(lerp(sky_gradient(0.4), float3(0.90, 0.94, 1.0), 0.54 + 0.42 * day), light);
         p.kind = float4(1, f.blur, random);

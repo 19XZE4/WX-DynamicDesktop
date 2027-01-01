@@ -5,7 +5,7 @@
 //! Keys: width, height, time, unix, lat, lon, sun (altitude in degrees, overrides the
 //! clock), quality (0 full to 4 softest, see quality.rs), scene (0 night to 8 dusk, shows only that one), left (moves on along
 //! the clouds), monitors (as in ci/samples.txt) with monitor (which of them to draw, from 0) and each (1 for a
-//! whole sky on each), ground (0 to 1), drift,
+//! whole sky on each), drift,
 //! air (how far fog has moved, 0 to 10), lightning (0 for no flashes), and every field of `Conditions`.
 
 use crate::render::Renderer;
@@ -34,7 +34,6 @@ fn draw(renderer: &Renderer, path: &str, options: &[String]) -> Result<(), Strin
     let (mut drift, mut air, mut lightning) = (None, None, 1.0);
     let mut view = View::default();
     let (mut monitors, mut monitor, mut each) = (Vec::<Edges>::new(), 0, false);
-    let mut ground = 1.0f32;
     let mut c = Conditions::default();
     for option in options {
         let (key, value) = option.split_once('=').ok_or(format!("expected key=value: {option}"))?;
@@ -59,7 +58,6 @@ fn draw(renderer: &Renderer, path: &str, options: &[String]) -> Result<(), Strin
             "drift" => drift = Some([f, 0.0]),
             "air" => air = Some([f, f]),
             "lightning" => lightning = v as f32,
-            "ground" => ground = f,
             "quality" => quality = v as usize,
             "scene" => scene_only = Some(v as usize),
             "left" => view.left = f,
@@ -96,12 +94,11 @@ fn draw(renderer: &Renderer, path: &str, options: &[String]) -> Result<(), Strin
     if let Some(&[l, t, r, b]) = monitors.get(monitor) {
         let views = if each { span::each(&monitors) } else { span::across(&monitors) };
         view = views[monitor];
-        ground = span::grounds(&monitors, &views, &vec![ground; monitors.len()])[monitor];
         (width, height) = ((r - l) as u32, (b - t) as u32);
     }
     let wind = crate::state::screen_wind(&c, celestial.morning_on_left);
     let scene = Scene { time, celestial, weather: c, drift: drift.unwrap_or([wind[0] * time, wind[1] * time]),
-        air: air.unwrap_or_else(|| crate::state::move_air([0.0; 2], &c, time)), lightning, ground, view };
+        air: air.unwrap_or_else(|| crate::state::move_air([0.0; 2], &c, time)), lightning, view };
 
     renderer.set_quality(quality);
     let (width, height) = renderer.quality().picture_size((width, height));
