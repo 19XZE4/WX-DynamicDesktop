@@ -235,6 +235,9 @@ FunctionEnd
 Function .onInstFailed
   Delete "$INSTDIR\${FILE}.new"
   Delete "$INSTDIR\uninstall.exe.new"
+  ${IfNot} ${FileExists} "$INSTDIR\${FILE}"
+    Delete "$INSTDIR\licenses.txt"
+  ${EndIf}
   SetOutPath $PROFILE
   RMDir "$INSTDIR"
   ${If} $WasRunning = 1
@@ -248,6 +251,7 @@ Section
   SetOutPath $INSTDIR
   ClearErrors
   File "/oname=${FILE}.new" "${EXE}"
+  File "/oname=licenses.txt" "licenses.txt"
   WriteUninstaller "$INSTDIR\uninstall.exe.new"
   ${If} ${Errors}
     MessageBox MB_OK|MB_ICONSTOP "The files can't be written to $INSTDIR. Is the disk full?" /SD IDOK
@@ -396,6 +400,7 @@ Section Uninstall
   Delete "$INSTDIR\${FILE}.old"
   Delete "$INSTDIR\uninstall.exe.new"
   Delete "$INSTDIR\uninstall.exe.old"
+  Delete "$INSTDIR\licenses.txt"
   RMDir "$INSTDIR"
   ; Settings, the last forecast, the logs and the like. Nothing else is kept there.
   RMDir /r "$LOCALAPPDATA\${NAME}"

@@ -14,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::compat::GetSystemMetricsForDpi;
 use crate::live::{self, City, Problem, Source};
 use crate::settings::{self, Battery, Location, Monitors, Settings};
-use crate::{city, lockscreen, pace, source, startup};
+use crate::{city, lockscreen, pace, source, startup, update};
 
 pub const MESSAGE: u32 = WM_APP + 1;
 
@@ -102,6 +102,24 @@ impl Tray {
             }
         }
     }
+
+    /// A short message from Windows beside the icon.
+    pub fn say(&self, text: &str) {
+        let mut data = data(self.window);
+        data.uFlags = NIF_INFO;
+        data.dwInfoFlags = NIIF_USER | NIIF_RESPECT_QUIET_TIME;
+        for (to, from) in data.szInfoTitle.iter_mut().zip("WX-DynamicDesktop".encode_utf16()) {
+            *to = from;
+        }
+        // One less than there is room for, so that it always ends with a zero.
+        let room = data.szInfo.len() - 1;
+        for (to, from) in data.szInfo[..room].iter_mut().zip(text.encode_utf16()) {
+            *to = from;
+        }
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
+        }
+    }
 }
 
 impl Drop for Tray {
@@ -124,6 +142,7 @@ pub fn menu(window: HWND) -> Command {
         settings: settings.clone(),
         paused: pace::paused(),
         start_with_windows: startup::enabled(),
+        update: update::status(),
     };
     let Some(item) = pop_up(window, &state) else { return Command::None };
     match item {
@@ -156,6 +175,7 @@ pub fn menu(window: HWND) -> Command {
         Item::SourceBackup => settings::update(|s| s.source = Source::Backup),
         // Already chosen.
         Item::CurrentSource => {}
+        Item::Credit => open(&HSTRING::from(credit(&settings.source).1)),
         Item::ChooseSource => {
             if let Some(source) = source::pick(window, &settings.source) {
                 settings::update(|s| s.source = source);
@@ -168,6 +188,8 @@ pub fn menu(window: HWND) -> Command {
         Item::MonitorsEach => settings::update(|s| s.monitors = Monitors::Each),
         Item::Lightning => settings::update(|s| s.lightning = !s.lightning),
         Item::PauseCovered => settings::update(|s| s.pause_covered = !s.pause_covered),
+        Item::Updates => settings::update(|s| s.updates = !s.updates),
+        Item::UpdateNow => update::ask(),
         Item::LockScreen => {
             if settings.lock_screen || lockscreen::agreed(window) {
                 settings::update(|s| s.lock_screen = !settings.lock_screen);
@@ -209,6 +231,8 @@ struct State {
     settings: Settings,
     paused: bool,
     start_with_windows: bool,
+    /// None where updates are not possible, such as in a copy that was not installed.
+    update: Option<update::Status>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -222,6 +246,7 @@ enum Item {
     SourceBackup,
     CurrentSource,
     ChooseSource,
+    Credit,
     BatteryFull,
     BatterySlower,
     BatteryStill,
@@ -232,12 +257,14 @@ enum Item {
     PauseCovered,
     LockScreen,
     StartWithWindows,
+    Updates,
+    UpdateNow,
     Preview,
     OpenLog,
     Quit,
 }
 
-const ITEMS: [Item; 21] = {
+const ITEMS: [Item; 24] = {
     use Item::*;
     [
         Automatic,
@@ -248,6 +275,7 @@ const ITEMS: [Item; 21] = {
         SourceBackup,
         CurrentSource,
         ChooseSource,
+        Credit,
         BatteryFull,
         BatterySlower,
         BatteryStill,
@@ -258,6 +286,8 @@ const ITEMS: [Item; 21] = {
         PauseCovered,
         LockScreen,
         StartWithWindows,
+        Updates,
+        UpdateNow,
         Preview,
         OpenLog,
         Quit,
@@ -320,6 +350,9 @@ unsafe fn fill(menu: HMENU, state: &State) -> Result<()> {
         add(weather, item, &text, Mark::radio(chosen))?;
     }
     add(weather, Item::ChooseSource, "&Other address…", Mark::None)?;
+    // Both ask for this where their data is shown.
+    separator(weather)?;
+    add(weather, Item::Credit, credit(&settings.source).0, Mark::None)?;
 
     let battery = submenu(menu, "&On battery")?;
     for (item, value, text) in [
@@ -350,10 +383,34 @@ unsafe fn fill(menu: HMENU, state: &State) -> Result<()> {
     separator(menu)?;
     let start = Mark::check(state.start_with_windows);
     add(menu, Item::StartWithWindows, "&Start with Windows", start)?;
+    if let Some(status) = &state.update {
+        let updates = submenu(menu, "&Updates")?;
+        add(updates, Item::Updates, "Install &automatically", Mark::check(settings.updates))?;
+        let now = match status {
+            update::Status::Idle => "&Check now".into(),
+            update::Status::Busy => "&Checking…".into(),
+            update::Status::Ready(version) => format!("&Install {version} now"),
+        };
+        add(updates, Item::UpdateNow, &now, Mark::None)?;
+        if *status == update::Status::Busy {
+            let _ = EnableMenuItem(updates, Item::UpdateNow as u32, MF_BYCOMMAND | MF_GRAYED);
+        }
+        separator(updates)?;
+        let version = HSTRING::from(format!("This is version {}", env!("WXDD_VERSION")));
+        AppendMenuW(updates, MF_STRING | MF_GRAYED, 0, &version)?;
+    }
     add(menu, Item::Preview, "Pre&view…", Mark::None)?;
     add(menu, Item::OpenLog, "Open lo&g", Mark::None)?;
     separator(menu)?;
     add(menu, Item::Quit, "&Quit", Mark::None)
+}
+
+/// Whose weather it is, and where to read about it.
+fn credit(source: &Source) -> (&'static str, &'static str) {
+    match source {
+        Source::Backup => ("&Weather data from MET Norway", "https://api.met.no/"),
+        _ => ("&Weather data by Open-Meteo.com", "https://open-meteo.com/"),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -480,6 +537,7 @@ mod tests {
                 settings: Settings::default(),
                 paused: false,
                 start_with_windows: false,
+                update: Some(if trouble { update::Status::Idle } else { update::Status::Ready("0.1.9".into()) }),
             };
             let mut menus = Vec::new();
             unsafe {
@@ -491,7 +549,7 @@ mod tests {
             assert!(menus.iter().any(|m| m[0] == "F&reeze animation"));
             for menu in menus {
                 let mut keys: Vec<_> =
-                    menu.iter().map(|t| t.split_once('&').unwrap().1[..1].to_lowercase()).collect();
+                    menu.iter().filter_map(|t| Some(t.split_once('&')?.1[..1].to_lowercase())).collect();
                 keys.sort();
                 let all = keys.len();
                 keys.dedup();

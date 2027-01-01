@@ -6,6 +6,8 @@ fn main() {
         .unwrap_or_else(|_| std::env::var("CARGO_PKG_VERSION").unwrap());
     println!("cargo:rustc-env=WXDD_VERSION={version}");
     println!("cargo:rerun-if-env-changed=WXDD_VERSION");
+    // Read by src/update.rs.
+    println!("cargo:rerun-if-env-changed=WXDD_UPDATES");
     // The default manifest declares Windows 10/11 support, without which Windows
     // refuses to create the layered child window the 24H2 desktop needs, and
     // per-monitor DPI awareness.
