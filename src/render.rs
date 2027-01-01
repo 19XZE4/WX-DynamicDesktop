@@ -23,7 +23,7 @@ use crate::state::Scene;
 use crate::usage::GpuTimer;
 use crate::weather::{self, Format, Texture};
 use crate::cards::{self, Card, MICROSOFT};
-use crate::{fault, shaders};
+use crate::{fault, log, shaders};
 
 // Constant buffers are made of 16-byte rows.
 const _: () = assert!(size_of::<Uniforms>() % 16 == 0 && size_of::<Paint>() % 16 == 0);
@@ -33,6 +33,13 @@ const CLOUDS_EVERY: Duration = Duration::from_millis(50);
 /// In a sky that stands still, clouds are brought up to date with the light and the weather when
 /// they are older than this.
 const CLOUDS_OLD: Duration = Duration::from_millis(900);
+/// A frame that Windows has not asked for after this long is drawn anyway.
+const WAITED: Duration = Duration::from_millis(250);
+/// After this many of those in a row, or frames refused for this long, the signal is given up.
+const UNASKED_MOST: u32 = 4;
+const REFUSED_MOST: Duration = Duration::from_secs(1);
+/// A refused frame may be offered again for this long.
+const FRESH: Duration = Duration::from_millis(50);
 /// Clouds hang no lower than this, in units of the shorter side times `large` in weather.hlsl.
 const CLOUDS_REACH: f32 = 0.57;
 /// Pixels drawn to the left and right of the monitor, where clouds are about to come in.
@@ -187,7 +194,17 @@ pub struct Surface {
     flags: DXGI_SWAP_CHAIN_FLAG,
     /// Windows signals it when it can take the next frame, once for every refresh of the monitor.
     ready: Option<Owned<HANDLE>>,
+    /// That signal has come, and no frame has been handed over since. Each frame needs one, or there
+    /// are soon more of them on their way than buffers, and Windows refuses them.
     asked: Cell<bool>,
+    /// The signal failed for this surface, so it goes by the clock alone.
+    unpaced: Cell<bool>,
+    /// Frames drawn without the signal, one after the other.
+    unasked: Cell<u32>,
+    /// When the last frame was handed over.
+    handed: Cell<Instant>,
+    /// Since when Windows refuses frames, and when it last did.
+    refused: Cell<Option<(Instant, Instant)>>,
     /// `Putting::white`, for a screen that takes more than 8 bits a colour.
     white: Cell<f32>,
     monitor: (u32, u32),
@@ -360,7 +377,8 @@ impl Renderer {
                         Format: surface_format(white),
                         SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
                         BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                        BufferCount: 2,
+                        // One on the screen, one on its way and one to draw into.
+                        BufferCount: 3,
                         // A smaller picture is enlarged to fill the window.
                         Scaling: DXGI_SCALING_STRETCH,
                         SwapEffect: effect,
@@ -395,9 +413,13 @@ impl Renderer {
                 let ready = chain.GetFrameLatencyWaitableObject();
                 (!ready.is_invalid()).then(|| Owned::new(ready))
             });
+            let ready = ready.flatten().or_else(fault::pace);
             let buffer: ID3D11Texture2D = chain.GetBuffer(0)?;
             let canvas = RefCell::new(Some(self.canvas(&buffer, size, self.in_software)?));
-            Ok(Surface { canvas, monitor, chain, flags, ready: ready.flatten(), asked: Cell::new(false), white: Cell::new(white) })
+            Ok(Surface {
+                canvas, monitor, chain, flags, ready, asked: Cell::new(false), white: Cell::new(white),
+                unpaced: Cell::new(false), unasked: Cell::new(0), handed: Cell::new(Instant::now() - WAITED), refused: Cell::new(None),
+            })
         }
     }
 
@@ -424,6 +446,19 @@ impl Renderer {
     /// stays up for `refreshes` of the monitor, 1 to 4, before `Surface::ready` asks for another.
     pub fn draw(&self, surface: &Surface, scene: &Scene, over: Option<(&Kept, f32)>, refreshes: u32) -> Result<bool> {
         fault::check("lost")?;
+        if surface.ready().is_some() {
+            if surface.asked() {
+                surface.unasked.set(0);
+            } else if surface.handed.get().elapsed() < WAITED {
+                // It would only be refused.
+                return Ok(false);
+            } else {
+                surface.unasked.set(surface.unasked.get() + 1);
+                if surface.unasked.get() >= UNASKED_MOST {
+                    surface.by_the_clock("no monitor asks for frames");
+                }
+            }
+        }
         let mut canvas = surface.canvas.borrow_mut();
         if canvas.as_ref().is_none_or(|c| c.quality != self.quality()) {
             // Windows only resizes a surface that nothing is holding on to.
@@ -437,14 +472,32 @@ impl Renderer {
                 chain.GetBuffer(0)?
             };
             *canvas = Some(self.canvas(&buffer, size, self.in_software)?);
+            surface.refused.set(None);
         }
         let canvas = canvas.as_ref().unwrap();
-        self.paint(canvas, scene, over, surface.white.get())?;
+        // A frame that was just refused is as good as new, and drawing it again would keep the card busy.
+        if surface.refused.get().is_none_or(|(since, _)| since.elapsed() > FRESH) {
+            self.paint(canvas, scene, over, surface.white.get())?;
+        }
         let shown = fault::check("busy")
             .and_then(|_| unsafe { surface.chain.Present(refreshes.clamp(1, 4) * surface.ready.is_some() as u32, DXGI_PRESENT_DO_NOT_WAIT).ok() });
         match shown {
-            Err(error) if error.code() == DXGI_ERROR_WAS_STILL_DRAWING => Ok(false),
-            shown => shown.map(|_| true),
+            Err(error) if error.code() == DXGI_ERROR_WAS_STILL_DRAWING => {
+                let now = Instant::now();
+                let last = surface.refused.get().filter(|(_, last)| now - *last < WAITED);
+                let since = last.map_or(now, |(since, _)| since);
+                surface.refused.set(Some((since, now)));
+                if now - since > REFUSED_MOST {
+                    surface.by_the_clock("frames are refused");
+                }
+                Ok(false)
+            }
+            shown => shown.map(|_| {
+                surface.asked.set(false);
+                surface.handed.set(Instant::now());
+                surface.refused.set(None);
+                true
+            }),
         }
     }
 
@@ -743,7 +796,7 @@ impl Renderer {
             return Ok(());
         }
         let now = Moment { time: scene.time, drift: scene.drift };
-        let wind = crate::state::screen_wind(&scene.weather, scene.celestial.morning_on_left);
+        let wind = scene.wind;
         let at = |m: Moment| Scene { time: m.time, drift: m.drift, ..*scene };
         let mut kept = canvas.clouds.borrow_mut();
         if kept.as_ref().is_none_or(|c| (c.whole, c.rows) != (whole, rows)) {
@@ -1018,7 +1071,7 @@ impl Renderer {
             thunder: weather.thunder,
             unused_four: 0.0,
             drift: scene.drift,
-            wind: crate::state::screen_wind(weather, sky.morning_on_left),
+            wind: scene.wind,
             lightning: scene.lightning,
             unused_too: 0.0,
             tall,
@@ -1060,7 +1113,7 @@ type Views = [Option<ID3D11ShaderResourceView>; 7];
 impl Surface {
     /// Signalled when it is time for the next frame. Waiting for it uses that up: see `was_asked`.
     pub fn ready(&self) -> Option<HANDLE> {
-        self.ready.as_ref().map(|ready| **ready)
+        self.ready.as_ref().filter(|_| !self.unpaced.get()).map(|ready| **ready)
     }
 
     /// Somebody has waited for `ready`, which the next `asked` should know.
@@ -1068,9 +1121,20 @@ impl Surface {
         self.asked.set(true);
     }
 
-    /// Whether it is time for the next frame. True once for each.
+    /// Whether it is time for the next frame. Stays true until one is handed over.
     pub fn asked(&self) -> bool {
-        self.asked.take() || self.ready().is_some_and(|ready| unsafe { WaitForSingleObject(ready, 0) } == WAIT_OBJECT_0)
+        if !self.asked.get() {
+            self.asked.set(self.ready().is_some_and(|ready| unsafe { WaitForSingleObject(ready, 0) } == WAIT_OBJECT_0));
+        }
+        self.asked.get()
+    }
+
+    /// Whatever is wrong with the signal, the sky must not stand still because of it.
+    fn by_the_clock(&self, why: &str) {
+        if !self.unpaced.replace(true) {
+            let way = if self.ready.is_some() { "going by the clock from now on" } else { "still trying" };
+            log::write(&format!("monitor {}x{}: {why}, {way}", self.monitor.0, self.monitor.1));
+        }
     }
 
     /// For the log, when colours leave here with more than 8 bits.

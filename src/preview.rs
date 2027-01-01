@@ -202,6 +202,7 @@ impl Preview {
             celestial,
             weather: self.weather,
             drift: self.drift.map(|d| d as f32),
+            wind: state::screen_wind(&self.weather, self.before.morning_on_left),
             air: self.air,
             lightning: crate::settings::Settings::load().lightning as u32 as f32,
             view: Default::default(),

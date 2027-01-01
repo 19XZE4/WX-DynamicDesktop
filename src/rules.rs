@@ -12,11 +12,23 @@ const STILL: Duration = Duration::from_secs(60);
 /// Weather fades in over minutes. In a still picture these steps are too small to see.
 const FADE: Duration = Duration::from_secs(1);
 
+/// A 60th of a second and a bit, as monitors are not exact.
+const CALM: Duration = Duration::from_micros(17_500);
+
 /// How often this scene is drawn when nothing holds it back: with every refresh of the monitor,
-/// `refresh` long, as soon as anything moves.
+/// `refresh` long, as soon as anything moves. Clouds on their own take less than half a pixel for a
+/// 60th of a second, so nothing is gained by drawing them more often than that.
 pub fn wanted(scene: &Scene, refresh: Duration) -> Duration {
     let least = wanted_at_least(scene);
-    if least < FADE { refresh } else { least }
+    let w = &scene.weather;
+    let falling = w.rain > 0.0 || w.snow > 0.0 || w.hail > 0.0 || w.sleet > 0.0 || w.thunder > 0.0;
+    if least >= FADE {
+        least
+    } else if falling || shooting_star(scene) {
+        refresh
+    } else {
+        refresh * (CALM.as_secs_f32() / refresh.as_secs_f32()).floor().max(1.0) as u32
+    }
 }
 
 /// How often this scene needs drawing to look right, for when the processor has to do it: whichever
@@ -242,6 +254,7 @@ mod tests {
             }),
             weather: Default::default(),
             drift: [0.0; 2],
+            wind: [0.0; 2],
             air: [0.0; 2],
             lightning: 1.0,
             view: Default::default(),
@@ -264,7 +277,11 @@ mod tests {
         let refresh = Duration::from_micros(6944);
         assert_eq!(wanted(&scene, refresh), refresh);
         scene.weather = Default::default();
-        assert_eq!(wanted(&scene, refresh), refresh, "the glare of the sun");
+        assert_eq!(wanted(&scene, refresh), refresh * 2, "the glare of the sun");
+        for hz in [30.0, 59.9, 60.0, 75.0] {
+            let refresh = Duration::from_secs_f32(1.0 / hz);
+            assert_eq!(wanted(&scene, refresh), refresh);
+        }
         scene.celestial.scenes = std::array::from_fn(|i| (i == crate::sky::scenes::GOLDEN) as u8 as f32);
         assert!(wanted(&scene, refresh) >= FADE, "an empty sky");
     }

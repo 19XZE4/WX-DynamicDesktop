@@ -54,14 +54,26 @@ fn dearer(from: usize, to: usize) -> f32 {
 
 /// The share of the graphics card's time that drawing at `step` may take, 0 to 1. Graphics that are
 /// part of the processor are slow and share its power, so they get little. A card of its own
-/// idles at a fraction of its speed, where a light sky takes a large share of its time, so it gets more, and
-/// only gives up a sharp picture when it can hardly keep up.
+/// idles at a fraction of its speed, where a light sky takes a large share of its time, so it gets more.
+/// Its time can also include waiting, for the monitor or for other programs. So it never costs
+/// the sharp picture: that only goes when frames really come late.
 pub fn budget(integrated: bool, step: usize) -> f32 {
-    match (integrated, step >= SHARP) {
+    match (integrated, step) {
         (true, _) => 0.08,
-        (false, false) => 0.40,
-        (false, true) => 0.65,
+        (false, 0) => 0.40,
+        (false, step) if step < SHARP => 0.65,
+        (false, _) => f32::INFINITY,
     }
+}
+
+/// What the last while of drawing was like.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Drawn {
+    /// How long the graphics card drew, and how many frames.
+    pub busy: Duration,
+    pub frames: u32,
+    /// How many frames came much later than they should have.
+    pub late: u32,
 }
 
 pub struct Governor {
@@ -101,24 +113,27 @@ impl Governor {
         self.step
     }
 
-    /// `busy` is how long the graphics card drew for over the last `passed`, in `frames`
-    /// frames. True when `step` or `slower` changed.
-    pub fn judge(&mut self, busy: Duration, frames: u32, passed: Duration) -> bool {
+    /// True when `step` or `slower` changed. `drawn` is what was drawn over the last `passed`.
+    pub fn judge(&mut self, Drawn { busy, frames, late }: Drawn, passed: Duration) -> bool {
         let share = if passed.is_zero() { 0.0 } else { busy.as_secs_f32() / passed.as_secs_f32() };
         let budget = budget(self.integrated, self.step);
-        if frames == 0 || (frames < Self::FRAMES && share <= budget) {
+        // On a card of its own, what matters from there on.
+        let behind = (!self.integrated && self.step >= SHARP).then_some(late * 2 > frames);
+        if frames == 0 || (frames < Self::FRAMES && share <= budget && behind != Some(true)) {
             // Paused, covered or barely drawing. No reason to change anything.
             (self.over, self.under) = (0, 0);
             return false;
         }
         let before = (self.step, self.slower);
-        let room = if self.slower > 1 {
+        let room = if self.step > SHARP && behind.is_some() {
+            late * 10 < frames
+        } else if self.slower > 1 {
             share * 2.0 < budget
         } else {
             self.step > self.sharpest
                 && share * dearer(self.step, self.step - 1) < self::budget(self.integrated, self.step - 1)
         };
-        self.over = if share > budget { self.over + 1 } else { 0 };
+        self.over = if behind.unwrap_or(share > budget) { self.over + 1 } else { 0 };
         self.under = if room { self.under + 1 } else { 0 };
         if self.over >= Self::SOFTER && self.step + 1 < STEPS.len() {
             // Far over: one step would not do.
@@ -126,7 +141,7 @@ impl Governor {
             // But never past the last sharp one at once.
             let last = if self.step < SHARP { SHARP } else { STEPS.len() - 1 };
             self.step = (self.step + steps).min(last);
-        } else if self.over >= Self::SOFTER && share > 1.5 * budget && self.slower < Self::SLOWEST {
+        } else if self.over >= Self::SOFTER && behind.unwrap_or(share > 1.5 * budget) && self.slower < Self::SLOWEST {
             self.slower *= 2;
         } else if self.under >= Self::SHARPER {
             if self.slower > 1 {
@@ -144,7 +159,8 @@ impl Governor {
 }
 
 /// The step to start with is remembered, so that a slow PC does not start over every time.
-/// Only for the same graphics, and not from versions before the `s`, whose steps were others.
+/// Only for graphics that are part of the processor: a card of its own always starts with the full
+/// look. Only for the same graphics, and not from versions before the `s`, whose steps were others.
 pub fn remembered(text: &str, adapter: &str) -> usize {
     text.strip_prefix('s')
         .and_then(|text| text.split_once(' '))
@@ -175,7 +191,9 @@ mod tests {
                 let share = (picture * p + clouds * c / FULL) / governor.slower() as f32;
                 let frames = 600 / STEPS[governor.step()].refreshes / governor.slower();
                 let busy = TEN.mul_f32(share.min(1.0));
-                governor.judge(busy, frames, TEN).then(|| governor.step())
+                // A frame is late when there is more to draw than time.
+                let late = if share > 1.0 { frames } else { 0 };
+                governor.judge(Drawn { busy, frames, late }, TEN).then(|| governor.step())
             })
             .collect()
     }
@@ -193,9 +211,17 @@ mod tests {
             run(&mut governor, 0.15 * slower, 0.3 * slower);
             assert!(governor.step() <= SHARP, "{slower}: {}", governor.step());
         }
+        // From a real PC with three 4K monitors: 97% of the time, yet every frame was there.
         let mut governor = Governor::new(false, 0, 0);
-        run(&mut governor, 2.0, 4.0);
+        for _ in 0..60 {
+            governor.judge(Drawn { busy: TEN.mul_f32(0.97), frames: 1640, late: 20 }, TEN);
+        }
+        assert_eq!((governor.step(), governor.slower()), (SHARP, 1));
+        let mut governor = Governor::new(false, 0, 0);
+        run(&mut governor, 9.0, 4.0);
         assert!(governor.step() > SHARP);
+        run(&mut governor, 0.05, 0.05);
+        assert_eq!((governor.step(), governor.slower()), (0, 1));
     }
 
     #[test]
@@ -241,11 +267,11 @@ mod tests {
     fn seconds_for_each_frame_get_the_softest_picture() {
         let mut governor = Governor::new(true, 0, 0);
         for _ in 0..20 {
-            governor.judge(Duration::from_secs(9), 3, TEN);
+            governor.judge(Drawn { busy: Duration::from_secs(9), frames: 3, late: 3 }, TEN);
         }
         assert_eq!((governor.step(), governor.slower()), (STEPS.len() - 1, 8));
         // A few cheap frames, as when a window covers the sky, say nothing.
-        assert!((0..20).all(|_| !governor.judge(Duration::from_millis(1), 3, TEN)));
+        assert!((0..20).all(|_| !governor.judge(Drawn { busy: Duration::from_millis(1), frames: 3, late: 0 }, TEN)));
     }
 
     #[test]
@@ -253,7 +279,7 @@ mod tests {
         let mut governor = Governor::new(true, 0, 0);
         for i in 0..60 {
             let frames = (i % 6 == 0) as u32;
-            assert!(!governor.judge(Duration::from_secs(frames as u64), frames, TEN));
+            assert!(!governor.judge(Drawn { busy: Duration::from_secs(frames as u64), frames, late: 0 }, TEN));
         }
     }
 
@@ -261,7 +287,7 @@ mod tests {
     fn a_pause_changes_nothing() {
         let mut governor = Governor::new(true, 3, 0);
         for _ in 0..100 {
-            assert!(!governor.judge(Duration::ZERO, 0, TEN));
+            assert!(!governor.judge(Drawn::default(), TEN));
         }
     }
 
