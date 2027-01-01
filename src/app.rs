@@ -18,7 +18,7 @@ use crate::desktop::{self, Layer};
 use crate::live::Live;
 use crate::lockscreen::LockScreen;
 use crate::{guard, log};
-use crate::quality::{self, Governor};
+use crate::quality::{self, Drawn, Governor};
 use crate::recovery::{self, Recovery};
 use crate::render::{Kept, Renderer, Surface};
 use crate::settings::{self, Card, Monitors, Settings};
@@ -53,6 +53,8 @@ const FIRST_USAGE: Duration = Duration::from_secs(60);
 const USAGE: Duration = Duration::from_secs(600);
 /// After drawing for this long, the graphics are not going to take the app down.
 const PROVEN: Duration = Duration::from_secs(60);
+/// A frame this much later than twice the plan is late.
+const LATE: Duration = Duration::from_millis(10);
 /// When a frame was not taken, the next try.
 const BUSY: Duration = Duration::from_millis(8);
 const MENU_TIMER: usize = 1;
@@ -144,11 +146,13 @@ struct Wallpaper {
     time: f64,
     last_scene: Instant,
     frames: u64,
+    /// How many of them came much later than planned.
+    late: u64,
     meter: Meter,
     /// Watches over the drawing time. Comes and goes with the renderer.
     governor: Option<Governor>,
     /// When it last looked, and the drawing time and frames up to then.
-    judged: (Instant, (Duration, u32)),
+    judged: (Instant, (Duration, u32), u64),
     next_usage: Instant,
     /// Windows were not where they belong when last checked.
     misplaced: bool,
@@ -181,9 +185,10 @@ impl Wallpaper {
             time: 0.0,
             last_scene: now,
             frames: 0,
+            late: 0,
             meter: Meter::new(None, 0),
             governor: None,
-            judged: (now, (Duration::ZERO, 0)),
+            judged: (now, (Duration::ZERO, 0), 0),
             next_usage: now + FIRST_USAGE,
             misplaced: false,
             resting: false,
@@ -279,8 +284,10 @@ impl Wallpaper {
             let usage = self.meter.read(self.renderer.as_ref(), self.frames);
             let c = &self.shown;
             log::write(&format!(
-                "used over {over} s: {usage}; now cloud {:.1}/{:.1}/{:.1} fog {:.1} rain {:.1} snow {:.1}",
-                c.cloud_low, c.cloud_mid, c.cloud_high, c.fog, c.rain, c.snow
+                "used over {over} s: {usage}; {} frames late so far; now cloud {:.1}/{:.1}/{:.1} fog {:.1} rain {:.1} snow {:.1}, \
+                 clouds at {:.4}, wind {:.0} m/s from {:.0}",
+                self.late, c.cloud_low, c.cloud_mid, c.cloud_high, c.fog, c.rain, c.snow,
+                self.blend.wind()[0], c.wind_speed, c.wind_from
             ));
         }
         match self.draw() {
@@ -430,13 +437,18 @@ impl Wallpaper {
     fn keep_to_budget(&mut self, now: Instant) {
         let total = self.time_drawing();
         let (Some(renderer), Some(governor)) = (&self.renderer, &mut self.governor) else { return };
-        let (since, (busy, frames)) = self.judged;
+        let (since, (busy, frames), late) = self.judged;
         let passed = now.duration_since(since);
         if passed < Governor::EVERY {
             return;
         }
-        self.judged = (now, total);
-        if governor.judge(total.0.saturating_sub(busy), total.1.saturating_sub(frames), passed) {
+        self.judged = (now, total, self.late);
+        let drawn = Drawn {
+            busy: total.0.saturating_sub(busy),
+            frames: total.1.saturating_sub(frames),
+            late: (self.late - late) as u32,
+        };
+        if governor.judge(drawn, passed) {
             let step = governor.step();
             renderer.set_quality(step);
             log::write(&format!("quality step {step}: {:?}, frames {} times as long", renderer.quality(), governor.slower()));
@@ -484,6 +496,7 @@ impl Wallpaper {
                 celestial: astro::celestial(1_782_043_200.0, place),
                 weather: Conditions::default(),
                 drift: [0.0; 2],
+                wind: [0.0; 2],
                 air: [0.0; 2],
                 lightning: 0.0,
                 view: View::default(),
@@ -498,6 +511,7 @@ impl Wallpaper {
             celestial,
             weather,
             drift: self.blend.drift.map(|d| d as f32),
+            wind: self.blend.wind(),
             air: self.blend.air,
             lightning: self.settings.lightning as u32 as f32,
             view: View::default(), // set for each monitor when it is drawn
@@ -530,7 +544,11 @@ impl Wallpaper {
             let start = std::fs::read_to_string(quality_file()).unwrap_or_default();
             let step = quality::remembered(&start, &renderer.adapter);
             // Software drawing starts light and works its way up.
-            let step = if renderer.in_software { quality::STEPS.len() - 1 } else { step };
+            let step = match (renderer.in_software, renderer.integrated) {
+                (true, _) => quality::STEPS.len() - 1,
+                (_, true) => step,
+                _ => 0,
+            };
             let governor = Governor::new(renderer.integrated, step, self.sharpest);
             let step = governor.step();
             renderer.set_quality(step);
@@ -543,7 +561,7 @@ impl Wallpaper {
             log::write(&format!("graphics: {} ({kind}), quality step {step}", renderer.adapter));
             self.renderer = Some(renderer);
             self.card = card;
-            self.judged = (Instant::now(), self.time_drawing());
+            self.judged = (Instant::now(), self.time_drawing(), self.late);
         }
         let scene = self.scene(Instant::now());
         let renderer = self.renderer.as_ref().unwrap();
@@ -674,6 +692,7 @@ impl Wallpaper {
                 let (shown, since) = &screen.shown;
                 let stood = now.duration_since(*since);
                 let passed = now.duration_since(std::mem::replace(&mut screen.turn, now));
+                let late = !screen.slept && stood > screen.wait * 2 + LATE;
                 if screen.slept && screen.motion.stale(stood) {
                     let over = screen.leaving.as_ref().map(|(kept, seconds)| (kept, motion::left(*seconds)));
                     match renderer.keep(&screen.surface, shown, over) {
@@ -726,6 +745,7 @@ impl Wallpaper {
                     }
                     Ok(true) => {
                         self.frames += 1;
+                        self.late += late as u64;
                         screen.shown = (part, now);
                     }
                 }

@@ -2,7 +2,7 @@
 //! `--features faults`; in any other build `check` is nothing. Owner: the skeleton.
 //!
 //! `WXDD_FAULTS=lost=20+1,clouds=0+9` lets 20 checks of `lost` pass and fails the next one,
-//! and fails the first 9 checks of `clouds`. The names are where `check` is called.
+//! and fails the first 9 checks of `clouds`. The names are where `check` is called, and in `pace`.
 
 use windows::core::Result;
 
@@ -41,4 +41,24 @@ pub fn check(name: &str) -> Result<()> {
         _ => DXGI_ERROR_DEVICE_REMOVED,
     }
     .into())
+}
+
+/// A stand-in for what tells that a monitor wants its next frame, which Wine lacks: `ticks=0+1`
+/// signals 60 times a second, `silent=0+1` never.
+#[cfg(feature = "faults")]
+pub fn pace() -> Option<windows::core::Owned<windows::Win32::Foundation::HANDLE>> {
+    use windows::Win32::System::Threading::*;
+    let (ticks, silent) = (check("ticks").is_err(), check("silent").is_err());
+    unsafe {
+        let timer = CreateWaitableTimerW(None, false, None).ok().map(|t| windows::core::Owned::new(t))?;
+        if ticks {
+            SetWaitableTimer(*timer, &-1, 16, None, None, false).ok()?;
+        }
+        (ticks || silent).then_some(timer)
+    }
+}
+
+#[cfg(not(feature = "faults"))]
+pub fn pace() -> Option<windows::core::Owned<windows::Win32::Foundation::HANDLE>> {
+    None
 }

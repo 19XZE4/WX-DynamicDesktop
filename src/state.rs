@@ -136,6 +136,8 @@ pub struct Scene {
     pub celestial: Celestial,
     pub weather: Conditions,
     pub drift: [f32; 2],
+    /// How fast `drift` moves, a second: see [`screen_wind`].
+    pub wind: [f32; 2],
     /// How far the banks in fog, haze, smoke and dust have moved, and the thin sheet that
     /// crosses them: 0 to `AIR_TURN`.
     pub air: [f32; 2],
@@ -176,14 +178,14 @@ pub struct Blend {
     /// Finer than what is drawn, or thousands of small steps would add up to a wrong one.
     pub drift: [f64; 2],
     pub air: [f32; 2],
-    wind: [f32; 2],
+    wind: Option<[f32; 2]>,
     fading: bool,
 }
 
 impl Default for Blend {
     fn default() -> Blend {
         let drift = first_drift();
-        Blend { shown: None, ahead: Conditions::default(), drift, air: [drift[0] as f32 % AIR_TURN; 2], wind: [0.0; 2], fading: false }
+        Blend { shown: None, ahead: Conditions::default(), drift, air: [drift[0] as f32 % AIR_TURN; 2], wind: None, fading: false }
     }
 }
 
@@ -216,10 +218,10 @@ impl Blend {
             }
         };
         self.shown = Some(shown);
-        let wind = screen_wind(&shown, south);
+        let wind = turned(self.wind, &shown, south, moving);
         self.drift = drifted(self.drift, wind, moving);
         self.air = move_air(self.air, &shown, moving);
-        self.wind = wind;
+        self.wind = Some(wind);
         self.fading = shown.amounts().iter().zip(target.amounts()).any(|(a, b)| (a - b).abs() > 0.004);
         shown
     }
@@ -229,10 +231,14 @@ impl Blend {
         self.fading
     }
 
+    pub fn wind(&self) -> [f32; 2] {
+        self.wind.unwrap_or_default()
+    }
+
     /// `drift` and `air` as they were some seconds of movement ago.
     pub fn earlier(&self, seconds: f32) -> ([f32; 2], [f32; 2]) {
         let air = self.shown.map_or(self.air, |shown| move_air(self.air, &shown, -seconds));
-        (drifted(self.drift, self.wind, -seconds).map(|d| d as f32), air)
+        (drifted(self.drift, self.wind(), -seconds).map(|d| d as f32), air)
     }
 }
 
@@ -250,10 +256,26 @@ pub fn screen_wind(c: &Conditions, south: bool) -> [f32; 2] {
     let from = c.wind_from.to_radians();
     // Facing south, east is on the left: wind from the west moves clouds to the left.
     // Apple's clouds move at one speed in every weather. Ours hardly differ from that in a
-    // strong wind, and do not stop when it blows straight at the viewer.
+    // strong wind, and do not stop or slow down when it blows straight at the viewer.
     let speed = (0.0030 + 0.0001 * c.wind_speed.min(15.0)) * if south { 1.0 } else { -1.0 };
     let across = from.sin();
-    [across / (across * across + 0.03).sqrt() * speed, from.cos() * speed * 0.3]
+    [if across > 0.0 { speed } else { -speed }, from.cos() * speed * 0.3]
+}
+
+/// The wind some seconds of movement after `before`. Clouds turn round within seconds when the wind
+/// clearly comes from the other side, and not every time it swings across the line of sight.
+fn turned(before: Option<[f32; 2]>, c: &Conditions, south: bool, seconds: f32) -> [f32; 2] {
+    const TURN: f32 = 10.0;
+    let Some(before) = before else { return screen_wind(c, south) };
+    let mut wind = screen_wind(c, south);
+    let side = if before[0] < 0.0 { -1.0 } else { 1.0 };
+    let unclear = c.wind_from.to_radians().sin().abs() < 0.26;
+    if unclear {
+        wind[0] = wind[0].abs() * side;
+    }
+    let most = 2.0 * wind[0].abs() * seconds / TURN;
+    wind[0] = before[0] + (wind[0] - before[0]).clamp(-most, most);
+    wind
 }
 
 #[cfg(test)]
@@ -291,11 +313,37 @@ mod tests {
         for latitude in [50.0, -50.0] {
             let sky = |hours: f64| crate::astro::celestial(noon + hours * 3600.0, Place { latitude, longitude: 0.0 });
             let sun = sky(4.0).sun[0] - sky(-4.0).sun[0];
+            for _ in 0..12 {
+                blend.step(east, sky(0.0).morning_on_left, 1.0, 1.0);
+            }
             let before = blend.drift;
             blend.step(east, sky(0.0).morning_on_left, 1.0, 1.0);
             let moved = blend.drift[0] - before[0];
             assert_eq!(moved > 0.0, sun > 0.0, "{latitude}");
             assert!(moved.abs() < 0.01, "{latitude}: jumped by {moved}");
+        }
+    }
+
+    #[test]
+    fn clouds_never_stand_still_whatever_the_wind() {
+        let from = |degrees: i32| Conditions { wind_speed: 3.0, wind_from: degrees as f32, ..Default::default() };
+        for south in [true, false] {
+            // Coming up at any wind, and staying there.
+            for degrees in 0..=360 {
+                let mut blend = Blend::default();
+                for _ in 0..3 {
+                    blend.step(from(degrees), south, 1.0, 1.0);
+                    assert!(blend.wind()[0].abs() > 0.003, "{degrees}");
+                }
+            }
+            // A wind that swings about due north keeps its side.
+            let mut blend = Blend::default();
+            blend.step(from(350), south, 1.0, 1.0);
+            let side = blend.wind()[0].signum();
+            for i in 0..600 {
+                blend.step(from([350, 8][i % 2]), south, 1.0, 1.0);
+                assert!(blend.wind()[0] * side > 0.003);
+            }
         }
     }
 

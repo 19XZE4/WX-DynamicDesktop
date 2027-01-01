@@ -91,6 +91,7 @@ fn report(step: usize) -> Result<String> {
                 celestial,
                 weather: conditions,
                 drift: [wind[0] * time, wind[1] * time],
+                wind,
                 air: crate::state::move_air([0.0; 2], &conditions, time),
                 lightning: 1.0,
                 view: Default::default(),
@@ -113,7 +114,11 @@ fn report(step: usize) -> Result<String> {
                     return Ok(text);
                 }
                 let left = due.saturating_duration_since(Instant::now());
-                if left.is_zero() || alarm.wait(left, &ready)?.is_some() {
+                if left.is_zero() {
+                    break;
+                }
+                if alarm.wait(left, &ready)?.is_some() {
+                    surface.was_asked();
                     break;
                 }
             }

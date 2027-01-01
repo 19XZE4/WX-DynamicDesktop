@@ -40,6 +40,9 @@ all=(
     "no-memory 1 memory=0+2"
     "no-clouds 1 clouds=0+1"
     "busy 1 busy=5+30"
+    "paced 1 ticks=0+1"
+    "refused 1 ticks=0+1,busy=60+200"
+    "silent 1 silent=0+1"
     "crash 4 crash=0+1"
     "trap 1 trap=0+1"
 )

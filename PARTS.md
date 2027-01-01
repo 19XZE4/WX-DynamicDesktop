@@ -54,8 +54,8 @@ under Wine there is no graphics card, and the cloud pass looks many times dearer
   start and keep them in `shaders.bin` next to the log, which renews itself when they change.
 
 - Slow graphics: `quality.rs` watches the graphics time and makes the picture softer in steps,
-  aiming for 8% on integrated graphics. A card with its own memory may take 40%, a share of the low
-  speed it idles at, and stays as sharp as the monitor unless drawing takes over 65%. `--render out.bmp quality=4` and `--measure quality=4` show a step.
+  aiming for 8% on integrated graphics. A card with its own memory always starts with the full look
+  and stays as sharp as the monitor unless most frames come late: its measured time can include waiting. `--render out.bmp quality=4` and `--measure quality=4` show a step.
 
 ## When the graphics fail
 
