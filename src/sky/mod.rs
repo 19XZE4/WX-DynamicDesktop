@@ -73,12 +73,15 @@ fn cover(w: &Conditions) -> (f32, f32, f32, f32) {
     (hidden, smooth(0.6, 0.95, w.rain).max(w.thunder), 1.0 - open, closing)
 }
 
+/// How much of the stars is left below dry cloud, however thick, by choice and not from Apple.
+const STARS_BELOW_CLOUD: f32 = 0.6;
+
 /// How much of the sun shows in a clear or partly cloudy sky, through haze and through smoke,
 /// and how much of the moon, before the time of day fades it. Apple shows them in few skies.
 /// Recordings have the sun by day when it is clear, partly cloudy, windy or smoky, in haze
 /// around midday alone, and nowhere under more cloud, in fog, dust, rain, snow or storms, or
 /// with the sun low. The moon is in clear, windy, partly and mostly cloudy skies.
-fn shown(sky: &Celestial, w: &Conditions, covered: f32, hidden: f32) -> ([f32; 3], f32) {
+fn shown(sky: &Celestial, w: &Conditions, covered: f32, hidden: f32) -> ([f32; 3], f32, f32) {
     let none = |amount: f32| 1.0 - smooth(0.0, 0.10, amount);
     let dry = none(w.rain.max(w.snow).max(w.thunder));
     let open = dry * none(w.fog.max(w.dust));
@@ -90,7 +93,8 @@ fn shown(sky: &Celestial, w: &Conditions, covered: f32, hidden: f32) -> ([f32; 3
     let behind = |amount: f32| 1.0 - smooth(0.0, 0.75, amount);
     let air = none(w.haze) + (1.0 - none(w.haze)) * midday * behind(w.haze);
     let clear = open * high * air * behind(w.smoke) * (1.0 - smooth(0.50, 0.70, covered));
-    ([clear, dry * high * midday, dry * high * by_day], open * none(w.haze.max(w.smoke)) * (1.0 - hidden))
+    let moon = open * none(w.haze.max(w.smoke));
+    ([clear, dry * high * midday, dry * high * by_day], moon * (1.0 - hidden), (1.0 - hidden).max(STARS_BELOW_CLOUD * moon))
 }
 
 /// How long a picture of this sky can stay up before a new one is worth drawing: smooth
@@ -112,9 +116,8 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
     let look = scenes::look(&sky.scenes, sky.morning_on_left, sky.sun_altitude);
     let moon_altitude = sky.moon[1].clamp(-1.0, 1.0).asin().to_degrees();
     let (hidden, heavy, covered, closing) = cover(weather);
-    let clear = 1.0 - hidden;
     let day = look.day;
-    let ([sun_clear, haze_sun, smoke_sun], moon_clear) = shown(sky, weather, covered, hidden);
+    let ([sun_clear, haze_sun, smoke_sun], moon_clear, stars_clear) = shown(sky, weather, covered, hidden);
 
     let mut stops = look.stops;
     let falls = |amount: f32| (4.0 * amount).min(1.0);
@@ -131,7 +134,7 @@ pub fn paint(sky: &Celestial, weather: &Conditions, time: f32) -> Paint {
     let moonlight = full * full * moon_up * (1.0 - smooth(0.0, 0.5, day)) * moon_clear;
 
     let [direct, shadow] = cloud_colours::pair(&sky.scenes, sky.sun_altitude, day, weather, heavy, moonlight);
-    let stars = look.stars * (1.0 - 0.30 * moonlight) * clear;
+    let stars = look.stars * (1.0 - 0.30 * moonlight) * stars_clear;
     let (meteor, meteor_light) = meteor(time, SCREEN);
     let wander = |an_hour: f32| turns(time, an_hour).sin_cos();
     let ((s1, c1), (s2, c2)) = (wander(70.0), wander(53.0));
@@ -521,14 +524,17 @@ mod tests {
     }
 
     #[test]
-    fn cloud_hides_the_sun_and_stars() {
+    fn cloud_hides_the_sun_and_rain_the_stars() {
         let noon = celestial(1805889600.0, Place { latitude: 50.0, longitude: 0.0 });
         let midnight = celestial(1805932800.0, Place { latitude: 50.0, longitude: 0.0 });
         let overcast = Conditions { cloud_low: 1.0, ..Default::default() };
         assert!(paint(&noon, &Conditions::default(), 0.0).sun_disc > 0.99);
         assert!(paint(&noon, &overcast, 0.0).sun_disc < 0.01);
         assert!(paint(&midnight, &Conditions::default(), 0.0).stars > 0.6);
-        assert!(paint(&midnight, &overcast, 0.0).stars < 0.01);
+        let below_cloud = paint(&midnight, &overcast, 0.0);
+        assert!(below_cloud.stars > 0.35 && below_cloud.meteor_light == 0.0);
+        let rain = Conditions { rain: 0.5, ..overcast };
+        assert!(paint(&midnight, &rain, 0.0).stars < 0.2);
     }
 
     #[test]

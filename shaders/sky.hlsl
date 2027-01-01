@@ -85,9 +85,11 @@ float3 star_layer(float2 p, float cells, uint layer, float share, float bright, 
     float3 r = sky_random(cell, layer);
     if (r.z > share) return 0;
     float3 k = sky_random(cell, layer + 1);
+    // Behind cloud only half of them are left.
+    float there = saturate((share * lerp(1.06, 0.5, sky_hidden) - r.z) / (0.06 * share));
 
     float size = bright * (0.45 + 0.55 * k.x);
-    float radius = max(px * 0.75, 0.0011 + 0.0004 * size);
+    float radius = max(px * 0.75, 0.0009 + 0.00033 * size);
     float2 d = (frac(q) - (0.25 + 0.5 * r.xy)) / cells;
     float r2 = dot(d, d) / (radius * radius);
     float glow = exp(-r2) + 0.04 * size * exp(-r2 * 0.12);
@@ -95,8 +97,10 @@ float3 star_layer(float2 p, float cells, uint layer, float share, float bright, 
     // because the clock wraps there.
     float turns = floor(lerp(300, 600, k.y)) * 6.2831853 / 3600.0;
     float twinkle = 1 - (0.2 + 0.4 * k.z) * (0.5 + 0.5 * sin(time * turns + 6.2831853 * r.x));
-    float3 tint = lerp(float3(0.80, 0.86, 1.0), float3(1.0, 0.94, 0.88), k.y * k.y);
-    return tint * size * twinkle * glow;
+    // Most are white, one in five has a touch of yellow and one in eight of orange.
+    float hue = frac(k.x * 61.7);
+    float3 tint = hue < 0.675 ? float3(0.95, 0.97, 1.0) : hue < 0.875 ? float3(1.0, 0.96, 0.86) : float3(1.0, 0.91, 0.80);
+    return tint * size * twinkle * glow * there;
 }
 
 float3 star_field(float2 uv, float px) {

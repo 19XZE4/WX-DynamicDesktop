@@ -381,7 +381,7 @@ fn start() -> Result<()> {
         };
         let tab = WS_TABSTOP.0;
         let scene = control(w!("COMBOBOX"), PCWSTR::null(), tab | WS_VSCROLL.0 | CBS_DROPDOWNLIST as u32, SCENE)?;
-        for name in std::iter::once("By the clock").chain(scenes::NAMES) {
+        for name in std::iter::once("Live time").chain(scenes::NAMES) {
             let name = HSTRING::from(name);
             SendMessageW(scene, CB_ADDSTRING, None, Some(LPARAM(name.as_ptr() as isize)));
         }
