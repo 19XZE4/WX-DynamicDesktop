@@ -73,11 +73,11 @@ impl Desk {
     }
 }
 
-/// Where the PC is, or a failure if Windows takes too long. `late` is called when its
-/// answer does come: ask again then.
-pub fn find(late: impl FnOnce() + Send + 'static) -> Found {
+/// Where the PC is, or a failure if Windows takes longer than `patience`. `late` is called
+/// when its answer does come: ask again then.
+pub fn find(patience: Duration, late: impl FnOnce() + Send + 'static) -> Found {
     static DESK: Desk = Desk::new();
-    match DESK.find(Duration::from_secs(45), ask, late) {
+    match DESK.find(patience, ask, late) {
         // Some drivers report the middle of nowhere when they have no idea.
         Found::At(place) if !super::real(place) || (place.latitude == 0.0 && place.longitude == 0.0) => {
             Found::Failed(format!("Windows gave an impossible place: {place:?}"))
