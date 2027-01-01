@@ -64,7 +64,7 @@ ascii() { LC_ALL=C tr -cd ' -~' | tr -d '? '; }
 check "startup entry points at the installed app" is "$(value "$run" | ascii)" "$(echo "$command" | ascii)"
 check "still off in Task Manager" is "$(value "$approved")" 030000000000000000000000
 
-check "nothing half done is left" is "$(ls "$app" | tr '\n' ' ')" "uninstall.exe wx-dynamicdesktop.exe "
+check "nothing half done is left" is "$(ls "$app" | tr '\n' ' ')" "licenses.txt uninstall.exe wx-dynamicdesktop.exe "
 
 kill -STOP $(pgrep -f 'WX-DynamicDesktop.wx-dynamicdesktop.exe')
 setup one
@@ -80,7 +80,7 @@ if mount -t tmpfs -o size=20m tmpfs "$work/small" 2>/dev/null; then
     setup two; code=$?
     check "a full disk is reported" is $code 2
     check "a full disk keeps the old version" cmp -s "$exe" "$app/wx-dynamicdesktop.exe"
-    check "a full disk leaves nothing half done" is "$(ls "$app" | wc -l)" 2
+    check "a full disk leaves nothing half done" is "$(ls "$app" | wc -l)" 3
     check "a full disk leaves the wallpaper running" copies 1
     umount "$app" "$work/small"
 else

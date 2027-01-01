@@ -28,7 +28,7 @@ use crate::tray::{self, Command, Tray};
 use crate::motion::{self, Aim, Motion};
 use crate::rules::{self, Moment, Pace};
 use crate::usage::{self, Meter};
-use crate::{astro, fault, pace, startup, theme};
+use crate::{astro, fault, pace, startup, theme, update};
 
 /// Longest wait between turns of the loop, so that paused monitors notice they can go on.
 const IDLE: Duration = Duration::from_secs(1);
@@ -234,6 +234,11 @@ impl Wallpaper {
                 self.detach();
                 self.renderer = None;
             }
+            self.update(now);
+            if self.attached.is_none() && update::installing() {
+                // The new version brings the sky. Showing it here first would make it blink.
+                return IDLE;
+            }
             if rebuild || !self.healthy() {
                 if !self.recovery.ready(now) {
                     // The person's own wallpaper shows meanwhile.
@@ -282,6 +287,26 @@ impl Wallpaper {
                 self.graphics_failed("drawing", &error);
                 IDLE
             }
+        }
+    }
+
+    /// Installs a new version when nobody would see the sky go away for a moment, or when the
+    /// person asked for it. The installer closes this copy and starts the new one.
+    fn update(&mut self, now: Instant) {
+        let hidden = self.attached.as_ref().is_some_and(|a| a.screens.iter().all(|s| s.pace <= Pace::Hidden));
+        let moment = update::Moment {
+            on: self.settings.updates,
+            starting: self.frames == 0,
+            unseen: pace::away() || hidden && !pace::do_not_disturb(),
+            // A pause is not remembered over a restart, and a window would be closed.
+            engaged: MENU_OPEN.get() || pace::paused() || update::window_open(),
+        };
+        if let Some(news) = update::turn(now, moment) {
+            TRAY.with(|t| {
+                if let Some(tray) = t.try_borrow().ok().as_ref().and_then(|t| t.as_ref()) {
+                    tray.say(&news);
+                }
+            });
         }
     }
 
@@ -774,6 +799,7 @@ pub fn run(args: &[String]) {
     log::write(&format!("WX-DynamicDesktop {} on Windows build {}", env!("WXDD_VERSION"), compat::build()));
     theme::init(compat::build());
     startup::follow_exe();
+    update::start();
     if let Err(error) = start() {
         log::write(&format!("stopped: {error}"));
     }
